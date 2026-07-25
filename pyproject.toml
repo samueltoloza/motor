@@ -1,0 +1,62 @@
+[project]
+name = "motor"
+version = "0.1.0.dev0"
+description = "Motor de videojuegos en Python 3.14 — CPU delgada, GPU gorda"
+readme = "README.md"
+requires-python = ">=3.14.5,<3.15"
+license = "MIT"
+dependencies = [
+    # Nivel A — frontera de plataforma (Constitución §2, lista blanca cerrada)
+    "wgpu>=0.31,<0.32",
+    "glfw>=2.7,<3",
+    # Nivel B — lenguaje de datos
+    "numpy>=2.4,<3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "pyperf>=2.8",
+    "ruff>=0.9",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/engine"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["src", "tests", "benchmarks"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes
+    "I",         # isort
+    "UP",        # pyupgrade (fuerza idioma 3.14)
+    "B",         # bugbear
+    "SIM",       # simplify
+    "PERF",      # perflint — asignaciones/copias evitables, alineado con Constitución §5
+    "RUF",
+]
+ignore = [
+    "SIM108",    # ternarios forzados no siempre ayudan en hot paths
+    "RUF002",    # docs en español: guiones tipográficos (–, —) son correctos
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "gpu: requiere adaptador GPU real (se salta en entornos sin GPU)",
+    "window: abre una ventana real (se salta en headless)",
+]
+
+[tool.uv]
+# Constitución §3: 3.14.0–3.14.4 prohibidas (GC incremental revertido en 3.14.5)
+required-version = ">=0.10"

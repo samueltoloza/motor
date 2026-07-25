@@ -1,0 +1,128 @@
+"""Ventana de escritorio sobre glfw (L0).
+
+glfw se inicializa de forma perezosa y se termina cuando muere la última
+ventana. Sin contexto OpenGL (``CLIENT_API = NO_API``): la presentación es
+asunto de la RHI, no de la ventana.
+"""
+
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import glfw
+
+from engine.core.log import get_logger
+
+_log = get_logger("platform.window")
+_window_count = 0
+
+
+@dataclass(slots=True, frozen=True)
+class WindowConfig:
+    """Parámetros de creación de una ventana."""
+
+    title: str = "Motor"
+    width: int = 1280
+    height: int = 720
+    resizable: bool = True
+    vsync: bool = True
+
+    def __post_init__(self) -> None:
+        if self.width <= 0 or self.height <= 0:
+            raise ValueError("las dimensiones de la ventana deben ser positivas")
+
+
+class Window:
+    """Ventana nativa sin API gráfica propia.
+
+    El tamaño de framebuffer se cachea y se actualiza por callback: leerlo por
+    frame no cruza FFI (Constitución §5).
+    """
+
+    __slots__ = ("_config", "_fb_size", "_handle", "_on_resize")
+
+    def __init__(
+        self,
+        config: WindowConfig | None = None,
+        *,
+        on_resize: Callable[[int, int], None] | None = None,
+    ) -> None:
+        global _window_count
+        self._config = config if config is not None else WindowConfig()
+        self._on_resize = on_resize
+        if _window_count == 0 and not glfw.init():
+            raise RuntimeError("glfw.init() falló")
+        glfw.window_hint(glfw.CLIENT_API, glfw.NO_API)
+        glfw.window_hint(glfw.RESIZABLE, glfw.TRUE if self._config.resizable else glfw.FALSE)
+        handle = glfw.create_window(
+            self._config.width, self._config.height, self._config.title, None, None
+        )
+        if not handle:
+            if _window_count == 0:
+                glfw.terminate()
+            raise RuntimeError("glfw.create_window() falló")
+        self._handle = handle
+        _window_count += 1
+        self._fb_size = glfw.get_framebuffer_size(handle)
+        glfw.set_framebuffer_size_callback(handle, self._handle_resize)
+        _log.debug("ventana creada %dx%d", *self._fb_size)
+
+    def _handle_resize(self, _handle: object, width: int, height: int) -> None:
+        # Notifica SIEMPRE, incluida la minimización (0x0): quien renderiza
+        # necesita saber que la superficie dejó de ser presentable.
+        self._fb_size = (width, height)
+        if self._on_resize is not None:
+            self._on_resize(width, height)
+
+    @property
+    def framebuffer_size(self) -> tuple[int, int]:
+        return self._fb_size
+
+    @property
+    def on_resize(self) -> Callable[[int, int], None] | None:
+        return self._on_resize
+
+    @on_resize.setter
+    def on_resize(self, callback: Callable[[int, int], None] | None) -> None:
+        """Callback de redimensionado; permite cablearlo tras crear la RHI."""
+        self._on_resize = callback
+
+    @property
+    def vsync(self) -> bool:
+        return self._config.vsync
+
+    @property
+    def should_close(self) -> bool:
+        return bool(glfw.window_should_close(self._handle))
+
+    def request_close(self) -> None:
+        glfw.set_window_should_close(self._handle, True)
+
+    def poll_events(self) -> None:
+        """Bombea la cola de eventos del SO. Llamar una vez por frame."""
+        glfw.poll_events()
+
+    def present_info(self) -> dict[str, object]:
+        """Descriptor opaco de superficie para la RHI (solo consumo en L0)."""
+        if sys.platform != "win32":
+            raise NotImplementedError("present_info solo implementado para win32 en Fase 1")
+        return {
+            "window": int(glfw.get_win32_window(self._handle)),
+            "vsync": self._config.vsync,
+        }
+
+    def destroy(self) -> None:
+        global _window_count
+        if self._handle is None:
+            return
+        glfw.destroy_window(self._handle)
+        self._handle = None
+        _window_count -= 1
+        if _window_count == 0:
+            glfw.terminate()
+
+    def __enter__(self) -> Window:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.destroy()

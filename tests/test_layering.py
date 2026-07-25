@@ -1,0 +1,52 @@
+"""Tests de la regla de capas (Arquitectura §2).
+
+La regla «ningún tipo de wgpu/glfw escapa de L0» y «L1 no importa L0» se
+verifica con imports en subproceso limpio: es un contrato, no una convención.
+"""
+
+import subprocess
+import sys
+
+_CHECK_CORE = (
+    "import sys; import engine.core; "
+    "leaked = [m for m in ('wgpu', 'glfw') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+_CHECK_RHI_API = (
+    "import sys; import engine.rhi; import engine.rhi.api; "
+    "leaked = [m for m in ('wgpu', 'glfw') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
+def _run(code: str) -> int:
+    return subprocess.run([sys.executable, "-c", code], check=False).returncode
+
+
+class TestLayering:
+    def test_core_no_carga_bindings_de_frontera(self) -> None:
+        assert _run(_CHECK_CORE) == 0, "engine.core importó wgpu o glfw (viola L1→L0)"
+
+    def test_rhi_api_no_carga_wgpu(self) -> None:
+        assert _run(_CHECK_RHI_API) == 0, (
+            "engine.rhi/api importó wgpu al nivel de módulo; el backend debe ser perezoso"
+        )
+
+    def test_l0_solo_importa_core_log(self) -> None:
+        """L0 no importa L1, con la única excepción transversal declarada en
+        Arquitectura §2: engine.core.log. Verificación estática por fuente."""
+        import re
+        from pathlib import Path
+
+        l0_root = Path(__file__).parent.parent / "src" / "engine"
+        pattern = re.compile(r"^\s*(?:from|import)\s+(engine\.core[\w.]*)", re.MULTILINE)
+        violations: list[str] = []
+        for package in ("platform", "rhi"):
+            for source in (l0_root / package).rglob("*.py"):
+                violations.extend(
+                    f"{source.name}: {match}"
+                    for match in pattern.findall(source.read_text(encoding="utf-8"))
+                    if match != "engine.core.log"
+                )
+        assert not violations, f"L0 importa L1 más allá de core.log: {violations}"

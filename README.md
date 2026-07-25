@@ -2,7 +2,9 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Estado:** Fase 0 (fundación estratégica) completada — pendiente de ratificación. Sin código aún, por diseño: ninguna línea se escribe antes de ratificar las decisiones fundacionales.
+**Estado:** Fase 1 cerrada (fundación ratificada + verdad empírica + Core L1 + RHI v0). Los presupuestos de la Constitución están validados con benchmarks en la máquina de referencia: ver el [informe de Fase 1](docs/fase1-informe.md). Siguiente: Fase 2 — RHI v1 y primer render instanciado.
+
+Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI local). Demo: `uv run python examples/clear_window.py`.
 
 ## Documentos fundacionales
 

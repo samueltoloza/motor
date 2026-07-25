@@ -49,6 +49,7 @@ graph TD
 Notas de capas:
 
 - **L0** es el único lugar donde viven los bindings de la lista blanca (Constitución §2). Ningún tipo de `wgpu`, `glfw` o del backend de audio escapa de L0: la RHI y Platform exponen tipos propios. Es el seguro existencial contra dependencias pre-1.0.
+- **Excepción transversal única:** `engine.core.log` es infraestructura sin dependencias (capa fina sobre la stdlib) y puede importarse desde L0. Ningún otro módulo de L1 goza de esta excepción; el test de capas lo verifica módulo a módulo.
 - **L1 Core** no conoce juegos ni render: es infraestructura pura (lifecycle, eventos, config, logging, tiempo, math, pools, plugins).
 - **L2 Runtime** es el corazón data-oriented: ECS, jobs, assets, render graph, materiales, scripting, hot reload, serialización/reflexión.
 - **L3** son los sistemas de dominio, todos implementados **como plugins** sobre L2.
