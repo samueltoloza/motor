@@ -1,0 +1,114 @@
+# Constitución del Proyecto
+
+**Estado:** Propuesta — pendiente de ratificación
+**Fecha:** 2026-07-25
+**Autoridad:** Este es el documento normativo supremo del proyecto. Ante conflicto entre documentos, la Constitución prevalece. Los [ADRs](adr/) contienen la justificación técnica de cada norma; este documento contiene las normas.
+
+---
+
+## 1. Misión y posicionamiento
+
+Construir el motor de videojuegos más avanzado posible sobre Python 3.14, con calidad industrial, arquitectura modular comparable conceptualmente a Unreal Engine, y preparado para evolucionar durante años.
+
+**Nicho competitivo declarado:** el motor de **iteración más rápida del mundo** para juegos de sistemas y simulación en PC (estrategia, colony sims, roguelikes, herramientas interactivas, visualización). Ventajas estructurales que Unreal/Unity no pueden copiar:
+
+- Scripting = lenguaje del motor. Sin frontera C++/Blueprint ni dominio C#/nativo.
+- Hot reload total del gameplay **y del motor mismo**.
+- REPL e introspección completa dentro del juego en ejecución.
+- Tests con pytest; asset pipeline con el ecosistema PyData completo.
+- Extensibilidad estilo addons de Blender.
+
+**Renuncias explícitas** (no negociables sin enmienda constitucional):
+
+- AAA fotorrealista y mundos abiertos con streaming masivo.
+- Consolas (CPython requiere ports propietarios y acuerdos con platform holders; barrera económica/legal fuera de alcance).
+- Competitivos de alta frecuencia (240 Hz).
+
+El rival real es Godot, no Unreal. Se compite en iteración, introspección y tooling; jamás en fillrate.
+
+## 2. Política de frontera nativa (norma suprema de dependencias)
+
+La regla original «solo Python puro hasta que el perfilador demuestre lo contrario» se formaliza en **tres niveles**. Justificación completa en [ADR-0002](adr/ADR-0002-frontera-nativa.md).
+
+| Nivel | Qué es | Regla |
+|---|---|---|
+| **A — Frontera de plataforma** | Bindings inevitables con hardware/OS | Permitidos sin perfilador, pero **siempre aislados tras interfaces propias del motor** (RHI, Platform, AudioDevice). |
+| **B — Lenguaje de datos** | numpy como sustrato columnar/vectorial | Permitido **solo en uso vectorizado por lotes**. Prohibido el acceso elemento-a-elemento en hot paths (numpy escalar es más lento que Python puro). |
+| **C — Nativo first-party** | C/C++/Rust propio, **Cython, mypyc, numba** | **Prohibido por defecto.** Solo se admite con: (1) perfilado sobre presupuesto de frame real que demuestre que ni rediseño algorítmico, ni vectorización, ni GPU compute resuelven; (2) fallback Python puro mantenido como referencia y test. Cython/mypyc son el primer escalón de escalada, antes que C/Rust. |
+
+**Lista blanca del Nivel A (cerrada; ampliarla exige enmienda a este documento):**
+
+1. `wgpu-py` — acceso GPU (WebGPU vía wgpu-native).
+2. `glfw` (pyGLFW) — ventana e input en escritorio.
+3. `numpy` — almacenamiento columnar y matemática vectorizada (Nivel B en su uso).
+4. Backend de dispositivo de audio (candidatos: `sounddevice`/SDL3; se fijará en el ADR de audio con esta misma disciplina).
+
+Criterios de admisión que toda entrada cumple: es frontera hardware/OS o primitiva de datos estándar del ecosistema; publica wheels binarios oficiales para Windows; suelta el GIL en operaciones largas o documenta su thread-safety; es sustituible detrás de una interfaz del motor.
+
+## 3. Runtime normativo
+
+Justificación en [ADR-0001](adr/ADR-0001-runtime.md).
+
+- **CPython 3.14.x estándar (con GIL), fijado a `>=3.14.5`.** Las versiones 3.14.0–3.14.4 están **prohibidas**: su GC incremental fue revertido en 3.14.5 por un bug de acumulación de ciclos y crecimiento de memoria residente.
+- El build free-threaded (`3.14t`) **no es fundamento, es upside**: se valida en CI desde el día 1, pero ningún sistema puede depender de él. Cifras normativas para cualquier análisis: penalización single-thread ~5–10 % (techo de aceptación 15 % según PEP 779), +15–20 % de memoria.
+- **Subinterpretadores: vetados como columna vertebral.** numpy no carga en subinterpretadores (numpy#24755, cpython#143280) y no está en su roadmap. Solo admisibles para workers 100 % puro-Python con comunicación por `memoryview`/`Queue`.
+- **JIT y tail-call: upside gratuito, nunca supuesto de diseño.** El JIT viene desactivado en el instalador de Windows; el intérprete tail-call no existe en los binarios MSVC de 3.14.
+- **asyncio confinado a un IOThread dedicado** (assets, red, telemetría, watchers) con `TaskGroup`. Prohibido en el frame loop.
+
+## 4. Presupuestos de rendimiento (normativos, medidos en p99)
+
+Presupuesto jerárquico único — resuelve la contradicción detectada en la investigación entre presupuestos parciales. Objetivo: 60 fps = 16,6 ms/frame.
+
+| Partida | Presupuesto p99 |
+|---|---|
+| **Python total por frame** | **≤ 6,0 ms** |
+| — ECS (iteración de sistemas) | ≤ 3,0 ms |
+| — Render CPU (render graph + RHI + emisión) | ≤ 1,5 ms |
+| — Gameplay, eventos, colas IOThread, resto | ≤ 1,5 ms |
+| GPU + driver + presentación | resto del frame |
+
+Presupuestos de escala (órdenes de magnitud razonados, **pendientes de validación empírica en Fase 1**):
+
+- Lógica por-entidad en Python puro: techo de diseño **~5.000 entidades activas**.
+- Sistemas vectorizados (numpy SoA): **10⁵–10⁶ elementos**.
+- Llamadas a la API gráfica por frame: **centenares, no decenas de miles** (arquitectura GPU-driven obligatoria).
+
+Se mide p99, no promedio: las pausas de GC son el asesino de latencia específico de CPython y solo el percentil las captura.
+
+## 5. Reglas de código en hot paths
+
+Prohibido en cualquier código que se ejecute por-frame o por-entidad:
+
+- Dicts como registros; tuplas/listas temporales por iteración; formateo de strings; closures que capturan estado por frame.
+- Acceso elemento-a-elemento a arrays numpy.
+- Creación de ciclos de referencia (`weakref` para back-references padre-hijo); `__del__`.
+- Locks en el hot path: la exclusión la garantiza el scheduler por construcción ([ADR-0005](adr/ADR-0005-concurrencia.md)).
+- Copias no contabilizadas: el objetivo del camino CPU→GPU es **exactamente una copia controlada por frame** (`queue.write_buffer` toma snapshot; no existe zero-copy por esa vía — evaluar mapped buffers `copy=False` para los streams más pesados).
+
+Obligatorio: `__slots__` / `dataclass(slots=True)` en estructuras calientes del núcleo (con la excepción del modo desarrollo, [ADR-0006](adr/ADR-0006-modos-ejecucion.md)); buffers preasignados y reutilizados; `struct.Struct` precompilado para serialización binaria.
+
+## 6. Estrategia de GC normativa
+
+1. Tras cargar assets/escena: `gc.collect()` completo + `gc.freeze()`.
+2. Durante gameplay: `gc.disable()`; `gc.collect(0)` manual solo en puntos seguros (cambio de nivel, menús, fades, presupuesto sobrante de fin de frame).
+3. La basura acíclica muere por refcounting (siempre activo); la disciplina anti-ciclos del §5 hace el resto.
+4. Modo debug con auditoría de ciclos por frame (`gc.set_debug` + contadores).
+
+**Toda la política GC es opt-in por configuración** (`Engine(gc_policy=...)`): el motor debe poder usarse como biblioteca «huésped educado» sin secuestrar el proceso anfitrión.
+
+## 7. Modos de ejecución (contrato de primera clase)
+
+La promesa del nicho (hot reload, REPL) y las disciplinas de rendimiento (§5, §6) son incompatibles en la misma configuración. Por ello existen dos modos de primera clase, definidos en [ADR-0006](adr/ADR-0006-modos-ejecucion.md):
+
+- **Modo desarrollo:** GC activo, sin freeze, clases recargables, capa de gameplay sin slots, REPL habilitado.
+- **Modo rendimiento:** todas las disciplinas de §5/§6 activas.
+
+Cada capa del motor declara su contrato de recargabilidad. Un sistema no puede reclamar los dos modos con la misma implementación sin declarar la diferencia.
+
+## 8. Proceso de desarrollo
+
+- Trabajo por fases ([Roadmap](02-ROADMAP.md)). Ninguna fase se abre sin cerrar la anterior con sus criterios de salida medidos.
+- Cada fase incluye: diseño, arquitectura, implementación, pruebas, benchmarks, perfilado, documentación y revisión crítica.
+- **Vertical slice obligatorio y temprano:** un juego de simulación con IA por-entidad (el caso que más tensiona el techo de CPython), con presupuesto de frame medido en p99. Los subsistemas nuevos se justifican porque el slice los necesita.
+- Toda decisión arquitectónica significativa se registra como ADR (contexto, decisión, alternativas, riesgos, deuda de verificación).
+- Releases públicas tempranas y frecuentes; el motor es instalable como biblioteca componible (`pip install`), no solo como framework monolítico. La supervivencia de un motor es un problema social, no solo técnico.

@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv-t/
+build/
+dist/
+
+# Herramientas
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Benchmarks — los resultados curados van en docs/benchmarks/, no los crudos
+.benchmarks/
+*.perf.json
+
+# Editores / SO
+.vscode/
+.idea/
+Thumbs.db

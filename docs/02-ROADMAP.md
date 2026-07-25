@@ -1,0 +1,77 @@
+# Roadmap Maestro
+
+**Estado:** Propuesta — pendiente de ratificación
+**Fecha:** 2026-07-25
+
+Reglas: ninguna fase se abre sin cerrar la anterior; los criterios de salida son medibles y se documentan con números reales, no estimaciones. Cada fase termina con una demo ejecutable y una revisión crítica escrita. Las duraciones son orientativas para un ritmo sostenido, no compromisos.
+
+---
+
+## Fase 0 — Fundación estratégica ✅ (esta fase)
+
+Investigación verificada (runtime 3.14, stack GPU, ECS, precedentes) con revisión adversarial; Constitución; arquitectura global; este roadmap; ADRs 0001–0006.
+
+**Criterio de salida:** ratificación por el propietario del proyecto de la Constitución y los ADRs. **Único punto pendiente.**
+
+## Fase 1 — Verdad empírica y esqueleto del Core
+
+La investigación dejó incertidumbres declaradas que son *deuda de verificación*: ningún número de la Constitución §4 se considera válido hasta medirlo en la máquina objetivo.
+
+Entregables:
+
+1. **Workspace profesional:** repo git, `pyproject.toml` (paquete `engine` con namespaces por capa), lockfile con pins exactos (CPython ≥3.14.5, wgpu-py, glfw, numpy), pytest + benchmark harness (pyperf), CI local que ejecute también el build `3.14t` (solo informativo), linting/typing estricto (ruff + pyright/mypy).
+2. **Spike S1 — techo del intérprete:** microbenchmark del bucle por-entidad (transform+física simple idiomática) → entidades/4 ms reales en la máquina objetivo, con y sin `PYTHON_JIT=1`.
+3. **Spike S2 — coste de la API gráfica:** medir µs por llamada real de wgpu-py (no FFI teórico); verificar exposición efectiva desde Python de `multi_draw_indirect`, `binding_array`, immediates/push constants, timestamp queries y el estado del feature bit de mesh shading (wgpu ≥v28 lo tiene experimental en Rust; su mapeo en wgpu-py está sin confirmar).
+4. **Spike S3 — camino de datos:** columna numpy → `write_buffer` (una copia) vs mapped buffer `copy=False`; overhead fijo por llamada numpy y umbral escalar-vs-vectorizado por tamaño de tabla.
+5. **Core L1 mínimo:** app lifecycle, logging estructurado, config, tiempo/clock de frame, event bus, registro de plugins.
+6. **L0 mínimo:** ventana glfw + surface wgpu + clear screen a través de una RHI v0 (tipos propios, sin fugas de tipos wgpu).
+
+**Criterios de salida:** tabla de números reales que confirme o corrija la Constitución §4 (si el techo escalar real es <1.000 entidades, la norma «todo sistema caliente es vectorizado» pasa de recomendación a obligación); ventana con clear a 60 fps estables con p99 medido; CI verde en ambos builds.
+
+## Fase 2 — RHI v1 y primer render
+
+Buffers, texturas, samplers, pipelines, bind groups, render passes, render bundles; shaders WGSL con reflexión declarativa (bind layouts como datos, independientes del lenguaje — prepara la migración futura a Slang); triángulo → malla → **N mallas instanciadas con una sola llamada**; timestamp queries como base del GPU profiler.
+
+**Criterios de salida:** demo con 10⁴–10⁵ instancias vía instancing/indirect dentro del presupuesto de render CPU (≤1,5 ms p99 en Python); recuento de llamadas RHI por frame publicado en el HUD de debug; cero tipos wgpu fuera de L0 (verificado por test de imports).
+
+## Fase 3 — ECS v1
+
+Arquetipos con columnas numpy, entity index con generaciones, swap-remove, command buffers diferidos, API dual `world.columns()` / `world.iter()`, caché de queries, change detection por versión de (tabla, componente); modo debug con vistas read-only fuera de la fase de escritura declarada.
+
+**Criterios de salida:** benchmarks del ECS contra los números de Fase 1 (≤3,0 ms p99 para el escenario objetivo: 10⁵ entidades vectorizadas + 5·10³ con lógica escalar); suite de tests de semántica estructural (mudanzas de arquetipo, invalidación de vistas, command buffers).
+
+## Fase 4 — Frame loop integrado y job system
+
+Scheduler declarativo por read/write sets (ADR-0005) con ejecutor secuencial determinista como contrato; ejecutor ThreadPool como experimento medido; integración simulación→extracción→render graph v0; política GC del frame (ADR-0001) activada y medida en p99; modos dev/perf operativos (ADR-0006).
+
+**Criterios de salida:** escena de 10⁵ instancias con sistemas de simulación reales cumpliendo el presupuesto global (≤6 ms Python p99); p99 sin picos de GC; el mismo binario arranca en modo dev (GC activo, recarga) y perf.
+
+## Fase 5 — Assets e iteración
+
+Asset system v1: UUIDs, base de datos, grafo de dependencias, importación (glTF primero), cache, hot reload de assets y de código de gameplay; IOThread asyncio con TaskGroup y colas acotadas con prioridades; primer importador de texturas con streaming básico.
+
+**Criterios de salida:** editar un asset o un sistema de gameplay y verlo en el juego corriendo sin reiniciar, <1 s; carga de escena sin bloquear el frame (medido).
+
+## Fase 6 — Vertical slice: simulación con IA por-entidad
+
+El juego-prueba que tensiona exactamente el punto débil demostrado: colony sim / estrategia con miles de agentes con decisiones (time-slicing de IA, LOD de simulación, utility AI vectorizada por lotes como patrones de primera clase del motor, no hacks del juego).
+
+**Criterios de salida:** slice jugable con presupuesto completo en p99 publicado; separación motor/juego auditada (el juego solo usa API pública); primer release público instalable (`pip install`).
+
+## Fase 7+ — Expansión por plugins (orden según lo que el slice demande)
+
+Física 2D/3D propia (broad/narrow phase vectorizados), audio espacial, animación + graph, partículas GPU-driven, UI, render avanzado (Forward+/clustered, sombras, PBR/IBL, post-proceso), networking, editor (el editor llega **después** de que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar es el modo de muerte clásico), visual scripting, terrain.
+
+Cada subsistema abre con su propio ADR y cierra con benchmarks contra los presupuestos de la Constitución.
+
+---
+
+## Registro de riesgos vivos
+
+| Riesgo | Mitigación estructural |
+|---|---|
+| Scope infinito sin usuarios (asesino nº1 de motores hobby) | Vertical slice en Fase 6, releases tempranas, cada subsistema justificado por el slice |
+| wgpu-py pre-1.0 rompe API o se estanca | RHI aísla todo en L0; pins exactos; plan B identificado (SDL3 GPU) sin implementar |
+| Techo de rendimiento real < presupuesto | Fase 1 lo mide antes de construir encima; escalada Nivel C (Cython→Rust) solo con perfilador |
+| Free-threading nunca llega a ser viable en el stack | Nada depende de él; scheduler degrada a secuencial |
+| Bus factor = 1 | Documentación exhaustiva desde Fase 0, ADRs, releases públicas, motor componible |
