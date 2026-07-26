@@ -2,9 +2,9 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Estado:** Fase 1 cerrada (fundación ratificada + verdad empírica + Core L1 + RHI v0). Los presupuestos de la Constitución están validados con benchmarks en la máquina de referencia: ver el [informe de Fase 1](docs/fase1-informe.md). Siguiente: Fase 2 — RHI v1 y primer render instanciado.
+**Estado:** Fase 2 cerrada — RHI v1 completa (recursos, pipelines WGSL con layouts declarativos, passes multi-attachment, timestamps de GPU sin stalls, stats por frame) y primer render real: **100.000 cubos instanciados a 60 fps con ~1 ms de CPU Python**, la tesis GPU-driven demostrada empíricamente. Informes: [Fase 1](docs/fase1-informe.md) · [Fase 2](docs/fase2-informe.md). Siguiente: Fase 3 — ECS v1.
 
-Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI local). Demo: `uv run python examples/clear_window.py`.
+Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI local). Demos: `uv run python examples/instanced_cubes.py 100000` · `examples/clear_window.py`.
 
 ## Documentos fundacionales
 

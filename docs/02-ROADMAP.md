@@ -28,11 +28,11 @@ Entregables:
 
 **Criterios de salida:** tabla de números reales que confirme o corrija la Constitución §4 (si el techo escalar real es <1.000 entidades, la norma «todo sistema caliente es vectorizado» pasa de recomendación a obligación); ventana con clear a 60 fps estables con p99 medido; CI verde en ambos builds.
 
-## Fase 2 — RHI v1 y primer render
+## Fase 2 — RHI v1 y primer render ✅ (cerrada 2026-07-25 · [informe](fase2-informe.md))
 
-Buffers, texturas, samplers, pipelines, bind groups, render passes, render bundles; shaders WGSL con reflexión declarativa (bind layouts como datos, independientes del lenguaje — prepara la migración futura a Slang); triángulo → malla → **N mallas instanciadas con una sola llamada**; timestamp queries como base del GPU profiler.
+Buffers, texturas, samplers, pipelines, bind groups, render passes; shaders WGSL con reflexión declarativa (bind layouts como datos, independientes del lenguaje); attachments como descriptores con backbuffer perezoso; timestamps de GPU sin stalls; stats por frame. Render bundles quedaron fuera con datos (S2: solo ~30 % de mejora) hasta el render graph.
 
-**Criterios de salida:** demo con 10⁴–10⁵ instancias vía instancing/indirect dentro del presupuesto de render CPU (≤1,5 ms p99 en Python); recuento de llamadas RHI por frame publicado en el HUD de debug; cero tipos wgpu fuera de L0 (verificado por test de imports).
+**Criterios de salida cumplidos:** 50.000 instancias con 1,33 ms de CPU de render (encode+submit, presupuesto 1,5 ms) y 100.000 a 60 fps con máquina fría; 18 llamadas RHI/frame constantes en `RhiFrameStats`; cero tipos wgpu fuera de L0 por test estático. Proceso: diseño juzgado por panel antes de implementar; revisión adversarial final con 10 hallazgos corregidos.
 
 ## Fase 3 — ECS v1
 
