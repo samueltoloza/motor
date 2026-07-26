@@ -60,25 +60,63 @@ class Application:
     def state(self) -> AppState:
         return self._state
 
-    def start(self) -> None:
-        """Activa plugins y aplica la política GC.
+    def start(self, context: object = None) -> None:
+        """Activa plugins. **No toca el GC** (ver ``apply_gc_policy``).
 
-        Con ``GcPolicy.ENGINE`` + ``RunMode.PERF``, ``gc.freeze()`` congela
-        **todo lo vivo en este instante**, incluidos los objetos que el
-        anfitrión creara antes de ``start()``; se revierte en el apagado.
-        Cuando exista carga de escenas, el punto de freeze se moverá tras la
-        carga (Constitución §6.1) — desviación registrada en Fase 1.
+        ``context`` es lo que reciben los plugins en ``activate``; por defecto
+        la propia Application. El Engine pasa un contexto más rico (world,
+        schedule, gfx): sin este parámetro un plugin de L3 solo veía la
+        Application y nunca el mundo — hallazgo del panel de Fase 4.
         """
         if self._state is not AppState.CREATED:
             raise RuntimeError(f"start() en estado {self._state.name}")
-        self.plugins.activate_all(self)
-        if self.config.gc_policy is GcPolicy.ENGINE:
-            # Todo lo vivo tras el arranque es de larga vida: fuera del GC.
-            gc.collect()
-            if self.config.mode is RunMode.PERF:
-                gc.freeze()
-                self._gc_frozen = True
+        self.plugins.activate_all(context if context is not None else self)
         self._state = AppState.STARTED
+
+    def begin_frame_loop(self) -> None:
+        """Activa la disciplina de GC del bucle (Constitución §6.2).
+
+        Existe aparte de ``run()`` para que un anfitrión con bucle propio
+        —una demo que controla la cámara, un editor, un test— obtenga la
+        misma política sin reimplementarla. Sin esto, medir en «modo perf»
+        con un bucle propio medía en realidad con el GC cíclico activo.
+        """
+        if (
+            self.config.gc_policy is GcPolicy.ENGINE
+            and self.config.mode is RunMode.PERF
+            and gc.isenabled()
+        ):
+            gc.disable()
+            self._gc_managed = True
+
+    def end_frame_loop(self) -> None:
+        """Revierte ``begin_frame_loop``. Idempotente."""
+        if self._gc_managed:
+            gc.enable()
+            self._gc_managed = False
+
+    def shutdown(self) -> None:
+        """Apagado explícito e idempotente para anfitriones con bucle propio."""
+        if self._state is AppState.STOPPED:
+            return
+        self.end_frame_loop()
+        self._shutdown()
+
+    def apply_gc_policy(self) -> None:
+        """Congela lo vivo y deja el GC listo para el bucle.
+
+        Se invoca **después de poblar la escena** (Constitución §6.1): el
+        freeze debe abarcar los datos cargados, no solo el arranque vacío.
+        Antes vivía dentro de ``start()``, que corre antes de que exista la
+        escena — desviación que registraba el propio docstring y que el panel
+        de Fase 4 elevó a bloqueante.
+        """
+        if self.config.gc_policy is not GcPolicy.ENGINE:
+            return
+        gc.collect()
+        if self.config.mode is RunMode.PERF and not self._gc_frozen:
+            gc.freeze()
+            self._gc_frozen = True
         _log.info(
             "%s arrancada (modo=%s, gc=%s)",
             self.config.app_name,
@@ -96,12 +134,7 @@ class Application:
         if self._state is not AppState.STARTED:
             raise RuntimeError(f"run() en estado {self._state.name}")
         self._state = AppState.RUNNING
-        gc_frame_managed = (
-            self.config.gc_policy is GcPolicy.ENGINE and self.config.mode is RunMode.PERF
-        )
-        if gc_frame_managed and gc.isenabled():
-            gc.disable()
-            self._gc_managed = True
+        self.begin_frame_loop()
         clock = self.clock
         stats = self.stats
         clock.resync()  # descarta el tiempo transcurrido entre start() y run()
@@ -113,9 +146,7 @@ class Application:
                 # normativo existe para ver los stalls, no para taparlos.
                 stats.record(clock.last_raw_dt)
         finally:
-            if self._gc_managed:
-                gc.enable()
-                self._gc_managed = False
+            self.end_frame_loop()
             self._shutdown()
 
     def collect_at_safe_point(self, generation: int = 0) -> int:

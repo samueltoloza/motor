@@ -4,10 +4,12 @@ Semántica normativa en docs/design/ecs-v1.md (v1.1, aprobada por panel).
 Las decisiones no obvias llevan referencia a su regla.
 """
 
+import threading
+
 import numpy as np
 
 from engine.core.log import get_logger
-from engine.ecs.components import ComponentId, ComponentMeta, meta_of
+from engine.ecs.components import ComponentId, ComponentMeta, meta_by_id, meta_of
 from engine.ecs.entity import Entity, EntityAllocator, unpack
 from engine.ecs.errors import EcsStructuralError, EcsValidationError, EntityNotAlive
 from engine.ecs.storage import Table
@@ -143,6 +145,17 @@ class Query:
         self._seen: dict[tuple[int, ComponentId], int] = {}
         self._view_order = tuple(metas)
 
+    @property
+    def tables(self) -> tuple:
+        """Tablas coincidentes (tras ``refresh()``). Para consumidores que
+        necesitan dimensionar recursos antes de iterar."""
+        return tuple(self._tables)
+
+    def refresh(self) -> None:
+        """Actualiza el matching sin iterar. Idempotente dentro de una época."""
+        if self._epoch != self._world._archetype_epoch:
+            self._refresh()
+
     def _refresh(self) -> None:
         world = self._world
         # Matching compartido entre handles con la misma firma (QueryDef del
@@ -230,6 +243,24 @@ class CommandBuffer:
     def remove(self, entity: Entity, component: type) -> None:
         self._ops.append(("remove", entity, component))
 
+    def discard(self) -> int:
+        """Descarta el buffer sin aplicarlo, liberando los Entity reservados.
+
+        Un frame abortado (excepción a mitad de sistema) fugaba un índice por
+        cada ``spawn`` grabado: quedaban reservados en el allocator y nunca
+        volvían a la free-list. El schedule invoca esto en su manejo de
+        errores. Devuelve cuántas reservas se liberaron.
+        """
+        freed = 0
+        for op in self._ops:
+            if op[0] == "spawn":
+                index, _ = unpack(op[1])
+                if self._world._entity_table[index] is None:
+                    self._world._allocator.free(index)
+                    freed += 1
+        self._ops.clear()
+        return freed
+
     def __len__(self) -> int:
         return len(self._ops)
 
@@ -243,7 +274,7 @@ class World:
         "_changed_query_keys",
         "_entity_row",
         "_entity_table",
-        "_iter_depth",
+        "_local",
         "_match_cache",
         "_stats_skipped_commands",
         "_tables",
@@ -258,11 +289,42 @@ class World:
         self._entity_row: list[int] = []
         self._tables: dict[frozenset[ComponentId], Table] = {}
         self._archetype_epoch = 0
-        self._iter_depth = 0
+        # Estado POR HILO: bajo el ejecutor paralelo, un guardia global hacía
+        # que la excepción de un sistema pusiera a cero la profundidad de otro
+        # hilo que seguía iterando — el contador acababa en -1 (truthy) y todo
+        # cambio estructural fallaba para siempre (crítica reproducida por el
+        # panel). Coste: una búsqueda de atributo por iteración de query, no
+        # por tabla ni por entidad.
+        self._local = threading.local()
         self._view_classes: dict[ComponentId, type] = {}
         self._match_cache: dict[tuple, tuple[int, list[Table]]] = {}
         self._changed_query_keys: set[tuple] = set()
         self._stats_skipped_commands = 0
+
+    # -- estado por hilo ---------------------------------------------------
+
+    @property
+    def _iter_depth(self) -> int:
+        return getattr(self._local, "depth", 0)
+
+    @_iter_depth.setter
+    def _iter_depth(self, value: int) -> None:
+        self._local.depth = value
+
+    @property
+    def _current_system(self):
+        """Sistema en curso EN ESTE HILO (lo publica el schedule).
+
+        Permite validar en modo dev que ninguna de las tres rutas de acceso
+        (query/iter/get) sale de los sets declarados. Por hilo: con un solo
+        atributo, dos sistemas concurrentes se pisaban y la validación
+        atribuía los accesos al sistema equivocado.
+        """
+        return getattr(self._local, "system", None)
+
+    @_current_system.setter
+    def _current_system(self, value) -> None:
+        self._local.system = value
 
     # -- infraestructura interna ------------------------------------------
 
@@ -304,11 +366,52 @@ class World:
             setattr(view, name, col[:n])
         return view
 
+    def _check_declared(
+        self, ids: frozenset[ComponentId], writes: frozenset[ComponentId], route: str
+    ) -> None:
+        """En dev, verifica que el sistema en curso declaró lo que accede.
+
+        ADR-0005 §5 promete que mentir en el write-set se convierte en error
+        inmediato, pero la protección solo existía en ``Query.__iter__``:
+        ``iter()`` y ``get()`` escribían en silencio. Esto cierra las tres.
+        """
+        entry = self._current_system
+        if entry is None or not self.debug:
+            return
+        undeclared_w = writes - entry.writes
+        if undeclared_w:
+            names = sorted(meta_by_id(c).qualified_name for c in undeclared_w)
+            raise EcsValidationError(
+                f"{entry.name}: {route} escribe {names} sin declararlo en writes="
+            )
+        undeclared_r = ids - (entry.reads | entry.writes)
+        if undeclared_r:
+            names = sorted(meta_by_id(c).qualified_name for c in undeclared_r)
+            raise EcsValidationError(
+                f"{entry.name}: {route} accede a {names} sin declararlo en reads=/writes="
+            )
+
     def _guard_structural(self) -> None:
         if self._iter_depth:
             raise EcsStructuralError(
                 "cambio estructural durante una iteración: usa world.commands()"
             )
+
+    def reset_iteration_guard(self) -> int:
+        """Restablece el guardia de iteración **de este hilo** tras un error.
+
+        Un sistema que lanza dentro de un ``for`` sobre un query puede dejar
+        el generador suspendido: su ``finally`` no corre hasta que el
+        generador muere, y mientras tanto la profundidad queda incrementada,
+        bloqueando todo cambio estructural posterior.
+
+        Por hilo, no global: la versión global ponía a cero la profundidad de
+        otro hilo que seguía iterando y el contador acababa en −1 para
+        siempre. Devuelve la profundidad que había pendiente en este hilo.
+        """
+        pending = self._iter_depth
+        self._iter_depth = 0
+        return pending
 
     # -- entidades ---------------------------------------------------------
 
@@ -444,6 +547,9 @@ class World:
         meta = meta_of(component)
         if meta.is_tag:
             raise EcsValidationError(f"{meta.qualified_name} es un tag: no tiene campos")
+        # El proxy permite escribir, así que en dev se exige declararlo como
+        # escritura: no hay forma de saber si el sistema solo va a leer.
+        self._check_declared(frozenset({meta.id}), frozenset({meta.id}), "world.get()")
         return ComponentProxy(self, entity, meta)
 
     def has(self, entity: Entity, component: type) -> bool:
@@ -462,6 +568,7 @@ class World:
         without_tags: tuple[type, ...] = (),
     ) -> Query:
         q = Query(self, comps, write, changed, entities, with_tags, without_tags)
+        self._check_declared(frozenset(q._ids), q._write, "world.query()")
         if changed and self.debug:
             key = (q._ids, q._write, q._changed, entities)
             if key in self._changed_query_keys:
@@ -487,6 +594,7 @@ class World:
         for m in metas:
             if m.is_tag:
                 raise EcsValidationError(f"{m.qualified_name} es un tag: no entrega columnas")
+        self._check_declared(frozenset(ids), write_ids, "world.iter()")
         required = set(ids)
         tables = [t for sig, t in self._tables.items() if required <= sig]
         cls = _materialized_class(tuple(metas))

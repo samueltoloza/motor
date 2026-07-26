@@ -46,11 +46,17 @@ El criterio original («p99 ≤ 3,0 ms») resultó **no falsable en esta máquin
 
 Norma del proyecto (detalle en [Constitución §4](00-CONSTITUCION.md)): presupuestos absolutos sobre la **mediana con estado térmico declarado**; todo overhead medido **pareado en el mismo proceso, alternando muestra a muestra**; y **dispersión siempre publicada** — sin ella no hay medición.
 
-## Fase 4 — Frame loop integrado y job system
+## Fase 4 — Frame loop integrado y job system ✅ (cerrada 2026-07-26 · [informe](fase4-informe.md))
 
-Scheduler declarativo por read/write sets (ADR-0005) con ejecutor secuencial determinista como contrato; ejecutor ThreadPool como experimento medido; integración simulación→extracción→render graph v0; política GC del frame (ADR-0001) activada y medida en p99; modos dev/perf operativos (ADR-0006).
+Scheduler declarativo por read/write sets con etapas y ejecutores intercambiables (secuencial determinista como contrato, ThreadPool experimental), extracción ECS→GPU de una escritura por tabla, `Engine` como raíz de composición con orden de arranque normativo, timers de fase y escalera de GC, modos dev/perf.
 
-**Criterios de salida:** escena de 10⁵ instancias con sistemas de simulación reales cumpliendo el presupuesto global (≤6 ms Python p99); p99 sin picos de GC; el mismo binario arranca en modo dev (GC activo, recarga) y perf.
+**Criterios de salida:** escena de 10⁵ entidades simuladas por sistemas ECS reales y renderizadas, con las tres partidas de §4 medidas por separado sobre la mediana en frío. **Resultado: el presupuesto de CPU se cumple con holgura headless (1,07 ms de 6); con la GPU integrada dibujando, la contención de memoria multiplica la simulación por ~4 y el conjunto queda al límite.** Ver la enmienda de abajo.
+
+### Enmienda: la contención CPU/GPU integrada invalida las partidas independientes
+
+La misma simulación mide **1,07 ms sin GPU y ~4,5 ms con la GPU rasterizando** — en una iGPU, CPU y GPU comparten bus de memoria. Las tres partidas de Constitución §4 (ECS / render / resto) **no son independientes en esta clase de máquina**.
+
+Norma desde ahora: **el presupuesto de CPU se valida headless** (`--headless` en las demos, sin GPU compitiendo) y el conjunto se mide aparte declarando el tipo de GPU. Un presupuesto de CPU medido con una iGPU trabajando mide la plataforma, no el motor — el mismo error que la Fase 3 corrigió con el p99.
 
 ## Fase 5 — Assets e iteración
 

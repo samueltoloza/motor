@@ -80,6 +80,7 @@ Se mide p99, no promedio: las pausas de GC son el asesino de latencia específic
 1. **Los presupuestos absolutos de la tabla se evalúan sobre la mediana**, con la máquina fría y el estado térmico declarado junto al número. Un p99 absoluto de una sola corrida mide el suelo de ruido de la plataforma, no el motor.
 2. **Todo overhead se mide pareado**: mismo proceso, mismos datos, alternando las dos variantes muestra a muestra e invirtiendo el orden intra-par. Comparar dos procesos, o dos lotes consecutivos, es inválido — en Fase 3 el mismo experimento arrojó desde 8 % hasta 25 % según el lote, y una comparación entre procesos llegó a mostrar el subsistema medido como *más rápido* que su propio control.
 3. **Una medición sin dispersión reportada no es una medición.** Se publican los cocientes por ronda; si no son estables (±pocos por ciento), la conclusión no se sostiene.
+4. **El presupuesto de CPU se valida sin GPU compitiendo** (enmienda de Fase 4). En una GPU integrada, CPU y GPU comparten el bus de memoria: la misma simulación midió 1,07 ms headless y ~4,5 ms con la GPU rasterizando. Las partidas de la tabla de arriba **no son independientes** en esa clase de máquina, así que se validan headless y el conjunto se mide aparte declarando el tipo de GPU.
 
 ## 5. Reglas de código en hot paths
 

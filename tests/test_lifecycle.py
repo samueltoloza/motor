@@ -80,6 +80,8 @@ class TestApplication:
             app.request_stop()
 
         try:
+            app.start()
+            app.apply_gc_policy()  # el freeze es explícito y posterior a la carga
             app.run(frame)
             assert frozen_during[0] > 0  # hubo freeze durante la ejecución
             assert gc.get_freeze_count() == 0  # y se revirtió al apagar
@@ -87,6 +89,41 @@ class TestApplication:
             gc.unfreeze()
             if not gc.isenabled():
                 gc.enable()
+
+    def test_start_no_toca_el_gc(self) -> None:
+        """El freeze debe ver la escena cargada, no el mundo vacío
+        (Constitución §6.1; hallazgo bloqueante del panel de Fase 4)."""
+        app = Application(EngineConfig(gc_policy=GcPolicy.ENGINE, mode=RunMode.PERF))
+        try:
+            app.start()
+            assert gc.get_freeze_count() == 0  # start() ya no congela
+            app.apply_gc_policy()
+            assert gc.get_freeze_count() > 0
+        finally:
+            gc.unfreeze()
+
+    def test_start_pasa_contexto_a_los_plugins(self) -> None:
+        """Sin esto un plugin de L3 nunca vería world/schedule/gfx."""
+        visto = []
+
+        class Espia:
+            @property
+            def info(self):
+                from engine.core import PluginInfo
+
+                return PluginInfo(name="espia")
+
+            def activate(self, ctx) -> None:
+                visto.append(ctx)
+
+            def deactivate(self, ctx) -> None:
+                pass
+
+        contexto = object()
+        app = Application()
+        app.plugins.register(Espia())
+        app.start(context=contexto)
+        assert visto == [contexto]
 
     def test_politica_engine_dev_no_desactiva_gc(self) -> None:
         observed: list[bool] = []

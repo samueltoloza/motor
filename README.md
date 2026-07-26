@@ -2,11 +2,11 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Estado:** Fase 3 cerrada — **ECS de arquetipos con columnas numpy** (API dual vectorizada/materializada, command buffers, change detection, tags, hot-reload de componentes) sobre la RHI v1 de Fase 2. 105.000 entidades simuladas por frame dentro de presupuesto. Informes: [Fase 1](docs/fase1-informe.md) · [Fase 2](docs/fase2-informe.md) · [Fase 3](docs/fase3-informe.md). Siguiente: Fase 4 — frame loop integrado y job system.
+**Estado:** Fase 4 cerrada — **el motor es un motor**: scheduler declarativo por read/write sets, extracción ECS→GPU y `Engine` que compone ventana, RHI, mundo y sistemas en un frame coherente. 100.000 entidades cuyo movimiento lo deciden sistemas ECS reales, extraídas y dibujadas en un solo draw. Informes: [Fase 1](docs/fase1-informe.md) · [Fase 2](docs/fase2-informe.md) · [Fase 3](docs/fase3-informe.md) · [Fase 4](docs/fase4-informe.md). Siguiente: Fase 5 — assets, streaming y hot reload.
 
 Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI local).
-Demos: `uv run python examples/instanced_cubes.py 100000` · `examples/clear_window.py`.
-Benchmarks: `benchmarks/s5_ecs.py` (escenario completo) y `s5_ecs_overhead.py` (coste de la abstracción, medición pareada).
+Demos: `uv run python examples/ecs_cubes.py 100000` (motor completo; añade `--headless` para medir CPU sin GPU compitiendo, `--dev` para el modo con validaciones) · `examples/instanced_cubes.py` · `examples/clear_window.py`.
+Benchmarks: `s5_ecs.py` (escenario ECS), `s5_ecs_overhead.py` (coste de la abstracción, medición pareada), `s6_layout.py` (layout CPU vs GPU).
 
 ## Documentos fundacionales
 

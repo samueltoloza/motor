@@ -21,26 +21,53 @@ class QuerySpec:
 
 @dataclass(slots=True, frozen=True, kw_only=True)
 class SystemSpec:
+    """Declaración estática de un sistema: el scheduler la lee sin ejecutarlo.
+
+    ``reads``/``writes`` son obligatorios para lo que no es inspeccionable en
+    los queries — es decir, para todo acceso vía ``world.iter()``/``world.get()``.
+    ``records_commands`` y ``main_thread`` mapean a los recursos sintéticos
+    ``Structural`` y ``MainThread`` del schedule (docs/design/frame-v1.md §1).
+    """
+
     name: str
     queries: tuple[QuerySpec, ...] = field(default_factory=tuple)
+    reads: tuple[type, ...] = field(default_factory=tuple)
+    writes: tuple[type, ...] = field(default_factory=tuple)
+    records_commands: bool = False
+    main_thread: bool = False
 
 
-def system(*, queries: list[dict] | tuple[dict, ...] = ()) -> Callable:
-    """Declara un sistema ECS con sus queries como metadatos estáticos.
+def system(
+    *,
+    queries: list[dict] | tuple[dict, ...] = (),
+    reads: tuple[type, ...] = (),
+    writes: tuple[type, ...] = (),
+    records_commands: bool = False,
+    main_thread: bool = False,
+) -> Callable:
+    """Declara un sistema ECS con sus sets como metadatos estáticos.
 
     Uso::
 
-        @system(queries=[dict(comps=(Position, Velocity), write=(Position,))])
-        def integrate(world, q, dt): ...
+        @system(queries=[dict(comps=(Position, Velocity), write=(Position,))],
+                reads=(Position, Velocity), writes=(Position,))
+        def integrate(ctx): ...
 
-    El binding real (crear los handles de query y pasarlos al cuerpo) lo hará
-    el scheduler; hoy ``bind_queries(world, fn)`` lo hace manualmente.
+    El sistema recibe un único ``SystemContext`` (world, dt, frame, queries,
+    commands). ``bind_queries`` sigue disponible para uso manual sin schedule.
     """
 
     specs = tuple(QuerySpec(**q) for q in queries)
 
     def decorate(fn: Callable) -> Callable:
-        fn.__ecs_system__ = SystemSpec(name=fn.__qualname__, queries=specs)
+        fn.__ecs_system__ = SystemSpec(
+            name=fn.__qualname__,
+            queries=specs,
+            reads=tuple(reads),
+            writes=tuple(writes),
+            records_commands=records_commands,
+            main_thread=main_thread,
+        )
         return fn
 
     return decorate

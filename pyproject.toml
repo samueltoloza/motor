@@ -46,7 +46,9 @@ select = [
 ]
 ignore = [
     "SIM108",    # ternarios forzados no siempre ayudan en hot paths
-    "RUF002",    # docs en español: guiones tipográficos (–, —) son correctos
+    "RUF001",    # docs en español: guiones tipográficos (–, —) son correctos
+    "RUF002",
+    "RUF003",
 ]
 
 [tool.pytest.ini_options]
