@@ -2,9 +2,11 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Estado:** Fase 2 cerrada — RHI v1 completa (recursos, pipelines WGSL con layouts declarativos, passes multi-attachment, timestamps de GPU sin stalls, stats por frame) y primer render real: **100.000 cubos instanciados a 60 fps con ~1 ms de CPU Python**, la tesis GPU-driven demostrada empíricamente. Informes: [Fase 1](docs/fase1-informe.md) · [Fase 2](docs/fase2-informe.md). Siguiente: Fase 3 — ECS v1.
+**Estado:** Fase 3 cerrada — **ECS de arquetipos con columnas numpy** (API dual vectorizada/materializada, command buffers, change detection, tags, hot-reload de componentes) sobre la RHI v1 de Fase 2. 105.000 entidades simuladas por frame dentro de presupuesto. Informes: [Fase 1](docs/fase1-informe.md) · [Fase 2](docs/fase2-informe.md) · [Fase 3](docs/fase3-informe.md). Siguiente: Fase 4 — frame loop integrado y job system.
 
-Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI local). Demos: `uv run python examples/instanced_cubes.py 100000` · `examples/clear_window.py`.
+Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI local).
+Demos: `uv run python examples/instanced_cubes.py 100000` · `examples/clear_window.py`.
+Benchmarks: `benchmarks/s5_ecs.py` (escenario completo) y `s5_ecs_overhead.py` (coste de la abstracción, medición pareada).
 
 ## Documentos fundacionales
 
@@ -13,6 +15,11 @@ Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI lo
 | [Constitución](docs/00-CONSTITUCION.md) | Normas supremas: misión, nicho y renuncias; política de frontera nativa; runtime; presupuestos p99; reglas de hot path; GC; modos de ejecución; proceso |
 | [Arquitectura global](docs/01-ARQUITECTURA.md) | Principio «CPU delgada, GPU gorda»; capas L0–L5 y regla de dependencia; plugins; ciclo de vida del frame; mapa de módulos |
 | [Roadmap](docs/02-ROADMAP.md) | Fases 0–7+ con criterios de salida medibles; registro de riesgos vivos |
+
+## Diseños de subsistema
+
+- [RHI v1](docs/design/rhi-v1.md) — API gráfica del motor (Fase 2)
+- [ECS v1](docs/design/ecs-v1.md) — arquetipos columnar y queries duales (Fase 3)
 
 ## Decisiones registradas (ADRs)
 

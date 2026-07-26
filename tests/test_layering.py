@@ -19,6 +19,13 @@ _CHECK_RHI_API = (
     "sys.exit(1 if leaked else 0)"
 )
 
+_CHECK_ECS = (
+    "import sys; import engine.ecs; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform') "
+    "if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
 
 def _run(code: str) -> int:
     return subprocess.run([sys.executable, "-c", code], check=False).returncode
@@ -31,6 +38,11 @@ class TestLayering:
     def test_rhi_api_no_carga_wgpu(self) -> None:
         assert _run(_CHECK_RHI_API) == 0, (
             "engine.rhi/api importó wgpu al nivel de módulo; el backend debe ser perezoso"
+        )
+
+    def test_ecs_no_importa_l0(self) -> None:
+        assert _run(_CHECK_ECS) == 0, (
+            "engine.ecs (L2) importó L0 (rhi/platform/wgpu/glfw): viola la regla de capas"
         )
 
     def test_l0_solo_importa_core_log(self) -> None:

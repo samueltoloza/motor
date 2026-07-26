@@ -1,6 +1,6 @@
 # ADR-0004 — ECS: arquetipos sin chunks con columnas numpy SoA y API de queries dual
 
-**Estado:** Propuesto · **Fecha:** 2026-07-25
+**Estado:** Aceptado · **Fecha:** 2026-07-25 · **Enmienda 2026-07-26:** la decisión 6 («componentes-tag como bitmasks fuera de tablas») se sustituye por **tags en la firma del arquetipo** (estilo Flecs/Bevy): `add/remove` de tag es una mudanza de arquetipo, apta para estados de baja frecuencia; el churn alto usa campos booleanos o columnas de validez. Motivo: el bitmask externo rompía la semántica de queries por firma y duplicaba el matching; el coste de mudanza queda vigilado por benchmark de churn. Detalle en docs/design/ecs-v1.md (panel de Fase 3).
 
 ## Contexto
 

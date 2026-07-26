@@ -75,6 +75,12 @@ Presupuestos de escala (órdenes de magnitud razonados, **pendientes de validaci
 
 Se mide p99, no promedio: las pausas de GC son el asesino de latencia específico de CPython y solo el percentil las captura.
 
+**Metodología de medición obligatoria** (enmienda de Fase 3, aprendida a base de equivocarse). En esta clase de máquina — portátil de refrigeración pasiva — la deriva térmica entre dos ejecuciones supera al efecto que se quiere medir. Normas:
+
+1. **Los presupuestos absolutos de la tabla se evalúan sobre la mediana**, con la máquina fría y el estado térmico declarado junto al número. Un p99 absoluto de una sola corrida mide el suelo de ruido de la plataforma, no el motor.
+2. **Todo overhead se mide pareado**: mismo proceso, mismos datos, alternando las dos variantes muestra a muestra e invirtiendo el orden intra-par. Comparar dos procesos, o dos lotes consecutivos, es inválido — en Fase 3 el mismo experimento arrojó desde 8 % hasta 25 % según el lote, y una comparación entre procesos llegó a mostrar el subsistema medido como *más rápido* que su propio control.
+3. **Una medición sin dispersión reportada no es una medición.** Se publican los cocientes por ronda; si no son estables (±pocos por ciento), la conclusión no se sostiene.
+
 ## 5. Reglas de código en hot paths
 
 Prohibido en cualquier código que se ejecute por-frame o por-entidad:

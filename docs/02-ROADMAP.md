@@ -34,11 +34,17 @@ Buffers, texturas, samplers, pipelines, bind groups, render passes; shaders WGSL
 
 **Criterios de salida cumplidos:** 50.000 instancias con 1,33 ms de CPU de render (encode+submit, presupuesto 1,5 ms) y 100.000 a 60 fps con máquina fría; 18 llamadas RHI/frame constantes en `RhiFrameStats`; cero tipos wgpu fuera de L0 por test estático. Proceso: diseño juzgado por panel antes de implementar; revisión adversarial final con 10 hallazgos corregidos.
 
-## Fase 3 — ECS v1
+## Fase 3 — ECS v1 ✅ (cerrada 2026-07-26 · [informe](fase3-informe.md))
 
-Arquetipos con columnas numpy, entity index con generaciones, swap-remove, command buffers diferidos, API dual `world.columns()` / `world.iter()`, caché de queries, change detection por versión de (tabla, componente); modo debug con vistas read-only fuera de la fase de escritura declarada.
+Arquetipos con columnas numpy, entity index con generaciones saturantes, swap-remove, command buffers diferidos, API dual `world.query()` (vistas numpy) / `world.iter()` (materializada), caché de matching compartida, change detection por versión de (tabla, componente), filtrado por tags, modo debug con vistas read-only.
 
-**Criterios de salida:** benchmarks del ECS contra los números de Fase 1 (≤3,0 ms p99 para el escenario objetivo: 10⁵ entidades vectorizadas + 5·10³ con lógica escalar); suite de tests de semántica estructural (mudanzas de arquetipo, invalidación de vistas, command buffers).
+**Criterio de salida:** el escenario (10⁵ vectorizadas + 5·10³ escalares, 1.000 frames sostenidos) corre en **p50 1,27–1,79 ms** según estado térmico, contra un presupuesto de 1,5 ms — cumplido en frío, rozado en caliente. El sobrecoste de la abstracción ECS frente al mismo cálculo escrito a mano con numpy, medido de forma pareada, es **+7 % vectorizado y +25 % escalar**. Suite de semántica estructural (44 tests) verde.
+
+### Enmienda metodológica (aplica a todas las fases futuras)
+
+El criterio original («p99 ≤ 3,0 ms») resultó **no falsable en esta máquina** y el primer intento de rescatarlo — un control ejecutado en otro proceso — resultó **inválido**: llegó a mostrar el ECS como más rápido que su propio control, que hace estrictamente menos trabajo. La causa es la deriva térmica de un portátil pasivo, que entre dos ejecuciones supera al efecto medido.
+
+Norma del proyecto (detalle en [Constitución §4](00-CONSTITUCION.md)): presupuestos absolutos sobre la **mediana con estado térmico declarado**; todo overhead medido **pareado en el mismo proceso, alternando muestra a muestra**; y **dispersión siempre publicada** — sin ella no hay medición.
 
 ## Fase 4 — Frame loop integrado y job system
 

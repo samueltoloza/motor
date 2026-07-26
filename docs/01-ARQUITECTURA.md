@@ -101,6 +101,7 @@ Asignación de los módulos objetivo del proyecto a capas (los no listados deriv
 
 | Área | Decisión | ADR |
 |---|---|---|
+| Estado implementado | L0 (`engine.platform`, `engine.rhi`) y L1 (`engine.core`) desde Fase 1–2; **L2 arranca con `engine.ecs`** (Fase 3) | — |
 | Runtime | CPython ≥3.14.5 estándar; free-threading como upside validado en CI | [ADR-0001](adr/ADR-0001-runtime.md) |
 | Dependencias | Frontera nativa de 3 niveles, lista blanca cerrada | [ADR-0002](adr/ADR-0002-frontera-nativa.md) |
 | Gráficos | wgpu-py único backend 1–2 años, tras RHI propia de 3 niveles (core WebGPU / feature bits / escape hatch); GPU-driven; WGSL hoy, Slang mañana | [ADR-0003](adr/ADR-0003-stack-grafico.md) |
