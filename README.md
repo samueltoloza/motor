@@ -8,6 +8,12 @@ Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI lo
 Demos: `uv run python examples/ecs_cubes.py 100000` (motor completo; añade `--headless` para medir CPU sin GPU compitiendo, `--dev` para el modo con validaciones) · `examples/instanced_cubes.py` · `examples/clear_window.py`.
 Benchmarks: `s5_ecs.py` (escenario ECS), `s5_ecs_overhead.py` (coste de la abstracción, medición pareada), `s6_layout.py` (layout CPU vs GPU).
 
+## Empieza aquí
+
+**[Guía del motor](docs/GUIA.md)** — todos los conceptos explicados con analogías sencillas, glosario, flujo del código paso a paso y un ejemplo completo comentado. Si es tu primer contacto con el proyecto, este es el documento.
+
+Su ejemplo acompañante, listo para ejecutar: `uv run python examples/tutorial_particulas.py`
+
 ## Documentos fundacionales
 
 | Documento | Contenido |
