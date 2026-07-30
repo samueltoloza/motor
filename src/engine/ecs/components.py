@@ -127,6 +127,28 @@ def _register(
     return meta
 
 
+def snapshot_registry() -> tuple[dict, dict, int]:
+    """Copia del registro global, para poder deshacer una recarga fallida.
+
+    Ejecutar el cuerpo de un módulo registra componentes en estas tablas
+    globales, y restaurar solo el ``__dict__`` del módulo no las deshace: un
+    componente registrado durante una recarga abortada quedaba en el registro
+    para siempre, con su id consumido.
+    """
+    return dict(_registry_by_name), dict(_registry_by_id), _next_id
+
+
+def restore_registry(state: tuple[dict, dict, int]) -> None:
+    """Restaura el registro global tal como estaba antes de la recarga."""
+    global _next_id
+    by_name, by_id, next_id = state
+    _registry_by_name.clear()
+    _registry_by_name.update(by_name)
+    _registry_by_id.clear()
+    _registry_by_id.update(by_id)
+    _next_id = next_id
+
+
 def meta_of(component: type) -> ComponentMeta:
     meta = getattr(component, "__ecs_meta__", None)
     if meta is None:

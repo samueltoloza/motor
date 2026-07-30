@@ -58,11 +58,23 @@ La misma simulación mide **1,07 ms sin GPU y ~4,5 ms con la GPU rasterizando** 
 
 Norma desde ahora: **el presupuesto de CPU se valida headless** (`--headless` en las demos, sin GPU compitiendo) y el conjunto se mide aparte declarando el tipo de GPU. Un presupuesto de CPU medido con una iGPU trabajando mide la plataforma, no el motor — el mismo error que la Fase 3 corrigió con el p99.
 
-## Fase 5 — Assets e iteración
+## Fase 5a — Assets, cocinado y hot reload ✅ (cerrada 2026-07-26 · [informe](fase5-informe.md) · [diseño](design/assets-v1.md))
 
-Asset system v1: UUIDs, base de datos, grafo de dependencias, importación (glTF primero), cache, hot reload de assets y de código de gameplay; IOThread asyncio con TaskGroup y colas acotadas con prioridades; primer importador de texturas con streaming básico.
+Asset system v1: UUIDs y `.meta`, base de datos con invalidación **por hash de contenido**, grafo de dependencias con inverso, **pipeline de cocinado** (glTF → formato crudo memmapeable), IOThread asyncio con cruce de hilos especificado, handles con máquina de estados completa, y hot reload de assets **y de código con transacción y rollback**.
 
-**Criterios de salida:** editar un asset o un sistema de gameplay y verlo en el juego corriendo sin reiniciar, <1 s; carga de escena sin bloquear el frame (medido).
+**Criterios de salida (falsables, ver diseño §7):** p50 ≤ 1 s de recarga de asset con la cadencia del vigilante declarada; recarga de código con estado del mundo idéntico entidad a entidad; carga sin bloquear medida **de forma pareada** (p50 no sube más de 0,5 ms).
+
+### Enmienda de alcance y de arquitectura
+
+El panel de diseño midió que **`json.loads` y `zlib.decompress` retienen el GIL de forma atómica** (68–71 ms para el JSON de una escena glTF realista; 64 ms solo para descomprimir un PNG). Consecuencia: en CPython, «cargar en un hilo de fondo» **no funciona** para formatos que exigen decodificación, y ningún presupuesto de integración puede arreglarlo porque el daño ocurre dentro del hilo de IO.
+
+Por eso el **cocinado en tiempo de importación deja de ser un no-objetivo y pasa a ser el eje**: el runtime solo abre formatos crudos con `memmap` (1,6 ms para 16 MB, sin decodificar nada). Es el patrón de los motores comerciales, y ahora sabemos que aquí es obligatorio, no una optimización.
+
+Además, **las texturas se difieren a 5b** con sus números ya medidos (un PNG 2048² con filtro Paeth cuesta 1.733 ms en Python puro; el mejor desfiltrado vectorizado que se encontró tiene un suelo de 391 ms). Exigen además soporte de muestreo en el renderer, que no existe todavía.
+
+## Fase 5b — Texturas, materiales y streaming (diferida)
+
+Importador de imagen con cocinado a crudo, muestreo de texturas en el renderer, materiales, streaming de escenas grandes y empaquetado.
 
 ## Fase 6 — Vertical slice: simulación con IA por-entidad
 

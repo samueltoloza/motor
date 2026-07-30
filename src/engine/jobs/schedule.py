@@ -78,16 +78,37 @@ class ScheduleStats:
 class _Entry:
     """Un sistema registrado con todo lo que el schedule necesita de él."""
 
-    __slots__ = ("ctx", "fn", "name", "reads", "spec", "stage", "writes")
+    __slots__ = ("ctx", "fn", "module", "name", "qualname", "reads", "spec", "stage", "writes")
 
     def __init__(self, fn, spec: SystemSpec) -> None:
         self.fn = fn
         self.spec = spec
         self.name = spec.name
+        # Coordenadas para re-resolver la función tras un reload: guardar la
+        # referencia dura no basta, porque importlib.reload crea funciones
+        # NUEVAS y el schedule seguiría llamando a la vieja (con los globals
+        # nuevos, que es aún peor: recarga a medias en silencio).
+        target = getattr(fn, "__func__", fn)
+        self.module = getattr(target, "__module__", "")
+        self.qualname = getattr(target, "__qualname__", "")
         self.reads: frozenset[int] = frozenset()
         self.writes: frozenset[int] = frozenset()
         self.stage = 0
         self.ctx: SystemContext | None = None
+
+    @property
+    def reloadable(self) -> bool:
+        """Solo las funciones de nivel de módulo se pueden re-resolver.
+
+        Un método ligado sigue apuntando a la clase vieja tras el reload, y
+        una closure no es alcanzable por nombre desde el módulo: ambos casos
+        producirían una recarga silenciosamente parcial.
+        """
+        return (
+            bool(self.module)
+            and "<locals>" not in self.qualname
+            and not hasattr(self.fn, "__self__")
+        )
 
     def conflicts_with(self, other: _Entry) -> bool:
         # Simétrico: cubre RAW, WAR y WAW.
@@ -127,7 +148,28 @@ class Schedule:
             spec = getattr(getattr(fn, "__func__", None), "__ecs_system__", None)
         if spec is None:
             raise ScheduleError(f"{fn!r} no es un sistema: falta el decorador @system")
-        self._entries.append(_Entry(fn, spec))
+        entry = _Entry(fn, spec)
+        if not entry.reloadable:
+            _log.warning(
+                "sistema no recargable en caliente: %s (solo lo son las funciones "
+                "de nivel de módulo; los métodos ligados y las closures quedan "
+                "atados a la definición vieja tras un reload)",
+                entry.name,
+            )
+        self._entries.append(entry)
+
+    def system_targets(self) -> tuple[tuple[str, str], ...]:
+        """Coordenadas (módulo, qualname) de los sistemas, en orden de registro."""
+        return tuple((e.module, e.qualname) for e in self._entries)
+
+    def non_reloadable(self) -> tuple[str, ...]:
+        """Sistemas que no se pueden re-resolver por nombre tras un reload.
+
+        Recargar con alguno de estos presente produciría una re-resolución
+        equivocada en silencio, así que la recarga debe rechazarse antes de
+        tocar nada.
+        """
+        return tuple(e.name for e in self._entries if not e.reloadable)
 
     def build(self, world: World) -> ScheduleStats:
         """Valida sets, liga queries y calcula etapas. Idempotente por diseño:

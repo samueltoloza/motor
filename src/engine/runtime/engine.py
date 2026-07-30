@@ -15,6 +15,15 @@ from engine.jobs import Schedule
 
 _log = get_logger("runtime")
 
+# Presupuesto de la integración de assets por frame (Constitución §4, sale de
+# la partida «resto»). Diseño assets-v1.md §7.
+ASSETS_BUDGET_MS = 0.5
+
+# Frames que el gameplay recién recargado debe sobrevivir antes de que se
+# apague el schedule anterior. Un `build()` correcto no garantiza que el
+# cuerpo de un sistema no reviente en el primer frame.
+QUARANTINE_FRAMES = 2
+
 
 @dataclass(slots=True, frozen=True, kw_only=True)
 class GcLadderConfig:
@@ -41,7 +50,8 @@ class FramePhaseStats:
     ``perf_counter`` ≈ 0,8 µs por frame.
     """
 
-    poll_ms: float = 0.0
+    events_ms: float = 0.0  # bombeo de eventos de la ventana
+    assets_ms: float = 0.0  # integración de assets cargados
     sim_ms: float = 0.0
     extract_ms: float = 0.0
     render_cpu_ms: float = 0.0
@@ -50,6 +60,11 @@ class FramePhaseStats:
     bytes_extracted: int = 0
     instances: int = 0
     tables: int = 0
+
+    @property
+    def poll_ms(self) -> float:
+        """Alias histórico de ``events_ms`` (antes colisionaba con assets)."""
+        return self.events_ms
 
     @property
     def python_total_ms(self) -> float:
@@ -61,7 +76,14 @@ class FramePhaseStats:
         mediría el vsync (14 ms observados) en vez del motor (1,2 ms).
         ``render_wall_ms`` conserva el reloj de pared como contexto.
         """
-        return self.poll_ms + self.sim_ms + self.extract_ms + self.render_cpu_ms + self.gc_ms
+        return (
+            self.events_ms
+            + self.assets_ms
+            + self.sim_ms
+            + self.extract_ms
+            + self.render_cpu_ms
+            + self.gc_ms
+        )
 
 
 @dataclass(slots=True)
@@ -93,8 +115,10 @@ class Engine:
         "_gc_ladder",
         "_headless",
         "_last_phase",
+        "_quarantine",
         "_scene_loaded",
         "app",
+        "assets",
         "context",
         "depth",
         "gfx",
@@ -112,9 +136,16 @@ class Engine:
         headless: bool = False,
         executor=None,
         gc_ladder: GcLadderConfig | None = None,
+        assets_root=None,
     ) -> None:
         config = config if config is not None else EngineConfig()
         self.app = Application(config)
+        self._quarantine: tuple | None = None
+        self.assets = None
+        if assets_root is not None:
+            from engine.assets import AssetServer
+
+            self.assets = AssetServer(assets_root, dev_mode=config.mode is RunMode.DEV)
         self._headless = headless
         self._gc_ladder = gc_ladder if gc_ladder is not None else GcLadderConfig()
         self._frames_since_gc = 0
@@ -191,6 +222,8 @@ class Engine:
         arranque a mano (hallazgo del panel).
         """
         self.app.start(context=self.context)
+        if self.assets is not None:
+            self.assets.start()  # antes de poblar: la escena puede pedir assets
         self.schedule.build(self.world)
         if scene is not None:
             self.load_scene(scene)
@@ -214,8 +247,22 @@ class Engine:
             self.window.poll_events()
             poll_ms = (time.perf_counter() - t0) * 1e3
 
+        assets_ms = 0.0
+        if self.assets is not None:
+            t0 = time.perf_counter()
+            self.assets.poll(budget_ms=ASSETS_BUDGET_MS)
+            assets_ms = (time.perf_counter() - t0) * 1e3
+
         t0 = time.perf_counter()
-        self.schedule.run(self.world, dt, self.app.clock.frame_index)
+        try:
+            self.schedule.run(self.world, dt, self.app.clock.frame_index)
+        except BaseException as exc:
+            if self._quarantine is not None:
+                self._quarantine_failed(exc)
+            else:
+                raise
+        else:
+            self._quarantine_tick()
         sim_ms = (time.perf_counter() - t0) * 1e3
 
         extract_ms = render_wall_ms = render_cpu_ms = 0.0
@@ -253,7 +300,8 @@ class Engine:
 
         gc_ms = self._maybe_collect()
         stats = FramePhaseStats(
-            poll_ms=poll_ms,
+            events_ms=poll_ms,
+            assets_ms=assets_ms,
             sim_ms=sim_ms,
             extract_ms=extract_ms,
             render_cpu_ms=render_cpu_ms,
@@ -289,6 +337,91 @@ class Engine:
         gc.collect(0)
         self._frames_since_gc = 0
         return (time.perf_counter() - t0) * 1e3
+
+    def reload_gameplay(self, *modules) -> object:
+        """Recarga módulos de gameplay dejando el estado del mundo intacto.
+
+        Es la promesa del nicho, y solo funciona porque el ECS ancla la
+        identidad de componente al nombre cualificado (Fase 3): las tablas
+        sobreviven a que las clases sean otras.
+
+        Transaccional: si algo falla —un typo, un schema incompatible, un
+        query incoherente— se restaura el estado anterior y el motor sigue
+        corriendo con la versión que funcionaba. Es la **única operación
+        autorizada a exceder el presupuesto de frame** (medido: p50 17 ms,
+        máximo 252 ms con 12 módulos): es una herramienta de desarrollo.
+        """
+        from engine.assets.reload import ReloadError, reload_modules
+
+        if self.app.config.mode is not RunMode.DEV:
+            raise ReloadError("la recarga en caliente solo existe en RunMode.DEV")
+
+        # Un sistema no recargable (método ligado, closure) se re-resolvería
+        # al objeto equivocado en silencio: mejor negarse antes de tocar nada.
+        rebeldes = self.schedule.non_reloadable()
+        if rebeldes:
+            raise ReloadError(
+                f"hay sistemas no recargables en caliente: {', '.join(rebeldes)}. "
+                f"Solo son recargables las funciones de nivel de módulo."
+            )
+
+        targets = self.schedule.system_targets()
+        previous = self.schedule
+
+        def build_schedule():
+            from engine.assets.reload import resolve_system
+            from engine.jobs import Schedule
+
+            fresh = Schedule(executor=type(previous.executor)())
+            for module_name, qualname in targets:
+                fresh.add(resolve_system(module_name, qualname))
+            fresh.build(self.world)
+            return fresh
+
+        report, schedule = reload_modules(
+            tuple(modules), world=self.world, build_schedule=build_schedule
+        )
+        if schedule is not None:
+            # El intercambio es lo ÚLTIMO: hasta aquí nada se ha tocado.
+            # El schedule anterior NO se apaga todavía: queda en cuarentena
+            # por si el nuevo revienta en sus primeros frames (un typo que el
+            # `build()` no puede detectar, como una división por cero dentro
+            # del cuerpo del sistema).
+            self.schedule = schedule
+            self.context.schedule = schedule
+            self._quarantine = (previous, modules, QUARANTINE_FRAMES)
+            _log.info(
+                "gameplay recargado: %d sistemas en %.1f ms (cuarentena de %d frames)",
+                report.systems_resolved,
+                report.total_ms,
+                QUARANTINE_FRAMES,
+            )
+        return report
+
+    def _quarantine_failed(self, exc: BaseException) -> None:
+        """El schedule recién cargado falló en cuarentena: se vuelve atrás."""
+        previous, _modules, _frames = self._quarantine
+        self._quarantine = None
+        self.schedule.shutdown()
+        self.schedule = previous
+        self.context.schedule = previous
+        _log.error(
+            "el gameplay recargado falló en cuarentena (%s: %s); se vuelve a la "
+            "versión anterior y el motor sigue corriendo",
+            type(exc).__name__,
+            exc,
+        )
+
+    def _quarantine_tick(self) -> None:
+        """Un frame más superado: si se agota la cuarentena, se confirma."""
+        if self._quarantine is None:
+            return
+        previous, modules, frames = self._quarantine
+        if frames > 1:
+            self._quarantine = (previous, modules, frames - 1)
+            return
+        self._quarantine = None
+        previous.shutdown()  # ahora sí: la versión nueva se ha ganado su sitio
 
     def collect_safe_point(self, generation: int = 1) -> float:
         """Peldaño 1/2: cambio de nivel, menú, fade. Explícito por contrato."""
@@ -328,6 +461,11 @@ class Engine:
         vivos al terminar (hallazgo del panel).
         """
         self.schedule.shutdown()
+        # Los assets se paran ANTES que features y GPU: una feature puede
+        # tener handles vivos y el IOThread podría estar publicando.
+        if self.assets is not None:
+            self.assets.stop()
+            self.assets = None
         for feature in self._features:
             feature.close()
         # gfx antes que window: contrato de vida de Fase 2.

@@ -1,0 +1,273 @@
+"""Identidad y base de datos de assets (L2).
+
+Dos nombres por asset (docs/design/assets-v1.md §2): un **UUID estable** que
+sobrevive renombrados y movimientos, y una **ruta relativa** que es la
+identidad de autoría. El vínculo vive en un `.meta` junto al fichero.
+
+La invalidación es **por hash de contenido**, no por mtime: el panel de
+diseño midió que 159 de 200 escrituras consecutivas comparten `st_mtime_ns`
+en este sistema de ficheros, así que el mtime pierde cambios. El mtime solo
+se usa como pista barata para decidir a quién hashear.
+"""
+
+import json
+import os
+import uuid
+from dataclasses import dataclass
+from hashlib import blake2b
+from pathlib import Path
+
+from engine.assets.errors import AssetError, AssetNotFound, DependencyCycle
+from engine.core.log import get_logger
+
+_log = get_logger("assets.db")
+
+type AssetId = str  # UUID en forma canónica: legible en el .meta y en git
+
+_META_SUFFIX = ".meta"
+_DB_RELATIVE = Path(".motor") / "assets.json"
+_HASH_CHUNK = 1 << 20
+
+
+def content_hash(path: Path) -> str:
+    """Hash del contenido (blake2b de stdlib). Es la verdad sobre si cambió."""
+    digest = blake2b(digest_size=16)
+    with path.open("rb") as handle:
+        while chunk := handle.read(_HASH_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@dataclass(slots=True)
+class AssetRecord:
+    """Lo que la base de datos sabe de un asset."""
+
+    asset_id: AssetId
+    source: str  # ruta relativa a la raíz del proyecto
+    kind: str  # "mesh", "image", …
+    content_hash: str = ""
+    mtime_ns: int = 0  # solo pista: el hash es la verdad
+    cooked: str = ""  # ruta relativa del artefacto cocinado
+    dependencies: tuple[AssetId, ...] = ()
+
+    def to_json(self) -> dict:
+        return {
+            "id": self.asset_id,
+            "source": self.source,
+            "kind": self.kind,
+            "hash": self.content_hash,
+            "mtime_ns": self.mtime_ns,
+            "cooked": self.cooked,
+            "deps": list(self.dependencies),
+        }
+
+    @staticmethod
+    def from_json(data: dict) -> AssetRecord:
+        return AssetRecord(
+            asset_id=data["id"],
+            source=data["source"],
+            kind=data["kind"],
+            content_hash=data.get("hash", ""),
+            mtime_ns=data.get("mtime_ns", 0),
+            cooked=data.get("cooked", ""),
+            dependencies=tuple(data.get("deps", ())),
+        )
+
+
+class AssetDatabase:
+    """Registro de assets, sus artefactos cocinados y sus dependencias."""
+
+    __slots__ = ("_by_id", "_by_source", "_dependents", "root")
+
+    def __init__(self, root: Path | str) -> None:
+        self.root = Path(root).resolve()
+        self._by_id: dict[AssetId, AssetRecord] = {}
+        self._by_source: dict[str, AssetId] = {}
+        # Grafo INVERSO: quién depende de quién. Es el que permite invalidar
+        # en cascada cuando cambia una dependencia.
+        self._dependents: dict[AssetId, set[AssetId]] = {}
+
+    # -- rutas -------------------------------------------------------------
+
+    def relative(self, path: Path | str) -> str:
+        """Ruta relativa a la raíz, con separadores normalizados."""
+        p = Path(path)
+        if p.is_absolute():
+            p = p.resolve().relative_to(self.root)
+        return p.as_posix()
+
+    def absolute(self, relative: str) -> Path:
+        return self.root / relative
+
+    def cooked_path(self, record: AssetRecord) -> Path:
+        return self.root / record.cooked if record.cooked else self.root / ".motor" / "cooked"
+
+    # -- registro ----------------------------------------------------------
+
+    def register(self, source: Path | str, kind: str) -> AssetRecord:
+        """Da de alta un asset (o devuelve el existente), leyendo o creando
+        su `.meta`. El UUID vive en el `.meta`, no en la base de datos: por
+        eso mover el par (asset + meta) no rompe ninguna referencia."""
+        rel = self.relative(source)
+        absolute = self.absolute(rel)
+        if not absolute.is_file():
+            raise AssetNotFound(f"no existe el fichero fuente: {rel}")
+
+        existing_id = self._by_source.get(rel)
+        if existing_id is not None:
+            return self._by_id[existing_id]
+
+        meta_path = absolute.with_name(absolute.name + _META_SUFFIX)
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            asset_id = meta["id"]
+        else:
+            asset_id = str(uuid.uuid4())
+            _write_atomic(meta_path, json.dumps({"id": asset_id, "kind": kind}, indent=2))
+            _log.debug("nuevo asset %s → %s", rel, asset_id)
+
+        record = self._by_id.get(asset_id)
+        if record is not None and record.source != rel:
+            # Movido o DUPLICADO: la diferencia es si el original sigue ahí.
+            # Sin esta comprobación, copiar un asset con su .meta hacía que
+            # el segundo se aliasara silenciosamente sobre el primero y
+            # devolviera la malla equivocada.
+            if self.absolute(record.source).is_file():
+                raise AssetError(
+                    f"{rel} reutiliza el UUID de {record.source}: parece una copia con "
+                    f"su .meta. Borra el .meta duplicado para que se genere uno nuevo."
+                )
+            _log.info("asset %s movido: %s → %s", asset_id, record.source, rel)
+            self._by_source.pop(record.source, None)
+            record.source = rel
+        elif record is None:
+            record = AssetRecord(asset_id=asset_id, source=rel, kind=kind)
+            self._by_id[asset_id] = record
+        self._by_source[rel] = asset_id
+        return record
+
+    def get(self, asset_id: AssetId) -> AssetRecord:
+        record = self._by_id.get(asset_id)
+        if record is None:
+            raise AssetNotFound(f"UUID desconocido: {asset_id}")
+        return record
+
+    def by_source(self, source: Path | str) -> AssetRecord:
+        rel = self.relative(source)
+        asset_id = self._by_source.get(rel)
+        if asset_id is None:
+            raise AssetNotFound(f"ruta no registrada: {rel}")
+        return self._by_id[asset_id]
+
+    def records(self):
+        """Todos los registros. Para poda de cocinados y herramientas."""
+        return tuple(self._by_id.values())
+
+    def __len__(self) -> int:
+        return len(self._by_id)
+
+    def __contains__(self, asset_id: AssetId) -> bool:
+        return asset_id in self._by_id
+
+    # -- dependencias ------------------------------------------------------
+
+    def set_dependencies(self, asset_id: AssetId, deps: tuple[AssetId, ...]) -> None:
+        """Declara de qué depende un asset y mantiene el grafo inverso."""
+        record = self.get(asset_id)
+        for dep in deps:
+            if dep not in self._by_id:
+                raise AssetError(f"{asset_id} depende de un asset no registrado: {dep}")
+        for old in record.dependencies:
+            self._dependents.get(old, set()).discard(asset_id)
+        record.dependencies = deps
+        for dep in deps:
+            self._dependents.setdefault(dep, set()).add(asset_id)
+        self._check_cycles(asset_id)
+
+    def _check_cycles(self, start: AssetId) -> None:
+        """Un ciclo es error explícito, jamás algo que se tolere en silencio."""
+        stack = [(start, (start,))]
+        seen: set[AssetId] = set()
+        while stack:
+            current, chain = stack.pop()
+            for dep in self._by_id[current].dependencies:
+                if dep == start:
+                    raise DependencyCycle(f"ciclo de dependencias: {' → '.join((*chain, dep))}")
+                if dep not in seen:
+                    seen.add(dep)
+                    stack.append((dep, (*chain, dep)))
+
+    def dependents_of(self, asset_id: AssetId) -> frozenset[AssetId]:
+        """Quiénes hay que reimportar si este asset cambia (transitivo)."""
+        out: set[AssetId] = set()
+        pending = [asset_id]
+        while pending:
+            current = pending.pop()
+            for dependent in self._dependents.get(current, ()):
+                if dependent not in out:
+                    out.add(dependent)
+                    pending.append(dependent)
+        return frozenset(out)
+
+    # -- estado de cocinado ------------------------------------------------
+
+    def needs_cook(self, record: AssetRecord) -> bool:
+        """¿Hay que (re)cocinar? Decide **siempre por hash**.
+
+        Sin atajo por mtime: un mtime igual NO prueba que el contenido sea el
+        mismo — medido, 159 de 200 escrituras consecutivas comparten
+        ``st_mtime_ns``, así que el atajo devolvía «no hace falta cocinar»
+        sobre ficheros que sí habían cambiado. El coste de leer se paga en el
+        IOThread, nunca en el hilo del frame.
+        """
+        source = self.absolute(record.source)
+        if not source.is_file():
+            return False
+        if not record.cooked or not (self.root / record.cooked).is_file():
+            return True
+        return content_hash(source) != record.content_hash
+
+    def mark_cooked(self, record: AssetRecord, cooked: Path) -> None:
+        source = self.absolute(record.source)
+        record.content_hash = content_hash(source)
+        record.mtime_ns = source.stat().st_mtime_ns
+        record.cooked = self.relative(cooked)
+
+    # -- persistencia ------------------------------------------------------
+
+    def save(self) -> None:
+        """Escritura atómica: un fallo a mitad no deja la base corrupta."""
+        path = self.root / _DB_RELATIVE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"version": 1, "assets": [r.to_json() for r in self._by_id.values()]}
+        _write_atomic(path, json.dumps(payload, indent=1))
+
+    def load(self) -> int:
+        """Carga la base si existe. Reconstruible desde los .meta si falta."""
+        path = self.root / _DB_RELATIVE
+        if not path.is_file():
+            return 0
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for entry in data.get("assets", ()):
+            record = AssetRecord.from_json(entry)
+            self._by_id[record.asset_id] = record
+            self._by_source[record.source] = record.asset_id
+        for record in self._by_id.values():
+            for dep in record.dependencies:
+                self._dependents.setdefault(dep, set()).add(record.asset_id)
+        return len(self._by_id)
+
+    def stats(self) -> dict[str, int]:
+        return {
+            "assets": len(self._by_id),
+            "cooked": sum(1 for r in self._by_id.values() if r.cooked),
+            "with_dependencies": sum(1 for r in self._by_id.values() if r.dependencies),
+        }
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Temporal + os.replace: nunca se ve un fichero a medio escribir."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)

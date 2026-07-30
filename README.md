@@ -2,7 +2,7 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Estado:** Fase 4 cerrada — **el motor es un motor**: scheduler declarativo por read/write sets, extracción ECS→GPU y `Engine` que compone ventana, RHI, mundo y sistemas en un frame coherente. 100.000 entidades cuyo movimiento lo deciden sistemas ECS reales, extraídas y dibujadas en un solo draw. Informes: [Fase 1](docs/fase1-informe.md) · [Fase 2](docs/fase2-informe.md) · [Fase 3](docs/fase3-informe.md) · [Fase 4](docs/fase4-informe.md). Siguiente: Fase 5 — assets, streaming y hot reload.
+**Estado:** Fase 5a cerrada — **el motor cobra su promesa de iteración**: assets con identidad estable, pipeline de cocinado (glTF → crudo memmapeable, 37× más rápido de cargar) y **recarga en caliente de assets y de código sin perder el estado del mundo**. Informes: [1](docs/fase1-informe.md) · [2](docs/fase2-informe.md) · [3](docs/fase3-informe.md) · [4](docs/fase4-informe.md) · [5a](docs/fase5-informe.md). Siguiente: Fase 5b — texturas, materiales y streaming.
 
 Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI local).
 Demos: `uv run python examples/ecs_cubes.py 100000` (motor completo; añade `--headless` para medir CPU sin GPU compitiendo, `--dev` para el modo con validaciones) · `examples/instanced_cubes.py` · `examples/clear_window.py`.
