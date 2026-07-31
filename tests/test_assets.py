@@ -561,3 +561,129 @@ class TestRecargaDeCodigo:
                 engine.reload_gameplay(modulo)
         finally:
             engine.close()
+
+
+class TestDeudaCocinadoYVigilante:
+    """Regresiones de los tres hallazgos bloqueantes del panel de Fase 5b."""
+
+    def test_subir_la_version_del_cocinador_no_envenena_la_cache(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """El fallo: la clave del cocinado llevaba solo el hash del FUENTE.
+
+        Al subir ``MESH_VERSION`` el `.glb` no cambia, así que no se re-cocina
+        y ``read_mesh`` rechaza el fichero viejo. El panel midió 3 de 3
+        arranques en FAILED, permanente: ni la poda lo borraba (seguía
+        referenciado) ni servía borrar la base de datos.
+        """
+        from engine.assets import formats
+        from engine.assets import server as srv
+
+        (tmp_path / "assets").mkdir()
+        (tmp_path / "assets" / "m.glb").write_bytes(make_glb(3))
+
+        primero = AssetServer(tmp_path)
+        primero.start()
+        try:
+            primero.wait_until_ready(primero.load("assets/m.glb"))
+        finally:
+            primero.stop()
+
+        monkeypatch.setattr(formats, "MESH_VERSION", formats.MESH_VERSION + 1)
+        monkeypatch.setattr(srv, "MESH_VERSION", srv.MESH_VERSION + 1)
+
+        for intento in range(3):  # el panel reprodujo el fallo 3/3
+            segundo = AssetServer(tmp_path)
+            segundo.start()
+            try:
+                handle = segundo.load("assets/m.glb")
+                segundo.wait_until_ready(handle)
+                assert handle.state is AssetState.READY, (
+                    f"arranque {intento + 1} tras subir la versión del cocinador: "
+                    f"{handle.state.name}"
+                )
+            finally:
+                segundo.stop()
+
+    def test_cocinado_mas_ancho_se_rechaza_en_vez_de_leerse_mal(self, tmp_path) -> None:
+        """El fallo silencioso: la comprobación de truncamiento solo detecta el
+        fichero CORTO. Un cocinado más ancho leído con el layout viejo devolvía
+        vértices e índices incorrectos con un ``triangle_count`` plausible, sin
+        excepción y sin aviso, en los cuatro tamaños que probó el panel."""
+        from engine.assets import formats
+
+        destino = tmp_path / "ancho.mmesh"
+        ancho, n_v = formats.VERTEX_FLOATS + 2, 64
+        vertices = np.arange(n_v * ancho, dtype=np.float32).reshape(n_v, ancho)
+        indices = np.arange(96, dtype=np.uint32)
+        with destino.open("wb") as out:
+            out.write(
+                formats._MESH_HEADER.pack(
+                    formats._MESH_MAGIC, formats.MESH_VERSION, ancho, n_v, len(indices), 0
+                )
+            )
+            out.write(vertices.tobytes())
+            out.write(indices.tobytes())
+
+        with pytest.raises(AssetError, match="floats por vértice"):
+            read_mesh(destino)
+
+    def test_la_poda_borra_cocinados_de_cualquier_sufijo(self, tmp_path) -> None:
+        """``glob("*.mmesh")`` no podaba el cocinado de ningún otro tipo de
+        asset: el panel llevó `.motor/cooked` a 134 MB con cinco ediciones de
+        una sola textura."""
+        from engine.assets.server import COOKED_DIR
+
+        cooked = tmp_path / COOKED_DIR
+        cooked.mkdir(parents=True)
+        huerfanos = [cooked / "viejo.mtex", cooked / "otro.mmesh", cooked / "a medias.tmp"]
+        for p in huerfanos:
+            p.write_bytes(b"basura")
+
+        server = AssetServer(tmp_path)
+        server.start()
+        try:
+            assert not [p for p in huerfanos if p.exists()], "quedaron cocinados sin referencia"
+        finally:
+            server.stop()
+
+    def test_el_hilo_del_frame_no_hace_syscalls_de_fichero(self, tmp_path, monkeypatch) -> None:
+        """El invariante que sustituye a cualquier medición de tiempo.
+
+        ``os.stat`` cuesta 53,7 µs de mediana en Windows (p99 90), así que
+        barrer los vigilados en el hilo del frame hacía ``poll()`` lineal en el
+        número de assets de la escena: con 8 ya se rompía el presupuesto de
+        0,5 ms en la mediana. El barrido vive en el IOThread, y esto lo fija.
+        """
+        import os as _os
+        import threading
+
+        from engine.assets import server as srv
+
+        principal = threading.get_ident()
+        culpables: list[str] = []
+        stat_real = _os.stat
+
+        def stat_espia(path, *a, **kw):
+            if threading.get_ident() == principal:
+                culpables.append(str(path))
+            return stat_real(path, *a, **kw)
+
+        (tmp_path / "assets").mkdir()
+        server = AssetServer(tmp_path)
+        server.start()
+        try:
+            for i in range(8):
+                (tmp_path / "assets" / f"m{i}.glb").write_bytes(make_glb(2 + i))
+                handle = server.load(f"assets/m{i}.glb")
+                server.wait_until_ready(handle)
+                server.watch(handle)
+
+            monkeypatch.setattr(srv.os, "stat", stat_espia)
+            for _ in range(srv.WATCH_SCAN_PERIOD_POLLS * 4):
+                server.poll(budget_ms=0.5)
+                time.sleep(0.002)
+
+            assert not culpables, f"{len(culpables)} stat() en el hilo del frame: {culpables[:3]}"
+        finally:
+            server.stop()

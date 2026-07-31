@@ -21,11 +21,19 @@ import numpy as np
 from engine.assets.errors import AssetError
 
 # Cabecera de tamaño fijo, struct precompilado (Constitución §5).
-#   magic(8) version(u32) n_vertices(u32) n_indices(u32) n_submeshes(u32)
+#   magic(8) version(u32) vertex_floats(u32) n_vertices(u32) n_indices(u32)
+#   n_submeshes(u32)
+#
+# ``vertex_floats`` está en la cabecera porque sin él un cocinado MÁS ANCHO
+# leído con un ``VERTEX_FLOATS`` menor **no daba error**: la comprobación de
+# truncamiento solo detecta el fichero corto, así que en la dirección
+# contraria se devolvían vértices e índices incorrectos con un
+# ``triangle_count`` plausible (hallazgo del panel de 5b). El layout del
+# cocinado es parte de su contrato y viaja con él.
 _MESH_MAGIC = b"MOTORMSH"
-_MESH_HEADER = struct.Struct("<8sIIII")
+_MESH_HEADER = struct.Struct("<8sIIIII")
 _SUBMESH = struct.Struct("<II")  # primer índice, cantidad
-MESH_VERSION = 1
+MESH_VERSION = 2
 
 VERTEX_FLOATS = 6  # posición(3) + normal(3): el layout de MeshData
 
@@ -63,7 +71,12 @@ def write_mesh(path: Path, mesh: MeshAsset) -> int:
     with tmp.open("wb") as out:
         out.write(
             _MESH_HEADER.pack(
-                _MESH_MAGIC, MESH_VERSION, len(vertices), len(indices), len(mesh.submeshes)
+                _MESH_MAGIC,
+                MESH_VERSION,
+                VERTEX_FLOATS,
+                len(vertices),
+                len(indices),
+                len(mesh.submeshes),
             )
         )
         for first, count in mesh.submeshes:
@@ -85,11 +98,20 @@ def read_mesh(path: Path, *, mmap: bool = True) -> MeshAsset:
         header = handle.read(_MESH_HEADER.size)
         if len(header) < _MESH_HEADER.size:
             raise AssetError(f"{path.name}: cabecera truncada")
-        magic, version, n_vertices, n_indices, n_submeshes = _MESH_HEADER.unpack(header)
+        magic, version, vertex_floats, n_vertices, n_indices, n_submeshes = _MESH_HEADER.unpack(
+            header
+        )
         if magic != _MESH_MAGIC:
             raise AssetError(f"{path.name}: no es un .mmesh (magic {magic!r})")
         if version != MESH_VERSION:
             raise AssetError(f"{path.name}: versión {version}, esperada {MESH_VERSION}")
+        if vertex_floats != VERTEX_FLOATS:
+            # Se rechaza en vez de reinterpretar: el stride del pipeline es
+            # fijo, así que un layout distinto no es adaptable, solo detectable.
+            raise AssetError(
+                f"{path.name}: cocinado con {vertex_floats} floats por vértice, "
+                f"este motor espera {VERTEX_FLOATS}. Borra .motor/cooked para re-cocinar."
+            )
         submesh_bytes = handle.read(_SUBMESH.size * n_submeshes)
         submeshes = tuple(
             _SUBMESH.unpack_from(submesh_bytes, i * _SUBMESH.size) for i in range(n_submeshes)

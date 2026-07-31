@@ -5,13 +5,14 @@ todo el módulo: **el hilo principal solo publica; el IOThread solo produce**
 (docs/design/assets-v1.md §3–§5).
 """
 
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from engine.assets.database import AssetDatabase, AssetRecord, content_hash
 from engine.assets.errors import AssetError
-from engine.assets.formats import MeshAsset, read_mesh, write_mesh
+from engine.assets.formats import MESH_VERSION, MeshAsset, read_mesh, write_mesh
 from engine.assets.gltf import import_glb
 from engine.assets.handle import AssetState, Handle
 from engine.assets.iothread import IOThread
@@ -21,13 +22,54 @@ _log = get_logger("assets")
 
 COOKED_DIR = Path(".motor") / "cooked"
 
-# Cada cuántos sondeos se ignora el atajo (tamaño, mtime) y se hashea igual.
-# A 60 fps son ~0,5 s: acota cuánto puede tardarse en detectar el caso raro
-# de dos escrituras con idéntico tamaño y mtime.
-FORCED_REHASH_POLLS = 30
+# Cada cuántos barridos se ignora el atajo (tamaño, mtime) y se hashea igual.
+# Con el periodo de abajo son ~0,5 s: acota cuánto puede tardarse en detectar
+# el caso raro de dos escrituras con idéntico tamaño y mtime.
+FORCED_REHASH_SCANS = 5
 
-# Prefijo que distingue las peticiones del vigilante de las cargas reales.
-_WATCH_PREFIX = "\x00watch\x00"
+# Cada cuántos sondeos se pide un barrido al IOThread. A 60 fps son ~100 ms:
+# sobra para el criterio de 1 s y deja el hilo de IO al 10 % de ocupación con
+# 32 assets vigilados.
+WATCH_SCAN_PERIOD_POLLS = 6
+
+# Clave única del barrido en la cola del IOThread.
+_WATCH_KEY = "\x00watch\x00"
+
+
+_Hint = tuple[int, int]
+
+
+def _barrido(trabajo: list[tuple[str, str, _Hint | None]]) -> list[tuple[str, _Hint, str]]:
+    """Corre EN EL IOThread: hace stat de todos los vigilados y hashea los que
+    cambiaron. Devuelve solo lo que cambió.
+
+    Está aquí, y no en el hilo del frame, porque ``os.stat`` cuesta **53,7 µs
+    de mediana en Windows** (p99 90, max 246) — un orden de magnitud más que en
+    Linux, y es una syscall: irreducible. El coste del barrido es lineal en el
+    número de assets de la escena, que es justo lo que crece cuando el motor se
+    usa de verdad.
+
+    La versión anterior sondeaba en el hilo del frame con una ración del
+    presupuesto. Funcionaba —el barrido se limitaba a 1–3 assets por sondeo—
+    pero seguía costando 0,15 ms de mediana por un solo ``stat`` de 0,054: el
+    resto era coste fijo de llamada y recuperación del GIL tras la syscall. Con
+    el barrido aquí, el hilo del frame **no hace ni un syscall de fichero**.
+
+    Un ``hint`` a ``None`` significa «hashea igual»: es como se fuerza el
+    re-hash de un asset con antirrebote pendiente o cuando toca la red de
+    seguridad contra dos escrituras de idéntico tamaño y mtime.
+    """
+    cambios = []
+    for asset_id, ruta, hint_conocido in trabajo:
+        try:
+            st = os.stat(ruta)
+        except OSError:
+            continue
+        hint = (st.st_size, st.st_mtime_ns)
+        if hint_conocido is not None and hint == hint_conocido:
+            continue
+        cambios.append((asset_id, hint, content_hash(Path(ruta))))
+    return cambios
 
 
 @dataclass(slots=True, frozen=True)
@@ -73,7 +115,8 @@ class AssetServer:
         "_reloads",
         "_watch",
         "_watch_hint",
-        "_watch_inflight",
+        "_watch_paths",
+        "_watch_scan_inflight",
         "_watch_seen",
         "_watch_ticks",
         "dev_mode",
@@ -87,9 +130,10 @@ class AssetServer:
         self._handles: dict[str, Handle] = {}
         self._pending: set[str] = set()
         self._watch: dict[str, str] = {}  # asset_id → hash visto por el vigilante
+        self._watch_paths: dict[str, str] = {}  # ruta absoluta resuelta una vez
         self._watch_hint: dict[str, tuple[int, int]] = {}  # (tamaño, mtime): pista barata
         self._watch_seen: dict[str, tuple[str, int]] = {}  # antirrebote
-        self._watch_inflight: set[str] = set()  # sondeos en vuelo en el IOThread
+        self._watch_scan_inflight = False  # barrido en vuelo en el IOThread
         self._watch_ticks = 0
         self._published = 0
         self._reloads = 0
@@ -106,17 +150,27 @@ class AssetServer:
     def _prune_cooked(self) -> int:
         """Borra cocinados obsoletos. **Solo al arrancar**, antes de mapear nada.
 
-        Cada versión del contenido produce un fichero distinto (el hash va en
-        el nombre), así que sin poda se acumularían. Y tiene que ser al
-        arrancar: un fichero ya mapeado no se puede borrar en Windows, que es
-        justo por lo que los nombres llevan hash.
+        Cada versión del contenido produce un fichero distinto (el hash y la
+        versión del cocinador van en el nombre), así que sin poda se
+        acumularían. Y tiene que ser al arrancar: un fichero ya mapeado no se
+        puede borrar en Windows, que es justo por lo que los nombres llevan
+        hash.
+
+        Se poda **todo lo que no esté referenciado**, sin filtrar por sufijo.
+        La versión anterior hacía ``glob("*.mmesh")``, así que el cocinado de
+        cualquier otro tipo de asset no se podaba jamás: el panel llevó
+        ``.motor/cooked`` a 134 MB con cinco ediciones de una sola textura.
+        El directorio es propiedad del motor; lo que no está en la base de
+        datos es basura, incluidos los ``.tmp`` que dejó un cierre abrupto.
         """
         cooked_dir = self._db.root / COOKED_DIR
         if not cooked_dir.is_dir():
             return 0
         vivos = {r.cooked for r in self._db.records() if r.cooked}
         borrados = 0
-        for path in cooked_dir.glob("*.mmesh"):
+        for path in cooked_dir.iterdir():
+            if not path.is_file():
+                continue
             if self._db.relative(path) not in vivos:
                 try:
                     path.unlink()
@@ -176,7 +230,12 @@ class AssetServer:
             """
             source = root / source_rel
             digest = content_hash(source)
-            cooked_rel = (COOKED_DIR / f"{asset_id}-{digest[:16]}.mmesh").as_posix()
+            # La VERSIÓN DEL COCINADOR va en la clave, no solo el hash del
+            # fuente. Sin ella, al subir MESH_VERSION el .glb no cambia, no se
+            # re-cocina, y read_mesh rechaza el fichero viejo: 3 de 3 arranques
+            # en FAILED, permanente y sin salida (el panel lo reprodujo, y
+            # _prune_cooked tampoco lo borraba porque seguía referenciado).
+            cooked_rel = (COOKED_DIR / f"{asset_id}-v{MESH_VERSION}-{digest[:16]}.mmesh").as_posix()
             cooked_path = root / cooked_rel
             if not cooked_path.is_file():
                 mesh = import_glb(source.read_bytes())
@@ -209,12 +268,12 @@ class AssetServer:
             result = self._io.next_result()
             if result is None:
                 break
-            if result.key.startswith(_WATCH_PREFIX):
-                asset_id = result.key[len(_WATCH_PREFIX) :]
-                if result.error or result.cancelled:
-                    self._watch_inflight.discard(asset_id)
-                else:
-                    self._on_watch_result(asset_id, result.value)
+            if result.key == _WATCH_KEY:
+                self._watch_scan_inflight = False
+                if not (result.error or result.cancelled):
+                    for asset_id, hint, digest in result.value:
+                        self._watch_hint[asset_id] = hint
+                        self._on_watch_result(asset_id, digest)
                 continue
             handle = self._handles.get(result.key)
             self._pending.discard(result.key)
@@ -239,6 +298,11 @@ class AssetServer:
             if time.perf_counter() >= deadline:
                 break
         if self.dev_mode:
+            # Ya no hace I/O: solo decide si toca pedir un barrido. Antes
+            # corría después del bucle y sin acotar, y con 0,115 ms de stat()
+            # por asset vigilado 8 assets rompían los 0,5 ms en la mediana.
+            # Es la causa de los 15/200 sondeos fuera de presupuesto que
+            # quedaron declarados en el informe de 5a.
             self._check_changes()
         self._published = published
         self.last_poll_ms = (time.perf_counter() - t0) * 1e3
@@ -252,51 +316,52 @@ class AssetServer:
             return
         record = self._db.get(handle.asset_id)
         self._watch[handle.asset_id] = record.content_hash
+        # La ruta absoluta se resuelve UNA vez: hacerlo en el barrido costaba
+        # 15 µs por asset y por sondeo en construcción de Path, encima de los
+        # 35,8 µs irreducibles del propio stat.
+        self._watch_paths[handle.asset_id] = str(self._db.absolute(record.source))
 
     def _check_changes(self) -> None:
-        """Lanza el sondeo del vigilante **al IOThread** y consume su veredicto.
+        """Decide si toca pedir un barrido al IOThread. **No hace I/O.**
 
-        El hilo del frame solo hace ``stat()`` (microsegundos) para decidir a
-        quién merece la pena hashear; el ``content_hash`` —que lee el fichero
-        entero— se hace en el IOThread. Hacerlo aquí costaba hasta 101 ms en
-        un sondeo con un asset de 32 MiB: seis frames caídos, en el modo que
-        es el de autoría por defecto. Es exactamente el bloqueo que esta fase
-        existe para evitar, y el diseño §5 ya lo prohibía.
+        Todo el coste de fichero —el ``stat`` y el ``content_hash``— vive en
+        ``_barrido``, que corre en el IOThread. Aquí solo se construye la lista
+        de trabajo y se encola, así que el coste en el hilo del frame es
+        constante y no depende del número de assets de la escena.
+
+        Nunca hay dos barridos en vuelo: si el anterior no ha vuelto, este
+        sondeo no pide nada. Así la cola no se llena de trabajo redundante
+        cuando el IOThread va por detrás.
         """
-        self._watch_ticks += 1  # por SONDEO, no por asset
-        for indice, asset_id in enumerate(list(self._watch)):
-            if asset_id in self._watch_inflight:
-                continue
-            record = self._db.get(asset_id)
-            source = self._db.absolute(record.source)
-            try:
-                stat = source.stat()
-            except OSError:
-                continue
-            hint = (stat.st_size, stat.st_mtime_ns)
-            # El atajo no se toma en dos casos: con un antirrebote pendiente
-            # (si no, el sondeo que confirma el fin de la escritura nunca
-            # hashearía) y cada FORCED_REHASH_POLLS sondeos, desfasado por
-            # asset para que la red de seguridad alcance a TODOS y no siempre
-            # al mismo (el contador iba dentro del bucle y solo tocaba a uno).
-            forzar = (self._watch_ticks + indice) % FORCED_REHASH_POLLS == 0
-            if (
-                not forzar
-                and asset_id not in self._watch_seen
-                and self._watch_hint.get(asset_id) == hint
-            ):
-                continue
-            self._watch_hint[asset_id] = hint
-            self._watch_inflight.add(asset_id)
-            self._io.submit(
-                _WATCH_PREFIX + asset_id,
-                lambda p=source: content_hash(p),
-                priority=200,  # la vigilancia jamás adelanta a una carga real
+        if not self._watch or self._watch_scan_inflight:
+            return
+        self._watch_ticks += 1
+        if self._watch_ticks % WATCH_SCAN_PERIOD_POLLS:
+            return
+        # El atajo (tamaño, mtime) no se toma en dos casos: con un antirrebote
+        # pendiente —si no, el barrido que confirma el fin de la escritura
+        # nunca hashearía— y cada FORCED_REHASH_SCANS barridos, como red de
+        # seguridad contra dos escrituras de idéntico tamaño y mtime.
+        forzar_todo = (self._watch_ticks // WATCH_SCAN_PERIOD_POLLS) % FORCED_REHASH_SCANS == 0
+        trabajo = [
+            (
+                asset_id,
+                self._watch_paths[asset_id],
+                None
+                if (forzar_todo or asset_id in self._watch_seen)
+                else self._watch_hint.get(asset_id),
             )
+            for asset_id in self._watch
+        ]
+        self._watch_scan_inflight = True
+        self._io.submit(
+            _WATCH_KEY,
+            lambda t=trabajo: _barrido(t),
+            priority=200,  # la vigilancia jamás adelanta a una carga real
+        )
 
     def _on_watch_result(self, asset_id: str, current: str) -> None:
         """Consume el hash calculado por el IOThread (hilo principal)."""
-        self._watch_inflight.discard(asset_id)
         known = self._watch.get(asset_id)
         if known is None or current == known:
             self._watch_seen.pop(asset_id, None)
