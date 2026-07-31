@@ -72,9 +72,27 @@ Por eso el **cocinado en tiempo de importación deja de ser un no-objetivo y pas
 
 Además, **las texturas se difieren a 5b** con sus números ya medidos (un PNG 2048² con filtro Paeth cuesta 1.733 ms en Python puro; el mejor desfiltrado vectorizado que se encontró tiene un suelo de 391 ms). Exigen además soporte de muestreo en el renderer, que no existe todavía.
 
-## Fase 5b — Texturas, materiales y streaming (diferida)
+## Fase 5b — Mallas desde asset, entrada y deuda de assets (abierta · [diseño](design/textures-v1.md))
 
-Importador de imagen con cocinado a crudo, muestreo de texturas en el renderer, materiales, streaming de escenas grandes y empaquetado.
+La feature de render consume un `AssetHandle` en vez de una malla construida a mano, con recreación de buffers en la recarga y aserción de forma; dos mallas distintas en pantalla agrupadas por arquetipo; entrada de teclado y ratón con cámara controlable; y la deuda de 5a que está en el camino (clave de cocinado versionada, poda por sufijo, `stat()` fuera del hilo del frame).
+
+**Criterios de salida:** ver [diseño §8](design/textures-v1.md). Los dos que el panel tumbó del borrador quedan corregidos: el presupuesto de CPU **no** se valida con `Engine(headless=True)` (lanza `RuntimeError` en `add_feature`, así que el trabajo de la fase es inobservable), y `draws == 1` **no** es criterio de materiales (pasa con 16 materiales iguales y con cero instancias en pantalla).
+
+### Enmienda de alcance: la fase eran dos
+
+El panel de diseño (11 agentes, 429 ejecuciones) rechazó el alcance del borrador. La costura correcta es el **cambio de formato de vértice**: `VERTEX_FLOATS 6→8` envenena la caché cocinada (3/3 arranques en FAILED, permanente, con una variante silenciosa que devuelve geometría incorrecta sin error), y hacer ese cambio en el mismo commit que su arreglo es como se pierden los diagnósticos.
+
+Hallazgo que decide el corte: **un `.glb` real ya renderiza hoy sin tocar el motor** — `import_glb` produce `(v, 6) float32`, que es el stride 24 que el pipeline consume; verificado por píxeles.
+
+También quedó corregido el enunciado del eje arquitectónico: **no es «una sola llamada de dibujo» sino «`draws` de orden O(assets), no O(entidades)»**. Un cambio de malla cuesta 6,581 µs, o sea 227 mallas dentro del presupuesto de render; y dos mallas funcionan hoy con dos draws sin tocar la RHI. El enunciado viejo llevaba a fusionar mallas o abandonar el eje.
+
+## Fase 5c — Texturas y materiales (diferida · [diseño](design/textures-v1.md))
+
+Bump de formato de vértice y `TEXCOORD_0`, segundo tipo de asset en el cocinador (PNG vectorizado + TGA; QOI rechazado con número: 3.445 ms), los huecos de RHI —vistas de textura, dimensión de vista en el descriptor, `write_texture` completo, ciclo de vida—, textura array **por clases de tamaño** (reescalar a uniforme cuesta 3,94× de memoria) y BC1 en el cocinado offline.
+
+## Fase 5d — Streaming y empaquetado (diferida)
+
+Streaming de escenas mayores que la RAM y empaquetado distribuible. Sale de 5b, donde el roadmap original lo colocaba sin diseño que lo sostuviera.
 
 ## Fase 6 — Vertical slice: simulación con IA por-entidad
 
