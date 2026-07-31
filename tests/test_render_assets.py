@@ -1,0 +1,197 @@
+"""Assets → GPU: la unión que la Fase 5b entrega (docs/design/textures-v1.md §0).
+
+Hasta 5a el pipeline de assets terminaba en memoria y la feature de render
+dibujaba una malla generada por código. Estos tests fijan el circuito cerrado:
+un `.glb` de disco, cocinado, cargado y **verificado por píxeles** en pantalla.
+"""
+
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+from tests.test_assets import make_glb
+
+from engine.assets import AssetServer
+from engine.ecs import World, component, f32
+from engine.render import InstancedMeshFeature
+from engine.render.instanced import MeshData, MeshLayoutError
+from engine.rhi import ColorAttachment, DepthAttachment, TextureFormat, TextureUsage
+
+SIZE = 64
+
+
+@component
+class Pos:
+    xyz: tuple[f32, 3]  # campo vectorial: (n,3) C-contiguo = layout de GPU
+
+
+@pytest.fixture(scope="module")
+def gfx():
+    from engine.platform import Window, WindowConfig
+    from engine.rhi import create_graphics_context
+
+    with (
+        Window(WindowConfig(title="test-render-assets", width=320, height=240)) as window,
+        create_graphics_context(window) as ctx,
+    ):
+        yield ctx
+
+
+@pytest.fixture
+def proyecto():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        root = Path(tmp)
+        (root / "assets").mkdir()
+        yield root
+
+
+def _pixel(data: memoryview, x: int, y: int) -> tuple[int, int, int]:
+    base = (y * SIZE + x) * 4
+    return tuple(data[base : base + 3].tolist())
+
+
+def _dibuja(gfx, feature, world: World) -> tuple[memoryview, object]:
+    """Un frame completo contra un target offscreen. Devuelve píxeles y stats."""
+    color = gfx.create_texture(
+        width=SIZE,
+        height=SIZE,
+        format=TextureFormat.RGBA8_UNORM,
+        usage=TextureUsage.RENDER_TARGET | TextureUsage.COPY_SRC,
+        label="target",
+    )
+    depth = gfx.create_texture(
+        width=SIZE,
+        height=SIZE,
+        format=TextureFormat.DEPTH32_FLOAT,
+        usage=TextureUsage.RENDER_TARGET,
+        label="depth",
+    )
+    frame = gfx.begin_frame()
+    feature.extract(frame)
+    render_pass = frame.render_pass(
+        colors=(ColorAttachment(target=color),),
+        depth=DepthAttachment(texture=depth),
+        label="malla",
+    )
+    feature.render(render_pass)
+    render_pass.end()
+    stats = frame.finish()
+    return gfx.read_texture(color), stats
+
+
+def _mundo(n: int = 1) -> World:
+    world = World()
+    world.spawn_batch(n, Pos(xyz=np.zeros((n, 3), dtype=np.float32)))
+    return world
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestGlbEnPantalla:
+    def test_un_glb_de_disco_llega_a_los_pixeles(self, gfx, proyecto: Path) -> None:
+        """Criterio 1 de la fase. El `.glb` recorre el circuito entero: se
+        registra, se cocina a `.mmesh`, se carga con memmap, la feature lo sube
+        y el resultado se lee del render target."""
+        (proyecto / "assets" / "quad.glb").write_bytes(make_glb(1))
+        server = AssetServer(proyecto)
+        server.start()
+        try:
+            handle = server.load("assets/quad.glb")
+            assert server.wait_until_ready(handle), handle.error
+
+            world = _mundo()
+            feature = InstancedMeshFeature(gfx, handle, Pos)
+            feature.build(world, TextureFormat.RGBA8_UNORM)
+            feature.set_camera(np.eye(4, dtype=np.float32))
+            data, stats = _dibuja(gfx, feature, world)
+
+            assert feature.mesh_ready, "la malla del asset nunca se subió"
+            assert stats.draws == 1
+            assert stats.instances == 1
+
+            # El quad va de (0,0,0) a (1,1,0); el shader lo escala por 0,5, así
+            # que cubre NDC x∈[0, 0.5], y∈[0, 0.5]. Con y de textura hacia
+            # abajo eso es el cuadrante que empieza en el centro y sube.
+            dentro = _pixel(data, SIZE // 2 + 8, SIZE // 2 - 8)
+            assert dentro != (0, 0, 0), "el quad del .glb no pintó nada"
+            # Y fuera de su silueta sigue estando el clear: verifica geometría,
+            # no solo que «algo» se dibujó.
+            assert _pixel(data, SIZE // 2 - 8, SIZE // 2 - 8) == (0, 0, 0)
+            assert _pixel(data, SIZE // 2 + 8, SIZE // 2 + 8) == (0, 0, 0)
+        finally:
+            server.stop()
+
+    def test_la_recarga_en_caliente_cambia_la_geometria_dibujada(self, gfx, proyecto: Path) -> None:
+        """La feature debe recrear sus buffers cuando el asset se recarga.
+
+        Antes de 5b, ``version``, ``snapshot`` y ``Handle`` aparecían **cero
+        veces** en `src/engine/render/`: un asset recargado se publicaba y la
+        pantalla seguía enseñando la malla vieja para siempre.
+        """
+        fuente = proyecto / "assets" / "m.glb"
+        fuente.write_bytes(make_glb(1))
+        server = AssetServer(proyecto)
+        server.start()
+        try:
+            handle = server.load("assets/m.glb")
+            assert server.wait_until_ready(handle)
+
+            world = _mundo()
+            feature = InstancedMeshFeature(gfx, handle, Pos)
+            feature.build(world, TextureFormat.RGBA8_UNORM)
+            feature.set_camera(np.eye(4, dtype=np.float32))
+            _dibuja(gfx, feature, world)
+            indices_v1 = feature._index_count
+            subidas_v1 = feature.mesh_uploads
+            assert indices_v1 == 6
+
+            # Cuatro quads en vez de uno: la malla cambia de tamaño, que es el
+            # caso que obliga a crear buffers nuevos en vez de reescribir.
+            fuente.write_bytes(make_glb(4))
+            _recarga(server, handle)
+
+            _dibuja(gfx, feature, world)
+            assert feature.mesh_uploads == subidas_v1 + 1, "la feature ignoró la nueva versión"
+            assert feature._index_count == 4 * indices_v1
+        finally:
+            server.stop()
+
+    def test_una_malla_con_otro_layout_se_rechaza(self, gfx) -> None:
+        """El fallo silencioso que midió el panel: una malla de 8 floats por
+        vértice en el pipeline de stride 24 cubría 4.096 de 4.096 píxeles sin
+        excepción ni aviso, solo con un color distinto."""
+        ancha = MeshData(
+            vertices=np.zeros((4, 8), dtype=np.float32),
+            indices=np.zeros(6, dtype=np.uint32),
+        )
+        with pytest.raises(MeshLayoutError, match="posición"):
+            InstancedMeshFeature(gfx, ancha, Pos)
+
+    def test_sin_malla_todavia_no_dibuja_pero_no_revienta(self, gfx, proyecto: Path) -> None:
+        """Los primeros frames corren mientras el asset viaja por el IOThread:
+        es el caso normal de una carga asíncrona, no un error."""
+        (proyecto / "assets" / "tarde.glb").write_bytes(make_glb(1))
+        server = AssetServer(proyecto)
+        server.start()
+        try:
+            handle = server.load("assets/tarde.glb")  # sin wait_until_ready
+            world = _mundo()
+            feature = InstancedMeshFeature(gfx, handle, Pos)
+            feature.build(world, TextureFormat.RGBA8_UNORM)
+            feature.set_camera(np.eye(4, dtype=np.float32))
+            data, stats = _dibuja(gfx, feature, world)
+            assert not feature.mesh_ready
+            assert stats.draws == 0
+            assert _pixel(data, SIZE // 2, SIZE // 2) == (0, 0, 0)
+        finally:
+            server.stop()
+
+
+def _recarga(server: AssetServer, handle) -> object:
+    """Re-cocina el asset y devuelve la malla nueva (sin esperar al vigilante)."""
+    record = server._db.get(handle.asset_id)
+    record.content_hash = ""
+    server._submit(record, handle, priority=0)
+    server.wait_until_ready(handle)
+    return handle.get()
