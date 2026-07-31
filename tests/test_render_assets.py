@@ -13,8 +13,8 @@ import pytest
 from tests.test_assets import make_glb
 
 from engine.assets import AssetServer
-from engine.ecs import World, component, f32
-from engine.render import InstancedMeshFeature
+from engine.ecs import World, component, f32, tag
+from engine.render import InstancedMeshFeature, MeshGroup
 from engine.render.instanced import MeshData, MeshLayoutError
 from engine.rhi import ColorAttachment, DepthAttachment, TextureFormat, TextureUsage
 
@@ -24,6 +24,22 @@ SIZE = 64
 @component
 class Pos:
     xyz: tuple[f32, 3]  # campo vectorial: (n,3) C-contiguo = layout de GPU
+
+
+@tag
+class Izquierda: ...
+
+
+@tag
+class Derecha: ...
+
+
+def _quad_mesh(lado: float) -> MeshData:
+    """Quad en el plano XY con la esquina en el origen, normal hacia +Z."""
+    v = np.zeros((4, 6), dtype=np.float32)
+    v[:, :3] = [(0, 0, 0), (lado, 0, 0), (lado, lado, 0), (0, lado, 0)]
+    v[:, 5] = 1.0
+    return MeshData(vertices=v, indices=np.array([0, 1, 2, 0, 2, 3], dtype=np.uint32))
 
 
 @pytest.fixture(scope="module")
@@ -142,7 +158,7 @@ class TestGlbEnPantalla:
             feature.build(world, TextureFormat.RGBA8_UNORM)
             feature.set_camera(np.eye(4, dtype=np.float32))
             _dibuja(gfx, feature, world)
-            indices_v1 = feature._index_count
+            (indices_v1,) = feature.index_counts
             subidas_v1 = feature.mesh_uploads
             assert indices_v1 == 6
 
@@ -153,7 +169,7 @@ class TestGlbEnPantalla:
 
             _dibuja(gfx, feature, world)
             assert feature.mesh_uploads == subidas_v1 + 1, "la feature ignoró la nueva versión"
-            assert feature._index_count == 4 * indices_v1
+            assert feature.index_counts == (4 * indices_v1,)
         finally:
             server.stop()
 
@@ -186,6 +202,73 @@ class TestGlbEnPantalla:
             assert _pixel(data, SIZE // 2, SIZE // 2) == (0, 0, 0)
         finally:
             server.stop()
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestVariasMallas:
+    """Criterio 2 de la fase: `draws ≤ nº de mallas` y cada instancia en su sitio.
+
+    El eje del motor no es «un solo draw call» sino «``draws`` de orden
+    O(assets), no O(entidades)». Un cambio de malla cuesta 6,581 µs medidos:
+    caben 227 mallas en el presupuesto de render. Lo que NO cabe es agrupar por
+    columna del ECS (1,205 ms con 8 mallas), así que se agrupa por arquetipo.
+    """
+
+    def test_dos_mallas_dibujan_cada_una_en_su_sitio(self, gfx) -> None:
+        world = World()
+        # Izquierda con la malla A, derecha con la B. Los tags están en la
+        # firma del arquetipo, así que esto ES agrupar por arquetipo.
+        world.spawn_batch(1, Pos(xyz=np.array([[-0.5, 0.0, 0.0]], np.float32)), Izquierda())
+        world.spawn_batch(1, Pos(xyz=np.array([[0.25, 0.0, 0.0]], np.float32)), Derecha())
+
+        feature = InstancedMeshFeature(
+            gfx,
+            [
+                MeshGroup(mesh=_quad_mesh(0.5), tag=Izquierda),
+                MeshGroup(mesh=_quad_mesh(0.25), tag=Derecha),
+            ],
+            Pos,
+        )
+        feature.build(world, TextureFormat.RGBA8_UNORM)
+        feature.set_camera(np.eye(4, dtype=np.float32))
+        data, stats = _dibuja(gfx, feature, world)
+
+        assert feature.groups == 2
+        assert stats.draws == 2, "un draw por malla, no uno por entidad"
+        assert stats.instances == 2
+        # Cada grupo ve SOLO sus entidades: si el filtro por tag fallara,
+        # ambos dibujarían las dos y los recuentos serían 2 y 2.
+        assert feature.instances_by_group == (1, 1)
+
+        # La malla A (lado 0,5 escalado a 0,25) ocupa NDC x∈[-0.5,-0.25];
+        # la B (lado 0,25 → 0,125) ocupa x∈[0.25, 0.375]. Y ambas y∈[0, ·].
+        izquierda = _pixel(data, 20, 28)
+        derecha = _pixel(data, 42, 30)
+        assert izquierda != (0, 0, 0), "la malla izquierda no pintó"
+        assert derecha != (0, 0, 0), "la malla derecha no pintó"
+        assert izquierda != derecha, "las dos mallas comparten stream de color"
+        # Entre las dos siluetas sigue el clear: no se solapan ni se estiran.
+        assert _pixel(data, 32, 30) == (0, 0, 0)
+
+    def test_un_grupo_sin_entidades_no_emite_draw(self, gfx) -> None:
+        """Un grupo vacío no puede costar un draw ni dibujar basura."""
+        world = World()
+        world.spawn_batch(2, Pos(xyz=np.zeros((2, 3), np.float32)), Izquierda())
+
+        feature = InstancedMeshFeature(
+            gfx,
+            [
+                MeshGroup(mesh=_quad_mesh(0.5), tag=Izquierda),
+                MeshGroup(mesh=_quad_mesh(0.5), tag=Derecha),  # nadie lo lleva
+            ],
+            Pos,
+        )
+        feature.build(world, TextureFormat.RGBA8_UNORM)
+        feature.set_camera(np.eye(4, dtype=np.float32))
+        _, stats = _dibuja(gfx, feature, world)
+        assert stats.draws == 1
+        assert stats.instances == 2
 
 
 def _recarga(server: AssetServer, handle) -> object:

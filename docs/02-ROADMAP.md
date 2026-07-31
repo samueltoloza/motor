@@ -72,7 +72,9 @@ Por eso el **cocinado en tiempo de importación deja de ser un no-objetivo y pas
 
 Además, **las texturas se difieren a 5b** con sus números ya medidos (un PNG 2048² con filtro Paeth cuesta 1.733 ms en Python puro; el mejor desfiltrado vectorizado que se encontró tiene un suelo de 391 ms). Exigen además soporte de muestreo en el renderer, que no existe todavía.
 
-## Fase 5b — Mallas desde asset, entrada y deuda de assets (abierta · [diseño](design/textures-v1.md))
+## Fase 5b — Mallas desde asset, entrada y deuda de assets (implementada · [informe](fase5b-informe.md) · [diseño](design/textures-v1.md))
+
+**Pendiente de la revisión adversarial** (paso 4 del proceso de [CLAUDE.md](../CLAUDE.md)): hasta ejecutarla la fase no está cerrada.
 
 La feature de render consume un `AssetHandle` en vez de una malla construida a mano, con recreación de buffers en la recarga y aserción de forma; dos mallas distintas en pantalla agrupadas por arquetipo; entrada de teclado y ratón con cámara controlable; y la deuda de 5a que está en el camino (clave de cocinado versionada, poda por sufijo, `stat()` fuera del hilo del frame).
 

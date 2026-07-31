@@ -121,6 +121,61 @@ def _validar_malla(mesh, origen: str) -> None:
         )
 
 
+@dataclass(slots=True, frozen=True)
+class MeshGroup:
+    """Una malla y el tag que selecciona qué entidades la usan.
+
+    ``tag=None`` significa «todas las entidades con el componente de posición»,
+    que es el caso de una escena de una sola malla.
+    """
+
+    mesh: object  # MeshData o Handle[MeshAsset]
+    tag: type | None = None
+
+
+class _Grupo:
+    """Estado vivo de un grupo: sus buffers, su query y su recuento.
+
+    Cada grupo tiene **su propio stream de instancias**. Es lo que hace que
+    varias mallas funcionen sin `first_instance`: un draw por malla, y cada uno
+    lee su buffer desde la instancia 0. El intento que comparte un solo stream
+    entre mallas dibuja la segunda con los datos de la primera.
+    """
+
+    __slots__ = (
+        "capacity",
+        "color_buffer",
+        "handle",
+        "ib",
+        "index_count",
+        "instance_vb",
+        "instances",
+        "mesh_version",
+        "nombre",
+        "pendiente",
+        "query",
+        "tables",
+        "tag",
+        "vb",
+    )
+
+    def __init__(self, mesh, tag: type | None, nombre: str) -> None:
+        self.tag = tag
+        self.nombre = nombre
+        self.handle = mesh if hasattr(mesh, "snapshot") else None
+        self.pendiente = None if self.handle is not None else mesh
+        self.vb = None
+        self.ib = None
+        self.index_count = 0
+        self.mesh_version = -1
+        self.capacity = 0
+        self.instances = 0
+        self.tables = 0
+        self.query = None
+        self.instance_vb = None
+        self.color_buffer = None
+
+
 def cube_mesh() -> MeshData:
     """Cubo unitario con normales por cara: 24 vértices, 36 índices."""
     faces = [
@@ -143,72 +198,96 @@ def cube_mesh() -> MeshData:
 
 
 class InstancedMeshFeature(RenderFeature):
-    """Dibuja una malla una vez por entidad, con la posición leída del ECS.
+    """Dibuja mallas una vez por entidad, con la posición leída del ECS.
 
-    Emite **un solo** ``draw_indexed`` para todas las tablas: la RHI v1 no
-    expone ``offset`` en ``set_vertex_buffer`` ni ``first_instance`` en
-    ``draw_indexed``, así que un draw por tabla dibujaría todas con los datos
-    de la primera (hallazgo bloqueante del panel). Como ``write_buffer`` sí
-    acepta offset, cada tabla escribe en su tramo del mismo buffer.
+    **El invariante no es «un solo draw call», es `draws` de orden O(assets) y
+    no O(entidades).** Esa distinción importa: enunciarlo como «un draw» llevaba
+    a fusionar mallas o a abandonar el eje en cuanto la escena tenía dos
+    modelos. Un cambio de malla completo cuesta 6,581 µs medidos, o sea que
+    caben 227 mallas en el presupuesto de render de 1,5 ms.
+
+    Cada grupo de malla tiene **su propio stream de instancias**, que es lo que
+    permite un draw por malla sin `first_instance` —que la RHI v1 no expone—.
+    Dentro de un grupo se sigue emitiendo un solo draw para todas las tablas,
+    escribiendo cada una en su tramo del buffer con el offset de
+    ``write_buffer``.
+
+    La malla **no** se modela como columna del ECS: agrupar 10⁵ instancias por
+    malla cuesta 1,205 ms con 8 mallas (80 % del presupuesto) y 8,147 ms con
+    128 (543 %). Se agrupa por arquetipo vía tags, que ya están en la firma.
     """
 
     __slots__ = (
         "_bind_group",
         "_camera",
-        "_capacity",
-        "_color_buffer",
         "_gfx",
-        "_handle",
-        "_ib",
-        "_index_count",
-        "_instance_vb",
+        "_grupos",
         "_layout",
-        "_mesh_version",
-        "_pendiente",
         "_pipeline",
         "_position_component",
-        "_query",
         "_ub",
-        "_vb",
         "instances",
         "mesh_uploads",
         "tables",
     )
 
-    def __init__(self, gfx, mesh, position_component: type) -> None:
-        """``mesh`` es un ``MeshData`` estático o un ``Handle`` de asset.
+    def __init__(self, gfx, meshes, position_component: type) -> None:
+        """``meshes`` es una malla suelta o una secuencia de ``MeshGroup``.
 
-        Con handle la malla puede **no existir todavía** al construir (la carga
-        es asíncrona por diseño) y puede **cambiar de forma** en caliente. Las
-        dos cosas se resuelven en ``extract``, que es el único punto donde
-        existe un frame abierto en el que subir.
+        Una malla suelta —``MeshData`` estático o ``Handle`` de asset— equivale
+        a un único grupo sin tag. Con handle, la malla puede **no existir
+        todavía** al construir (la carga es asíncrona por diseño) y puede
+        **cambiar de forma** en caliente; las dos cosas se resuelven en
+        ``extract``, el único punto con un frame abierto en el que subir.
         """
         self._gfx = gfx
         self._position_component = position_component
-        self._capacity = 0
-        self._index_count = 0
-        self._mesh_version = -1
-        self._vb = None
-        self._ib = None
         self.instances = 0
         self.tables = 0
         self.mesh_uploads = 0
         self._camera = np.zeros(16, dtype=np.float32)
-        self._handle = mesh if hasattr(mesh, "snapshot") else None
-        # La malla estática se valida YA —fallar en el constructor es mejor que
-        # fallar en el primer frame— pero se sube en ``build()``, porque crear
-        # recursos GPU es lo que ``build()`` significa en el contrato de
-        # ``RenderFeature`` y el arranque depende de ese orden.
-        self._pendiente = None if self._handle is not None else mesh
-        if self._pendiente is not None:
-            _validar_malla(self._pendiente, "malla estática")
+
+        grupos = meshes if isinstance(meshes, (list, tuple)) else [MeshGroup(mesh=meshes)]
+        if not grupos:
+            raise MeshLayoutError("InstancedMeshFeature sin ninguna malla")
+        self._grupos: list[_Grupo] = []
+        for i, g in enumerate(grupos):
+            g = g if isinstance(g, MeshGroup) else MeshGroup(mesh=g)
+            nombre = g.tag.__name__ if g.tag is not None else f"malla{i}"
+            grupo = _Grupo(g.mesh, g.tag, nombre)
+            # La malla estática se valida YA —fallar en el constructor es mejor
+            # que fallar en el primer frame— pero se sube en ``build()``, porque
+            # crear recursos GPU es lo que ``build()`` significa en el contrato
+            # de ``RenderFeature`` y el arranque depende de ese orden.
+            if grupo.pendiente is not None:
+                _validar_malla(grupo.pendiente, f"malla estática {nombre}")
+            self._grupos.append(grupo)
 
     @property
     def mesh_ready(self) -> bool:
-        return self._ib is not None
+        """Cierto cuando **todos** los grupos tienen su malla subida."""
+        return all(g.ib is not None for g in self._grupos)
 
-    def _subir_malla(self, mesh, version: int) -> int:
-        """Crea los buffers de la malla. Devuelve los bytes escritos.
+    @property
+    def groups(self) -> int:
+        return len(self._grupos)
+
+    @property
+    def index_counts(self) -> tuple[int, ...]:
+        """Índices subidos por grupo. Cambia cuando un asset se recarga."""
+        return tuple(g.index_count for g in self._grupos)
+
+    @property
+    def instances_by_group(self) -> tuple[int, ...]:
+        """Instancias extraídas por grupo en el último ``extract``.
+
+        Es el instrumento que verifica el filtrado: si el tag no filtrara,
+        todos los grupos verían todas las entidades.
+        """
+        return tuple(g.instances for g in self._grupos)
+
+    def _subir_malla(self, grupo: _Grupo, mesh, version: int) -> int:
+        """Crea los buffers de la malla de un grupo. Devuelve bytes escritos.
 
         Se crean buffers NUEVOS en vez de reescribir los existentes: el tamaño
         cambia entre versiones de un asset, y los viejos mueren por refcount en
@@ -217,24 +296,28 @@ class InstancedMeshFeature(RenderFeature):
         fallo del redimensionado de instancias en la Fase 4.
         """
         gfx = self._gfx
-        self._vb = gfx.create_buffer(data=mesh.vertices, usage=BufferUsage.VERTEX, label="malla-vb")
-        self._ib = gfx.create_buffer(data=mesh.indices, usage=BufferUsage.INDEX, label="malla-ib")
-        self._index_count = len(mesh.indices)
-        self._mesh_version = version
+        grupo.vb = gfx.create_buffer(
+            data=mesh.vertices, usage=BufferUsage.VERTEX, label=f"{grupo.nombre}-vb"
+        )
+        grupo.ib = gfx.create_buffer(
+            data=mesh.indices, usage=BufferUsage.INDEX, label=f"{grupo.nombre}-ib"
+        )
+        grupo.index_count = len(mesh.indices)
+        grupo.mesh_version = version
         self.mesh_uploads += 1
         return int(mesh.vertices.nbytes + mesh.indices.nbytes)
 
-    def _sincronizar_malla(self) -> int:
+    def _sincronizar_malla(self, grupo: _Grupo) -> int:
         """Sube la malla del handle si su versión cambió. Devuelve bytes."""
-        if self._handle is None:
+        if grupo.handle is None:
             return 0
-        mesh, version = self._handle.snapshot()
-        if mesh is None or version == self._mesh_version:
+        mesh, version = grupo.handle.snapshot()
+        if mesh is None or version == grupo.mesh_version:
             return 0
-        _validar_malla(mesh, self._handle.source)
-        escritos = self._subir_malla(mesh, version)
+        _validar_malla(mesh, grupo.handle.source)
+        escritos = self._subir_malla(grupo, mesh, version)
         _log.info(
-            "malla %s subida (v%d, %d índices)", self._handle.source, version, len(mesh.indices)
+            "malla %s subida (v%d, %d índices)", grupo.handle.source, version, len(mesh.indices)
         )
         return escritos
 
@@ -284,14 +367,16 @@ class InstancedMeshFeature(RenderFeature):
                 label="instanced-mesh",
             )
         )
-        if self._pendiente is not None:
-            self._subir_malla(self._pendiente, 0)
-            self._pendiente = None
-        self._query = world.query(self._position_component)
-        self._grow(self._required_capacity())
-        self._upload_colors()  # bytes de carga inicial: fuera del frame
+        for indice, grupo in enumerate(self._grupos):
+            if grupo.pendiente is not None:
+                self._subir_malla(grupo, grupo.pendiente, 0)
+                grupo.pendiente = None
+            tags = (grupo.tag,) if grupo.tag is not None else ()
+            grupo.query = world.query(self._position_component, with_tags=tags)
+            self._grow(grupo, self._required_capacity(grupo))
+            self._upload_colors(grupo, indice)  # bytes de carga inicial: fuera del frame
 
-    def _required_capacity(self) -> int:
+    def _required_capacity(self, grupo: _Grupo) -> int:
         """Dimensionado por la CAPACIDAD de las tablas, no por el recuento
         vivo: así el crecimiento del buffer GPU se sincroniza con el del ECS
         (que ya crece ×2) y deja de depender de picos de spawn.
@@ -301,38 +386,39 @@ class InstancedMeshFeature(RenderFeature):
         versión anterior devolvía siempre 1 y el buffer nacía con la capacidad
         mínima, forzando un crecimiento en el primer frame (panel).
         """
-        self._query.refresh()
-        return max(sum(table.capacity for table in self._query.tables), 1)
+        grupo.query.refresh()
+        return max(sum(table.capacity for table in grupo.query.tables), 1)
 
-    def _grow(self, needed: int) -> None:
+    def _grow(self, grupo: _Grupo, needed: int) -> None:
         capacity = 1 << max(6, math.ceil(math.log2(needed)))
         gfx = self._gfx
-        self._instance_vb = gfx.create_buffer(
+        grupo.instance_vb = gfx.create_buffer(
             size=capacity * 12,
             usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
-            label="instancias-pos",
+            label=f"{grupo.nombre}-instancias-pos",
         )
-        self._color_buffer = gfx.create_buffer(
+        grupo.color_buffer = gfx.create_buffer(
             size=capacity * 4,
             usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
-            label="instancias-color",
+            label=f"{grupo.nombre}-instancias-color",
         )
-        self._capacity = capacity
-        _log.debug("buffer de instancias redimensionado a %d", capacity)
+        grupo.capacity = capacity
+        _log.debug("buffer de instancias de %s redimensionado a %d", grupo.nombre, capacity)
 
-    def _upload_colors(self) -> int:
+    def _upload_colors(self, grupo: _Grupo, semilla: int) -> int:
         """Colores decorativos por SLOT del stream, subidos al crecer.
 
         Deliberadamente decorativos: el slot depende del orden de tablas y de
         la fila, y ambos cambian con los swap-remove, así que un color no
         identifica a una entidad. Para color estable por entidad hay que
         extraerlo como columna, igual que las posiciones (deuda declarada).
+        La semilla va por grupo para que dos mallas se distingan a simple vista.
         Devuelve los bytes escritos para que entren en el presupuesto.
         """
-        rng = np.random.default_rng(11)
-        colors = rng.integers(70, 255, (self._capacity, 4), dtype=np.uint8)
+        rng = np.random.default_rng(11 + semilla)
+        colors = rng.integers(70, 255, (grupo.capacity, 4), dtype=np.uint8)
         colors[:, 3] = 255
-        self._gfx.write_buffer(self._color_buffer, colors)
+        self._gfx.write_buffer(grupo.color_buffer, colors)
         return colors.nbytes
 
     def set_camera(self, view_proj: np.ndarray) -> None:
@@ -346,53 +432,68 @@ class InstancedMeshFeature(RenderFeature):
         escritas se perdían — se dibujaban con basura (crítica del panel).
         """
         gfx = self._gfx
-        # Lo PRIMERO: la malla puede haber llegado o cambiado desde el frame
+        written = 0
+        # Lo PRIMERO: las mallas pueden haber llegado o cambiado desde el frame
         # anterior, y el resto de la extracción asume buffers coherentes.
-        written = self._sincronizar_malla()
+        for grupo in self._grupos:
+            written += self._sincronizar_malla(grupo)
         gfx.write_buffer(self._ub, self._camera)
         written += self._camera.nbytes
 
-        required = self._required_capacity()
-        if required > self._capacity:
-            self._grow(required)
-            written += self._upload_colors()
+        instancias = 0
+        tablas = 0
+        for indice, grupo in enumerate(self._grupos):
+            required = self._required_capacity(grupo)
+            if required > grupo.capacity:
+                self._grow(grupo, required)
+                written += self._upload_colors(grupo, indice)
 
-        offset = 0
-        tables = 0
-        for (positions,) in self._query:
-            column = positions.xyz
-            n = len(column)
-            gfx.write_buffer(self._instance_vb, column, offset=offset * 12)
-            written += column.nbytes
-            offset += n
-            tables += 1
-        self.instances = offset
-        self.tables = tables
+            offset = 0
+            grupo_tablas = 0
+            for (positions,) in grupo.query:
+                column = positions.xyz
+                n = len(column)
+                gfx.write_buffer(grupo.instance_vb, column, offset=offset * 12)
+                written += column.nbytes
+                offset += n
+                grupo_tablas += 1
+            grupo.instances = offset
+            grupo.tables = grupo_tablas
+            instancias += offset
+            tablas += grupo_tablas
+            if grupo_tablas > MAX_TABLES_PER_STREAM:
+                _log.warning(
+                    "%d tablas en el stream de %s (presupuesto %d): "
+                    "cada write_buffer extra cuesta 12–20 µs",
+                    grupo_tablas,
+                    grupo.nombre,
+                    MAX_TABLES_PER_STREAM,
+                )
+        self.instances = instancias
+        self.tables = tablas
         if written > MAX_BYTES_PER_FRAME:
             _log.warning(
                 "extracción de %.2f MiB supera el presupuesto de %.0f MiB por frame",
                 written / 1048576,
                 MAX_BYTES_PER_FRAME / 1048576,
             )
-        if tables > MAX_TABLES_PER_STREAM:
-            _log.warning(
-                "%d tablas en el stream de instancias (presupuesto %d): "
-                "cada write_buffer extra cuesta 12–20 µs",
-                tables,
-                MAX_TABLES_PER_STREAM,
-            )
         return written
 
     def render(self, render_pass: RenderPass) -> None:
-        # Sin malla no se dibuja: con un handle, los primeros frames corren
-        # mientras el asset todavía viaja por el IOThread. Es el caso normal,
-        # no un error.
-        if not self.instances or self._ib is None:
+        """Un draw por grupo de malla. Pipeline y bind group se fijan una vez.
+
+        Sin malla no se dibuja: con un handle, los primeros frames corren
+        mientras el asset todavía viaja por el IOThread. Es el caso normal, no
+        un error.
+        """
+        dibujables = [g for g in self._grupos if g.instances and g.ib is not None]
+        if not dibujables:
             return
         render_pass.set_pipeline(self._pipeline)
         render_pass.set_bind_group(0, self._bind_group)
-        render_pass.set_vertex_buffer(0, self._vb)
-        render_pass.set_vertex_buffer(1, self._instance_vb)
-        render_pass.set_vertex_buffer(2, self._color_buffer)
-        render_pass.set_index_buffer(self._ib, IndexFormat.UINT32)
-        render_pass.draw_indexed(self._index_count, instances=self.instances)
+        for grupo in dibujables:
+            render_pass.set_vertex_buffer(0, grupo.vb)
+            render_pass.set_vertex_buffer(1, grupo.instance_vb)
+            render_pass.set_vertex_buffer(2, grupo.color_buffer)
+            render_pass.set_index_buffer(grupo.ib, IndexFormat.UINT32)
+            render_pass.draw_indexed(grupo.index_count, instances=grupo.instances)

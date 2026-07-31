@@ -24,6 +24,7 @@ import numpy as np
 from engine.assets import AssetServer, import_glb, read_mesh, write_mesh
 
 POLLS = 200
+RECARGAS = 15
 
 
 def make_glb(n_quads: int) -> bytes:
@@ -134,8 +135,11 @@ def main() -> dict[str, object]:
             )
 
             # --- 3. latencia de recarga en caliente ------------------
+            # RECARGAS >= 15: con n=3 no hay p99 ni dispersión que publicar, y
+            # Constitución §4.3 dice que sin dispersión no hay medición. El
+            # panel de 5b lo señaló como incumplimiento de la propia barra.
             latencias = []
-            for i in range(3):
+            for i in range(RECARGAS):
                 _, version = handle.snapshot()
                 glb.write_bytes(make_glb(120_000 + (i + 1) * 5_000))
                 t0 = time.perf_counter()
@@ -146,9 +150,14 @@ def main() -> dict[str, object]:
                         latencias.append((time.perf_counter() - t0) * 1e3)
                         break
                     time.sleep(0.001)
+            ordenadas_r = sorted(latencias)
             resultados.update(
                 recargas=len(latencias),
                 recarga_p50_ms=round(statistics.median(latencias), 1) if latencias else None,
+                recarga_p90_ms=round(ordenadas_r[int(0.9 * len(ordenadas_r))], 1)
+                if latencias
+                else None,
+                recarga_min_ms=round(min(latencias), 1) if latencias else None,
                 recarga_max_ms=round(max(latencias), 1) if latencias else None,
                 criterio_1s_cumplido=bool(latencias) and max(latencias) <= 1000.0,
             )
@@ -169,7 +178,8 @@ if __name__ == "__main__":
         f"{r['polls_sobre_presupuesto']}/{r['polls']} sobre el presupuesto de 0,5 ms"
     )
     print(
-        f"  recarga en caliente: p50 {r['recarga_p50_ms']} ms · max {r['recarga_max_ms']} ms "
+        f"  recarga en caliente ({r['recargas']} muestras): p50 {r['recarga_p50_ms']} ms · "
+        f"p90 {r['recarga_p90_ms']} · rango {r['recarga_min_ms']}–{r['recarga_max_ms']} ms "
         f"(criterio 1 s: {'CUMPLIDO' if r['criterio_1s_cumplido'] else 'NO'})"
     )
     print(json.dumps(r))

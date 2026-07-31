@@ -2,7 +2,9 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Estado:** Fase 5a cerrada — **el motor cobra su promesa de iteración**: assets con identidad estable, pipeline de cocinado (glTF → crudo memmapeable, 37× más rápido de cargar) y **recarga en caliente de assets y de código sin perder el estado del mundo**. Informes: [1](docs/fase1-informe.md) · [2](docs/fase2-informe.md) · [3](docs/fase3-informe.md) · [4](docs/fase4-informe.md) · [5a](docs/fase5-informe.md). Siguiente: Fase 5b — texturas, materiales y streaming.
+**Estado:** Fase 5b implementada (pendiente de revisión adversarial) — **el circuito está cerrado**: un `.glb` de disco se cocina, se carga con memmap y se dibuja; varias mallas conviven con un draw cada una; y te mueves por la escena con teclado y ratón mientras editas el asset y aparece solo. Informes: [1](docs/fase1-informe.md) · [2](docs/fase2-informe.md) · [3](docs/fase3-informe.md) · [4](docs/fase4-informe.md) · [5a](docs/fase5-informe.md) · [5b](docs/fase5b-informe.md). Siguiente: Fase 5c — texturas y materiales.
+
+Pruébalo: `uv run python examples/visor_glb.py --editar` (WASD para moverte, ratón derecho para mirar; la pirámide se reescribe sola cada 2 s y la verás cambiar sin reiniciar).
 
 Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI local).
 Demos: `uv run python examples/ecs_cubes.py 100000` (motor completo; añade `--headless` para medir CPU sin GPU compitiendo, `--dev` para el modo con validaciones) · `examples/instanced_cubes.py` · `examples/clear_window.py`.

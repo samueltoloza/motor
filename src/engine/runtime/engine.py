@@ -51,6 +51,7 @@ class FramePhaseStats:
     """
 
     events_ms: float = 0.0  # bombeo de eventos de la ventana
+    input_ms: float = 0.0  # consolidación de teclado y ratón
     assets_ms: float = 0.0  # integración de assets cargados
     sim_ms: float = 0.0
     extract_ms: float = 0.0
@@ -78,6 +79,7 @@ class FramePhaseStats:
         """
         return (
             self.events_ms
+            + self.input_ms
             + self.assets_ms
             + self.sim_ms
             + self.extract_ms
@@ -95,6 +97,7 @@ class EngineContext:
     schedule: Schedule
     gfx: object | None
     window: object | None
+    input: object | None
     config: EngineConfig
     features: list = field(default_factory=list)
 
@@ -122,6 +125,7 @@ class Engine:
         "context",
         "depth",
         "gfx",
+        "input",
         "phase_stats",
         "schedule",
         "window",
@@ -162,13 +166,15 @@ class Engine:
         if headless:
             self.window = None
             self.gfx = None
+            self.input = None
         else:
-            from engine.platform import Window, WindowConfig
+            from engine.platform import Input, Window, WindowConfig
             from engine.rhi import create_graphics_context
 
             self.window = Window(window_config if window_config is not None else WindowConfig())
             self.gfx = create_graphics_context(self.window)
             self.window.on_resize = self._on_resize
+            self.input = Input(self.window)
 
         self.context = EngineContext(
             app=self.app,
@@ -176,6 +182,7 @@ class Engine:
             schedule=self.schedule,
             gfx=self.gfx,
             window=self.window,
+            input=self.input,
             config=config,
             features=self._features,
         )
@@ -242,10 +249,16 @@ class Engine:
     def step(self, dt: float) -> FramePhaseStats:
         """Un frame completo. Público para que los tests puedan pilotarlo."""
         poll_ms = 0.0
+        input_ms = 0.0
         if self.window is not None:
             t0 = time.perf_counter()
             self.window.poll_events()
             poll_ms = (time.perf_counter() - t0) * 1e3
+            # Consolidar DESPUÉS del bombeo y antes de la simulación: los
+            # callbacks acaban de anotar y los sistemas van a leer el estado.
+            t0 = time.perf_counter()
+            self.input.update()
+            input_ms = (time.perf_counter() - t0) * 1e3
 
         assets_ms = 0.0
         if self.assets is not None:
@@ -301,6 +314,7 @@ class Engine:
         gc_ms = self._maybe_collect()
         stats = FramePhaseStats(
             events_ms=poll_ms,
+            input_ms=input_ms,
             assets_ms=assets_ms,
             sim_ms=sim_ms,
             extract_ms=extract_ms,
@@ -472,6 +486,11 @@ class Engine:
         if self.gfx is not None:
             self.gfx.close()
             self.gfx = None
+        # La entrada, antes de destruir la ventana: sus callbacks referencian
+        # el handle de glfw y desregistrarlos exige que siga vivo.
+        if self.input is not None:
+            self.input.close()
+            self.input = None
         if self.window is not None:
             self.window.destroy()
             self.window = None
