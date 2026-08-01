@@ -102,6 +102,12 @@ def _validar_malla(mesh, origen: str) -> None:
     va en el camino de subida, no solo en el arranque.
     """
     v, i = mesh.vertices, mesh.indices
+    # Una malla degenerada produce buffers de tamaño cero que la RHI rechaza
+    # dentro del frame. `len(i) % 3 == 0` es cierto para cero índices y la
+    # comprobación de rango se saltaba con `if len(i) and ...`, así que pasaba
+    # entera la validación.
+    if len(v) == 0 or len(i) == 0:
+        raise MeshLayoutError(f"{origen}: malla degenerada ({len(v)} vértices, {len(i)} índices)")
     if v.ndim != 2 or v.shape[1] != VERTEX_FLOATS:
         raise MeshLayoutError(
             f"{origen}: vértices con forma {v.shape}, esta feature dibuja "
@@ -164,6 +170,24 @@ class _Grupo:
         self.nombre = nombre
         self.handle = mesh if hasattr(mesh, "snapshot") else None
         self.pendiente = None if self.handle is not None else mesh
+        # Rechazar aquí lo que no es ni handle ni malla. Con `mesh=None` los
+        # dos campos quedaban a None, así que la guarda de validación del
+        # constructor no validaba nada, `build()` no subía nada y el grupo no
+        # dibujaba **jamás** — sin excepción y sin un solo registro, ni en
+        # DEBUG. Peor: con varios grupos el instrumento mentía (`draws=1` con
+        # un grupo entero mudo). El caso realista es `MeshGroup(handle.get())`
+        # justo tras `load()`, cuando `get()` devuelve None **por diseño**.
+        if self.handle is None and not (hasattr(mesh, "vertices") and hasattr(mesh, "indices")):
+            pista = (
+                " — ¿es `handle.get()` antes de que el asset esté listo? Pasa el "
+                "Handle, no su contenido: la feature ya espera a que llegue."
+                if mesh is None
+                else ""
+            )
+            raise MeshLayoutError(
+                f"grupo {nombre}: se esperaba un Handle o una malla con "
+                f".vertices/.indices, y llegó {type(mesh).__name__}{pista}"
+            )
         self.vb = None
         self.ib = None
         self.index_count = 0
@@ -296,25 +320,45 @@ class InstancedMeshFeature(RenderFeature):
         fallo del redimensionado de instancias en la Fase 4.
         """
         gfx = self._gfx
-        grupo.vb = gfx.create_buffer(
+        # Los dos buffers se construyen en locales y se publican en el grupo
+        # SOLO cuando ambos existen: si el segundo falla, el grupo se quedaba
+        # con el `vb` nuevo y el `ib` viejo — índices de una malla apuntando a
+        # los vértices de otra, que es geometría incorrecta sin excepción.
+        vb = gfx.create_buffer(
             data=mesh.vertices, usage=BufferUsage.VERTEX, label=f"{grupo.nombre}-vb"
         )
-        grupo.ib = gfx.create_buffer(
+        ib = gfx.create_buffer(
             data=mesh.indices, usage=BufferUsage.INDEX, label=f"{grupo.nombre}-ib"
         )
+        grupo.vb, grupo.ib = vb, ib
         grupo.index_count = len(mesh.indices)
         grupo.mesh_version = version
         self.mesh_uploads += 1
         return int(mesh.vertices.nbytes + mesh.indices.nbytes)
 
     def _sincronizar_malla(self, grupo: _Grupo) -> int:
-        """Sube la malla del handle si su versión cambió. Devuelve bytes."""
+        """Sube la malla del handle si su versión cambió. Devuelve bytes.
+
+        Una malla inválida **no lanza aquí**. Esto corre con el frame abierto y
+        `Engine.step` no envuelve `extract` en try/except, así que una excepción
+        mata el proceso; y como la versión solo se consumía al final, el fallo
+        se repetía en todos los frames siguientes. Se trata como *no dibujable*
+        —el mismo estado que un asset que aún no ha llegado, que `render()` ya
+        salta— y se **consume la versión** para no reintentar cada frame.
+        """
         if grupo.handle is None:
             return 0
         mesh, version = grupo.handle.snapshot()
         if mesh is None or version == grupo.mesh_version:
             return 0
-        _validar_malla(mesh, grupo.handle.source)
+        try:
+            _validar_malla(mesh, grupo.handle.source)
+        except MeshLayoutError as exc:
+            grupo.vb = grupo.ib = None
+            grupo.index_count = 0
+            grupo.mesh_version = version
+            _log.error("malla no dibujable, el grupo %s no se dibuja: %s", grupo.nombre, exc)
+            return 0
         escritos = self._subir_malla(grupo, mesh, version)
         _log.info(
             "malla %s subida (v%d, %d índices)", grupo.handle.source, version, len(mesh.indices)

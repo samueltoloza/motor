@@ -88,9 +88,15 @@ class FramePhaseStats:
         )
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, kw_only=True)
 class EngineContext:
-    """Lo que reciben los plugins al activarse (antes solo veían la App)."""
+    """Lo que reciben los plugins al activarse (antes solo veían la App).
+
+    ``kw_only`` porque es API pública y ya la mordió: al ganar ``input`` en
+    medio, una construcción posicional de siete campos **seguía funcionando**
+    con todo desplazado —``ctx.input`` devolvía el ``EngineConfig``— y el fallo
+    no aparecía hasta que alguien tocaba ``ctx.config.<algo>``.
+    """
 
     app: Application
     world: World
@@ -113,6 +119,7 @@ class Engine:
     """
 
     __slots__ = (
+        "_closed",
         "_features",
         "_frames_since_gc",
         "_gc_ladder",
@@ -154,6 +161,7 @@ class Engine:
         self._gc_ladder = gc_ladder if gc_ladder is not None else GcLadderConfig()
         self._frames_since_gc = 0
         self._scene_loaded = False
+        self._closed = False
         self._features: list = []
         self.phase_stats = FrameStats(capacity=config.stats_window)
         self._last_phase = FramePhaseStats()
@@ -248,6 +256,12 @@ class Engine:
 
     def step(self, dt: float) -> FramePhaseStats:
         """Un frame completo. Público para que los tests puedan pilotarlo."""
+        # Sin esta guarda, un step() tras close() no lanzaba: el ThreadPool
+        # apagado cae al camino en línea, así que los sistemas corrían y
+        # MUTABAN el mundo sin ventana, sin render y con la Application ya en
+        # STOPPED — ni excepción ni aviso.
+        if self._closed:
+            raise RuntimeError("step() sobre un Engine ya cerrado")
         poll_ms = 0.0
         input_ms = 0.0
         if self.window is not None:
@@ -403,6 +417,14 @@ class Engine:
             # del cuerpo del sistema).
             self.schedule = schedule
             self.context.schedule = schedule
+            # El schedule que ya estuviera en cuarentena se apaga aquí: la
+            # reversión solo retrocede UNA versión, así que el más viejo ya no
+            # es destino válido de rollback. Sin esto, dos recargas seguidas
+            # —lo normal en una sesión de editor— dejaban el original
+            # inalcanzable con su pool de hilos vivo, y sobrevivía a
+            # `engine.close()`.
+            if self._quarantine is not None:
+                self._quarantine[0].shutdown()
             self._quarantine = (previous, modules, QUARANTINE_FRAMES)
             _log.info(
                 "gameplay recargado: %d sistemas en %.1f ms (cuarentena de %d frames)",
@@ -466,6 +488,14 @@ class Engine:
     def last_frame(self) -> FramePhaseStats:
         return self._last_phase
 
+    @staticmethod
+    def _paso(nombre: str, fn) -> None:
+        """Ejecuta un paso del apagado sin dejar que tumbe a los siguientes."""
+        try:
+            fn()
+        except Exception:
+            _log.exception("fallo cerrando %s; el apagado continúa", nombre)
+
     def close(self) -> None:
         """Punto ÚNICO de apagado, idempotente y seguro tras excepción.
 
@@ -473,25 +503,43 @@ class Engine:
         de plugins): antes solo ocurría desde ``Application.run()``, así que
         un anfitrión con bucle propio dejaba el GC congelado y los plugins
         vivos al terminar (hallazgo del panel).
+
+        Cada paso va aislado y **el recurso se desliga del Engine ANTES de
+        intentar cerrarlo**. Sin lo primero, una feature que reventaba en su
+        ``close()`` dejaba vivos el dispositivo wgpu, la ventana, los callbacks
+        de entrada y la Application en STARTED — y como ``run()`` cierra en un
+        ``finally``, esa excepción además enmascaraba la original. Sin lo
+        segundo, reintentar volvía a fallar en el mismo punto en vez de
+        avanzar. El docstring prometía las dos cosas y no había un solo
+        ``try`` en el método.
         """
-        self.schedule.shutdown()
+        if self._closed:
+            return
+        self._closed = True
+        self._paso("schedule", self.schedule.shutdown)
+        # El schedule en cuarentena también: dos recargas seguidas dejaban el
+        # anterior inalcanzable y sus hilos sobrevivían al cierre del motor.
+        if self._quarantine is not None:
+            anterior, self._quarantine = self._quarantine[0], None
+            self._paso("schedule en cuarentena", anterior.shutdown)
         # Los assets se paran ANTES que features y GPU: una feature puede
         # tener handles vivos y el IOThread podría estar publicando.
         if self.assets is not None:
-            self.assets.stop()
-            self.assets = None
-        for feature in self._features:
-            feature.close()
+            assets, self.assets = self.assets, None
+            self._paso("assets", assets.stop)
+        features, self._features = list(self._features), []
+        for feature in features:
+            self._paso(type(feature).__name__, feature.close)
         # gfx antes que window: contrato de vida de Fase 2.
         if self.gfx is not None:
-            self.gfx.close()
-            self.gfx = None
+            gfx, self.gfx = self.gfx, None
+            self._paso("gfx", gfx.close)
         # La entrada, antes de destruir la ventana: sus callbacks referencian
         # el handle de glfw y desregistrarlos exige que siga vivo.
         if self.input is not None:
-            self.input.close()
-            self.input = None
+            entrada, self.input = self.input, None
+            self._paso("input", entrada.close)
         if self.window is not None:
-            self.window.destroy()
-            self.window = None
-        self.app.shutdown()
+            window, self.window = self.window, None
+            self._paso("window", window.destroy)
+        self._paso("application", self.app.shutdown)

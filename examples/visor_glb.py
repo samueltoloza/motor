@@ -270,8 +270,13 @@ def main() -> dict[str, object]:
         "instancias": sum(instancias_grupo),
         "instancias_ultimo_frame": ultimo.instances,
         "sim_p50_ms": round(sim.p50_ms, 3),
-        "input_p50_ms": round(entrada.p50_ms, 4),
-        "input_p99_ms": round(entrada.p99_ms, 4),
+        # None en headless, igual que `draws`: sin ventana no hay bombeo de
+        # eventos ni consolidación, así que `input_ms` vale 0.0 **por
+        # construcción**, no por ser barato. Publicarlo como número lo hace
+        # indistinguible de una medición legítima — y la norma del proyecto es
+        # medir CPU con --headless.
+        "input_p50_ms": None if HEADLESS else round(entrada.p50_ms, 4),
+        "input_p99_ms": None if HEADLESS else round(entrada.p99_ms, 4),
         "assets_p50_ms": round(assets.p50_ms, 4),
         "assets_p99_ms": round(assets.p99_ms, 4),
         "python_total_p50_ms": round(total.p50_ms, 3),

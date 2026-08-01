@@ -20,15 +20,19 @@ class _VentanaFalsa:
 
 @pytest.fixture
 def entrada(monkeypatch):
-    for nombre in (
-        "set_key_callback",
-        "set_mouse_button_callback",
-        "set_cursor_pos_callback",
-        "set_scroll_callback",
-        "set_window_focus_callback",
-    ):
+    for nombre in _CALLBACKS:
         monkeypatch.setattr(glfw, nombre, lambda *_: None)
     return Input(_VentanaFalsa())
+
+
+_CALLBACKS = (
+    "set_key_callback",
+    "set_mouse_button_callback",
+    "set_cursor_pos_callback",
+    "set_cursor_enter_callback",
+    "set_scroll_callback",
+    "set_window_focus_callback",
+)
 
 
 def _pulsa(inp: Input, key: int) -> None:
@@ -93,15 +97,42 @@ class TestEjesYRaton:
         _suelta(entrada, Key.D)
         assert entrada.update().axis(Key.A, Key.D) == -1.0
 
-    def test_delta_de_raton_es_relativo_al_frame_anterior(self, entrada) -> None:
+    def test_el_primer_delta_es_cero_y_no_la_posicion_absoluta(self, entrada) -> None:
+        """El fallo que la revisión midió como un giro de 181° en un frame.
+
+        ``mouse`` nacía en (0,0) y el primer delta salía siendo la posición
+        ABSOLUTA del cursor. Y el callback se dispara solo con abrir la ventana
+        bajo el ratón, así que el salto ocurría en cada arranque sin que nadie
+        tocara nada.
+        """
+        entrada._on_cursor(None, 640.0, 360.0)
+        s = entrada.update()
+        assert s.mouse == (640.0, 360.0)
+        assert s.mouse_delta == (0.0, 0.0), "la primera muestra solo fija la referencia"
+
+        entrada._on_cursor(None, 643.0, 360.0)
+        assert entrada.update().mouse_delta == (3.0, 0.0)
+
+    def test_sin_muestra_nueva_el_delta_es_cero(self, entrada) -> None:
+        """Un frame sin eventos de cursor no puede repetir el delta anterior."""
         entrada._on_cursor(None, 100.0, 50.0)
-        entrada.update()  # primer frame: absorbe la posición inicial
+        entrada.update()
         entrada._on_cursor(None, 110.0, 45.0)
-        s = entrada.update()
-        assert s.mouse == (110.0, 45.0)
-        assert s.mouse_delta == (10.0, -5.0)
-        s = entrada.update()
-        assert s.mouse_delta == (0.0, 0.0), "sin movimiento no hay delta"
+        assert entrada.update().mouse_delta == (10.0, -5.0)
+        assert entrada.update().mouse_delta == (0.0, 0.0)
+        assert entrada.update().mouse_delta == (0.0, 0.0)
+
+    def test_salir_y_reentrar_el_cursor_no_produce_un_salto(self, entrada) -> None:
+        """Sin invalidar la referencia al salir, reentrar por el otro lado de
+        la ventana daba un delta del tamaño de la ventana: medido (860, 440),
+        que la cámara traduce en 172° de giro."""
+        entrada._on_cursor(None, 20.0, 20.0)
+        entrada.update()
+        entrada._on_cursor_enter(None, 0)  # el cursor sale
+        entrada._on_cursor(None, 880.0, 460.0)  # reaparece por el otro lado
+        assert entrada.update().mouse_delta == (0.0, 0.0)
+        entrada._on_cursor(None, 882.0, 460.0)
+        assert entrada.update().mouse_delta == (2.0, 0.0), "y sigue funcionando después"
 
     def test_scroll_acumula_dentro_del_frame_y_se_limpia(self, entrada) -> None:
         entrada._on_scroll(None, 0.0, 1.0)
@@ -120,11 +151,7 @@ class TestEjesYRaton:
 
 
 class TestTopeDeEventos:
-    def test_una_rafaga_anomala_se_descarta_en_vez_de_hundir_el_frame(self, entrada) -> None:
-        """El coste de los callbacks es LINEAL en eventos (2,0–2,8 µs cada
-        uno), no constante. Sin tope, una ráfaga se convierte en un pico de
-        frame; con él, se convierte en un contador que el motor puede vigilar.
-        """
+    def test_una_rafaga_anomala_acota_el_trabajo_de_flancos(self, entrada) -> None:
         for _ in range(MAX_EVENTS_PER_FRAME + 40):
             _pulsa(entrada, Key.Q)
         s = entrada.update()
@@ -134,6 +161,46 @@ class TestTopeDeEventos:
         # El presupuesto se renueva por frame.
         _pulsa(entrada, Key.E)
         assert entrada.update().just_pressed(Key.E)
+
+    def test_un_release_descartado_no_deja_la_tecla_pulsada_para_siempre(self, entrada) -> None:
+        """El fallo que la revisión adversarial marcó ALTA.
+
+        Cuando la comprobación del cupo iba ANTES de escribir el estado
+        físico, un RELEASE descartado dejaba la tecla abajo de forma
+        permanente: no hay ningún camino que reconcilie ese búfer con el
+        teclado del SO, así que el personaje seguía corriendo indefinidamente.
+        El test anterior solo llenaba el cupo con PRESS, que es la dirección
+        inocua, y por eso pasaba con el fallo dentro.
+        """
+        _pulsa(entrada, Key.W)
+        assert entrada.update().pressed(Key.W)
+
+        # Ráfaga que satura el cupo y, DESPUÉS, el RELEASE real de la W.
+        for _ in range(MAX_EVENTS_PER_FRAME):
+            _pulsa(entrada, Key.Q)
+        _suelta(entrada, Key.W)
+        s = entrada.update()
+        assert s.dropped_events >= 1, "el escenario exige que el RELEASE se descarte"
+        assert not s.pressed(Key.W), "el estado FÍSICO no puede depender del cupo"
+        assert s.axis(Key.S, Key.W) == 0.0
+
+    def test_un_boton_de_raton_descartado_tampoco_se_queda_pulsado(self, entrada) -> None:
+        entrada._on_button(None, int(MouseButton.RIGHT), glfw.PRESS, 0)
+        assert entrada.update().button(MouseButton.RIGHT)
+        for _ in range(MAX_EVENTS_PER_FRAME):
+            _pulsa(entrada, Key.Q)
+        entrada._on_button(None, int(MouseButton.RIGHT), glfw.RELEASE, 0)
+        assert not entrada.update().button(MouseButton.RIGHT)
+
+    def test_dropped_events_es_por_frame(self, entrada) -> None:
+        """Vivía en el estado sin reiniciarse: un vigilante escrito como
+        ``if state.dropped_events:`` quedaba disparado para siempre desde el
+        primer descarte."""
+        for _ in range(MAX_EVENTS_PER_FRAME + 10):
+            _pulsa(entrada, Key.Q)
+        assert entrada.update().dropped_events == 10
+        for _ in range(3):
+            assert entrada.update().dropped_events == 0
 
 
 class TestCicloDeVida:
@@ -154,13 +221,7 @@ class TestCicloDeVida:
 
             return fn
 
-        for nombre in (
-            "set_key_callback",
-            "set_mouse_button_callback",
-            "set_cursor_pos_callback",
-            "set_scroll_callback",
-            "set_window_focus_callback",
-        ):
+        for nombre in _CALLBACKS:
             monkeypatch.setattr(glfw, nombre, captura(nombre))
 
         class Ventana:

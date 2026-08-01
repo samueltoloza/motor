@@ -30,11 +30,30 @@ def perspective(fov_y: float, aspect: float, near: float, far: float) -> np.ndar
     return m
 
 
-def look_at(eye: np.ndarray, target: np.ndarray, up: np.ndarray) -> np.ndarray:
-    fwd = target - eye
-    fwd = fwd / np.linalg.norm(fwd)
+def look_to(eye: np.ndarray, fwd: np.ndarray, up: np.ndarray) -> np.ndarray:
+    """Vista a partir de una DIRECCIÓN, no de un punto de mira.
+
+    Es la primitiva; ``look_at`` es la envoltura. Existe porque la cámara ya
+    tiene su dirección exacta y normalizada, y hacerla pasar por un punto de
+    mira la destruye: ``target = eye + fwd`` y luego ``target - eye`` es una
+    resta de dos float32 casi iguales. Con la cámara lejos del origen la
+    cancelación es total —medido: dirección reconstruida con 22° de error a
+    |eye|~1e7, y **norma exacta cero** a distancia de juego con la cámara
+    mirando hacia arriba—, y de ese cero salía el NaN silencioso que dejaba la
+    pantalla en negro con el motor creyendo que había dibujado.
+    """
+    norma = float(np.linalg.norm(fwd))
+    if not norma:
+        raise ValueError("look_to: dirección de vista nula")
+    fwd = np.asarray(fwd, dtype=np.float32) / norma
     right = np.cross(fwd, up)
-    right /= np.linalg.norm(right)
+    norma_right = float(np.linalg.norm(right))
+    if not norma_right:
+        # Mirar exactamente a lo largo del «arriba» del mundo: la base
+        # degenera. Antes se emitía NaN sin lanzar, y el NaN viajaba hasta el
+        # buffer de uniforms.
+        raise ValueError("look_to: la dirección de vista es paralela al vector 'arriba'")
+    right = right / norma_right
     true_up = np.cross(right, fwd)
     m = np.eye(4, dtype=np.float32)
     m[:3, 0] = right
@@ -46,23 +65,35 @@ def look_at(eye: np.ndarray, target: np.ndarray, up: np.ndarray) -> np.ndarray:
     return m
 
 
+def look_at(eye: np.ndarray, target: np.ndarray, up: np.ndarray) -> np.ndarray:
+    """Vista hacia un punto. Envoltura de ``look_to``."""
+    return look_to(eye, np.subtract(target, eye), up)
+
+
 class FlyCamera:
     """Cámara libre: WASD para moverse, ratón derecho pulsado para mirar.
 
-    Todo el estado vive en arrays preasignados y las operaciones escriben con
-    ``out=``: actualizar la cámara no asigna memoria (Constitución §5), aunque
-    ocurra una vez por frame y no en un bucle por entidad.
+    El estado vive en arrays preasignados y el movimiento escribe con ``out=``:
+    ``update()`` **no crea arrays temporales**. Quedan los pocos bytes de los
+    ``float`` de Python de la aritmética escalar — «cero asignaciones» literal
+    es inalcanzable en CPython, y decirlo sería otra docstring que miente.
+
+    ``pitch`` es una property que **acota al escribir**. Acotar solo dentro de
+    ``update()`` dejaba fuera el constructor y la asignación directa desde el
+    juego, y un cabeceo de ±90° exactos degenera la base de la cámara: la
+    matriz de vista salía llena de NaN, sin excepción, y la pantalla se quedaba
+    negra con `draws=1` y el motor creyendo que había dibujado.
     """
 
     __slots__ = (
         "_eye",
         "_fwd",
+        "_pitch",
         "_right",
-        "_target",
+        "_tmp",
         "_up",
         "fov_y",
         "look_button",
-        "pitch",
         "sensitivity",
         "speed",
         "yaw",
@@ -82,15 +113,24 @@ class FlyCamera:
         self._eye = np.array(position, dtype=np.float32)
         self._fwd = np.zeros(3, dtype=np.float32)
         self._right = np.zeros(3, dtype=np.float32)
-        self._target = np.zeros(3, dtype=np.float32)
+        self._tmp = np.zeros(3, dtype=np.float32)
         self._up = np.array((0.0, 1.0, 0.0), dtype=np.float32)
         self.yaw = yaw
-        self.pitch = pitch
+        self._pitch = 0.0
+        self.pitch = pitch  # pasa por el setter: acota
         self.speed = speed
         self.sensitivity = sensitivity
         self.fov_y = fov_y
         self.look_button = look_button
         self._recalcular_base()
+
+    @property
+    def pitch(self) -> float:
+        return self._pitch
+
+    @pitch.setter
+    def pitch(self, valor: float) -> None:
+        self._pitch = max(-_MAX_PITCH, min(_MAX_PITCH, float(valor)))
 
     @property
     def position(self) -> np.ndarray:
@@ -119,8 +159,8 @@ class FlyCamera:
             self.yaw += dx * self.sensitivity
             # Cabecear hacia arriba con el ratón hacia arriba: en pantalla la Y
             # crece hacia abajo, así que el signo se invierte aquí y no en el
-            # sitio donde se lee el ratón.
-            self.pitch = max(-_MAX_PITCH, min(_MAX_PITCH, self.pitch - dy * self.sensitivity))
+            # sitio donde se lee el ratón. El acotado lo hace el setter.
+            self.pitch = self._pitch - dy * self.sensitivity
         self._recalcular_base()
 
         avance = state.axis(Key.S, Key.W)
@@ -128,11 +168,18 @@ class FlyCamera:
         vertical = state.axis(Key.Q, Key.E)
         if avance or lateral or vertical:
             paso = self.speed * dt * (4.0 if state.pressed(Key.LEFT_SHIFT) else 1.0)
-            self._eye += (self._fwd * avance + self._right * lateral) * paso
+            # Con `out=` sobre un temporal preasignado. La versión con
+            # expresión —`self._eye += (fwd*a + right*l) * paso`— creaba cuatro
+            # ndarray por llamada, o sea 240 por segundo, mientras la docstring
+            # afirmaba lo contrario.
+            tmp = self._tmp
+            np.multiply(self._fwd, avance * paso, out=tmp)
+            np.add(self._eye, tmp, out=self._eye)
+            np.multiply(self._right, lateral * paso, out=tmp)
+            np.add(self._eye, tmp, out=self._eye)
             self._eye[1] += vertical * paso
 
     def view_proj(self, aspect: float, *, near: float = 0.1, far: float = 500.0) -> np.ndarray:
-        np.add(self._eye, self._fwd, out=self._target)
-        return look_at(self._eye, self._target, self._up) @ perspective(
-            self.fov_y, aspect, near, far
-        )
+        # `look_to` con la dirección exacta que ya tenemos: pasarla por un
+        # punto de mira la destruía por cancelación en float32 (ver `look_to`).
+        return look_to(self._eye, self._fwd, self._up) @ perspective(self.fov_y, aspect, near, far)

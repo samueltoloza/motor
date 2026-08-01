@@ -227,9 +227,12 @@ if __name__ == "__main__":
     r = main()
     print(
         f"ecs_cubes · {r['entidades']:,} entidades ({r['ejecutor']}, {r['modo']}) · "
+        # «de», no «=»: el total incluye eventos, entrada, assets y GC además
+        # de estas tres partidas, y además es el p50 de la SUMA por frame
+        # mientras cada partida es su propio p50 — p50(suma) ≠ suma(p50).
         f"sim {r['sim_p50_ms']} + extract {r['extract_p50_ms']} "
         f"+ render {r['render_cpu_p50_ms']} "
-        f"= {r['python_total_p50_ms']} ms p50 "
+        f"de {r['python_total_p50_ms']} ms p50 "
         f"(presupuesto 6 ms: {'CUMPLIDO' if r['presupuesto_6ms_p50'] else 'NO'}) · "
         f"{r['tablas']} tabla(s), {r['bytes_extraidos'] / 1024:.0f} KiB/frame"
     )

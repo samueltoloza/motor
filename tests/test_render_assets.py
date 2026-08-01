@@ -5,6 +5,7 @@ dibujaba una malla generada por código. Estos tests fijan el circuito cerrado:
 un `.glb` de disco, cocinado, cargado y **verificado por píxeles** en pantalla.
 """
 
+import re
 import tempfile
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import numpy as np
 import pytest
 from tests.test_assets import make_glb
 
-from engine.assets import AssetServer
+from engine.assets import AssetServer, import_glb
 from engine.ecs import World, component, f32, tag
 from engine.render import InstancedMeshFeature, MeshGroup
 from engine.render.instanced import MeshData, MeshLayoutError
@@ -32,6 +33,37 @@ class Izquierda: ...
 
 @tag
 class Derecha: ...
+
+
+def _glb_sin_indices() -> bytes:
+    """Un .glb con un accessor de índices de count=0. glTF 2.0 lo declara
+    inválido (minimum: 1), pero nada impide fabricarlo y el motor debe
+    rechazarlo en importación en vez de morir en el frame."""
+    import json
+    import struct
+
+    pos = np.zeros((3, 3), dtype=np.float32)
+    blob = pos.tobytes()
+    gltf = {
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": len(blob)}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": pos.nbytes}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 0, "componentType": 5125, "count": 0, "type": "SCALAR"},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+    }
+    js = json.dumps(gltf).encode()
+    js += b" " * (-len(js) % 4)
+    total = 12 + 8 + len(js) + 8 + len(blob)
+    return (
+        struct.pack("<4sII", b"glTF", 2, total)
+        + struct.pack("<I4s", len(js), b"JSON")
+        + js
+        + struct.pack("<I4s", len(blob), b"BIN\x00")
+        + blob
+    )
 
 
 def _quad_mesh(lado: float) -> MeshData:
@@ -183,6 +215,64 @@ class TestGlbEnPantalla:
         )
         with pytest.raises(MeshLayoutError, match="posición"):
             InstancedMeshFeature(gfx, ancha, Pos)
+
+    def test_una_malla_degenerada_no_mata_el_motor(self, gfx, proyecto: Path) -> None:
+        """El fallo que la revisión marcó MEDIA pero total cuando ocurre.
+
+        ``_validar_malla`` dejaba pasar cero índices, la RHI rechazaba el
+        buffer de tamaño cero DENTRO de ``extract`` —y ``Engine.step`` no
+        envuelve ``extract`` en try/except—, y como la versión solo se
+        consumía al final, el fallo se repetía en cada frame siguiente: el
+        motor quedaba muerto de forma irrecuperable y persistente.
+        """
+        (proyecto / "assets" / "m.glb").write_bytes(make_glb(1))
+        server = AssetServer(proyecto)
+        server.start()
+        try:
+            handle = server.load("assets/m.glb")
+            assert server.wait_until_ready(handle)
+            world = _mundo()
+            feature = InstancedMeshFeature(gfx, handle, Pos)
+            feature.build(world, TextureFormat.RGBA8_UNORM)
+            feature.set_camera(np.eye(4, dtype=np.float32))
+            _dibuja(gfx, feature, world)
+            assert feature.mesh_ready
+
+            # Publica una malla degenerada como haría una recarga.
+            handle._publish(
+                MeshData(
+                    vertices=np.zeros((4, 6), dtype=np.float32),
+                    indices=np.zeros(0, dtype=np.uint32),
+                )
+            )
+            for _ in range(3):  # no puede repetirse frame tras frame
+                data, stats = _dibuja(gfx, feature, world)
+            assert stats.draws == 0, "un grupo no dibujable no puede emitir draws"
+            assert not feature.mesh_ready
+            assert _pixel(data, SIZE // 2 + 8, SIZE // 2 - 8) == (0, 0, 0)
+
+            # Y se recupera con la versión siguiente buena.
+            handle._publish(import_glb(make_glb(1)))
+            _, stats = _dibuja(gfx, feature, world)
+            assert stats.draws == 1
+        finally:
+            server.stop()
+
+    def test_un_glb_con_primitiva_degenerada_no_produce_malla_degenerada(self) -> None:
+        """Se descarta en importación, donde el fallo es recuperable."""
+        from engine.assets import AssetError
+
+        with pytest.raises(AssetError):
+            import_glb(_glb_sin_indices())
+
+    def test_mesh_no_malla_se_rechaza_nombrando_la_causa(self, gfx) -> None:
+        """``MeshGroup(mesh=None)`` atravesaba constructor, build, extract y
+        render sin excepción y sin un solo registro: el grupo no dibujaba nunca
+        y, con varios grupos, ``draws`` mentía."""
+        with pytest.raises(MeshLayoutError, match=re.escape("handle.get()")):
+            InstancedMeshFeature(gfx, None, Pos)
+        with pytest.raises(MeshLayoutError, match="llegó str"):
+            InstancedMeshFeature(gfx, [MeshGroup(mesh="assets/m.glb", tag=Izquierda)], Pos)
 
     def test_sin_malla_todavia_no_dibuja_pero_no_revienta(self, gfx, proyecto: Path) -> None:
         """Los primeros frames corren mientras el asset viaja por el IOThread:

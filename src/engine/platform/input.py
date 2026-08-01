@@ -1,9 +1,9 @@
 """Entrada de teclado y ratón (L0).
 
 Por qué callbacks y no sondeo, con el número delante: **no es por coste**.
-Sondear 100 teclas con ``glfw.get_key`` cuesta 143–177 µs, el 6,6–11,8 % de la
-partida «resto» del frame — cabe de sobra. Lo que condena el sondeo es que es
-**incorrecto**:
+Sondear 100 teclas con ``glfw.get_key`` y ventana real cuesta 83–96 µs (mediana
+de 5 corridas de ``benchmarks/s8_input.py``), el ~6 % de la partida «resto» del
+frame — cabe de sobra. Lo que condena el sondeo es que es **incorrecto**:
 
 - Una pulsación que empieza y acaba dentro del mismo frame deja ``get_key`` a
   cero, así que ``just_pressed`` es *inimplementable* sondeando.
@@ -12,10 +12,17 @@ partida «resto» del frame — cabe de sobra. Lo que condena el sondeo es que e
   misma tecla, uno de los dos se queda sin ella.
 - glfw no ofrece sondeo alguno para scroll ni para texto.
 
-El coste de los callbacks es **lineal en eventos**, no constante: 2,0–2,8 µs por
-evento, de los que solo 134–157 ns son el cuerpo Python (el trampolín de ctypes
-es 18,6×). Por eso hay un tope por frame declarado y un plan de descarte: una
-ráfaga anómala no puede convertirse en un pico de frame.
+El coste de los callbacks es **lineal en eventos**, no constante: medido a
+través del trampolín real de pyGLFW son 4,17 µs por evento, de los que el
+trampolín solo es el 89 % y el cuerpo Python el resto.
+
+Hay un tope por frame, pero **conviene saber qué compra y qué no**: el `if` del
+cupo vive DENTRO del callback, o sea después del trampolín, así que descartar un
+evento solo ahorra **0,314 µs de 4,68 (el 6,7 %)** y el coste del frame sigue
+creciendo con los eventos del SO aunque el tope esté saturado — 4.096 eventos
+cuestan 12,5 ms de los que 9,93 son eventos ya descartados. Lo único que el tope
+acota de verdad es el trabajo de escritura en los búferes de flanco. Lo que sí
+es innegociable es que **el estado físico se escribe siempre**, fuera del cupo.
 
 El estado se consolida en un objeto **preasignado** con vistas numpy de solo
 lectura. La versión inmutable por frame costaba 2,08 µs y 60 objetos por
@@ -173,11 +180,14 @@ class Input:
         "_buttons_raw",
         "_ceros_buttons",
         "_ceros_keys",
+        "_dropped",
         "_events",
         "_key_press_raw",
         "_key_release_raw",
         "_keys_raw",
         "_mouse",
+        "_muestra_nueva",
+        "_ref_valida",
         "_registered",
         "_scroll",
         "_vistas",
@@ -215,6 +225,9 @@ class Input:
         self._mouse = [0.0, 0.0]
         self._scroll = [0.0, 0.0]
         self._events = 0
+        self._dropped = 0
+        self._muestra_nueva = False
+        self._ref_valida = False
         self._registered = False
         self._install(window._handle)
 
@@ -225,11 +238,17 @@ class Input:
             return  # GLFW_KEY_UNKNOWN es -1
         if action == glfw.REPEAT:
             return  # el autorrepetido no cambia el estado físico ni es flanco
+        # El estado FÍSICO se escribe SIEMPRE, antes de mirar el cupo. Cuando
+        # el cupo iba primero, un RELEASE descartado dejaba la tecla pulsada
+        # **para siempre**: no existe ningún camino que reconcilie este búfer
+        # con el teclado del SO, así que el personaje seguía corriendo
+        # indefinidamente. El tope existe para acotar trabajo, no para
+        # corromper estado, y el reordenamiento cuesta cero.
+        self._keys_raw[key] = action
         if self._events >= MAX_EVENTS_PER_FRAME:
-            self.state.dropped_events += 1
+            self._dropped += 1
             return
         self._events += 1
-        self._keys_raw[key] = action
         if action == glfw.PRESS:
             self._key_press_raw[key] = 1
         else:
@@ -238,11 +257,11 @@ class Input:
     def _on_button(self, _win, button: int, action: int, _mods: int) -> None:
         if button < 0 or button >= _BUTTONS:
             return
+        self._buttons_raw[button] = action  # estado físico primero (ver _on_key)
         if self._events >= MAX_EVENTS_PER_FRAME:
-            self.state.dropped_events += 1
+            self._dropped += 1
             return
         self._events += 1
-        self._buttons_raw[button] = action
         if action == glfw.PRESS:
             self._button_press_raw[button] = 1
         else:
@@ -251,6 +270,17 @@ class Input:
     def _on_cursor(self, _win, x: float, y: float) -> None:
         self._mouse[0] = x
         self._mouse[1] = y
+        self._muestra_nueva = True
+
+    def _on_cursor_enter(self, _win, entered: int) -> None:
+        """Al salir el cursor, la referencia de posición deja de valer.
+
+        Sin esto, reentrar el cursor por el otro lado de la ventana produce un
+        delta del tamaño de la ventana — medido: (860, 440), que la cámara
+        traduce en un giro de 172°.
+        """
+        if not entered:
+            self._ref_valida = False
 
     def _on_scroll(self, _win, dx: float, dy: float) -> None:
         self._scroll[0] += dx
@@ -270,6 +300,7 @@ class Input:
         glfw.set_key_callback(handle, self._on_key)
         glfw.set_mouse_button_callback(handle, self._on_button)
         glfw.set_cursor_pos_callback(handle, self._on_cursor)
+        glfw.set_cursor_enter_callback(handle, self._on_cursor_enter)
         glfw.set_scroll_callback(handle, self._on_scroll)
         glfw.set_window_focus_callback(handle, self._on_focus)
         self._registered = True
@@ -296,12 +327,35 @@ class Input:
         self._button_press_raw[:] = self._ceros_buttons
         self._button_release_raw[:] = self._ceros_buttons
 
-        x, y = self._mouse
-        px, py = s.mouse
-        s.mouse_delta = (x - px, y - py)
-        s.mouse = (x, y)
+        # El delta necesita DOS condiciones, y ninguna basta sola. Sin la
+        # primera, un frame sin muestras repite el delta anterior. Sin la
+        # segunda, el primer delta de la sesión es la posición ABSOLUTA del
+        # cursor —medido: (640, 360), que la cámara convierte en un giro de
+        # 181° en un frame— y el salto reaparece cada vez que el cursor sale y
+        # vuelve a entrar en la ventana.
+        if self._muestra_nueva:
+            x, y = self._mouse
+            if self._ref_valida:
+                px, py = s.mouse
+                s.mouse_delta = (x - px, y - py)
+            else:
+                s.mouse_delta = (0.0, 0.0)
+                self._ref_valida = True
+            s.mouse = (x, y)
+            self._muestra_nueva = False
+        else:
+            s.mouse_delta = (0.0, 0.0)
+
         s.scroll = (self._scroll[0], self._scroll[1])
         self._scroll[0] = self._scroll[1] = 0.0
+        # dropped_events es POR FRAME, como todo lo demás de InputState. Vivía
+        # en el estado y no se reiniciaba nunca, así que un vigilante escrito
+        # como `if state.dropped_events:` quedaba disparado para siempre desde
+        # el primer descarte. El trasvase va aquí y no un `= 0` en update():
+        # los callbacks corren en poll_events(), que en Engine.step es ANTERIOR,
+        # así que poner a cero a secas borraría justo lo que se acaba de contar.
+        s.dropped_events = self._dropped
+        self._dropped = 0
         self._events = 0
         return s
 
@@ -325,6 +379,7 @@ class Input:
         glfw.set_key_callback(handle, inerte)
         glfw.set_mouse_button_callback(handle, inerte)
         glfw.set_cursor_pos_callback(handle, inerte)
+        glfw.set_cursor_enter_callback(handle, inerte)
         glfw.set_scroll_callback(handle, inerte)
         glfw.set_window_focus_callback(handle, inerte)
         self._registered = False

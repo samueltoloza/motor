@@ -153,6 +153,14 @@ def import_glb(data: bytes) -> MeshAsset:
                 np.float32, copy=False
             )
             n = len(positions)
+            if n == 0:
+                # Una primitiva sin vértices produce buffers de tamaño cero que
+                # la RHI rechaza DENTRO del frame, con el frame ya abierto y sin
+                # try/except alrededor de extract: mata el motor y lo repite en
+                # cada frame siguiente. Se descarta en importación, donde el
+                # fallo es recuperable y el handle acaba en FAILED.
+                _log.warning("primitiva con POSITION vacío ignorada")
+                continue
             if "NORMAL" in attributes:
                 normals = read_accessor(gltf, binary, attributes["NORMAL"]).astype(
                     np.float32, copy=False
@@ -177,7 +185,14 @@ def import_glb(data: bytes) -> MeshAsset:
                     )
                 indices = read_accessor(gltf, binary, accessor_index).reshape(-1)
                 indices = indices.astype(np.uint32, copy=False)
-                if len(indices) and int(indices.max()) >= n:
+                if len(indices) == 0:
+                    # El bloque de vértices YA se añadió: retirarlo es
+                    # imprescindible o `vertex_base` se desalinea y las
+                    # primitivas siguientes referencian vértices equivocados.
+                    vertex_blocks.pop()
+                    _log.warning("primitiva con accessor de índices vacío ignorada")
+                    continue
+                if int(indices.max()) >= n:
                     raise AssetError(
                         f"índice fuera de rango: {int(indices.max())} con {n} vértices"
                     )

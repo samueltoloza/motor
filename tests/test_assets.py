@@ -647,6 +647,181 @@ class TestDeudaCocinadoYVigilante:
         finally:
             server.stop()
 
+    def test_un_submit_rechazado_no_mata_el_vigilante(self, tmp_path) -> None:
+        """El fallo que la revisión adversarial marcó ALTA.
+
+        ``_check_changes`` ponía la bandera de «barrido en vuelo» y luego
+        ignoraba el booleano de ``submit``. Con la cola llena el trabajo no se
+        encolaba, pero la bandera solo se limpia al recibir el resultado — que
+        ya nunca llegaba. Un rechazo transitorio de un tick dejaba el hot
+        reload muerto para el resto del proceso, sin excepción y sin log.
+        """
+        from engine.assets import server as srv
+        from engine.assets.iothread import IOThread
+
+        class _RechazaBarridos(IOThread):
+            """Simula la cola llena justo cuando el vigilante quiere barrer."""
+
+            def submit(self, key, work, *, priority=100):
+                if key == srv._WATCH_KEY and self.rechazar:
+                    self.rechazos += 1
+                    return False
+                return super().submit(key, work, priority=priority)
+
+        (tmp_path / "assets").mkdir()
+        fuente = tmp_path / "assets" / "m.glb"
+        fuente.write_bytes(make_glb(2))
+
+        server = AssetServer(tmp_path)
+        io = _RechazaBarridos()
+        io.rechazar = True
+        io.rechazos = 0
+        server._io = io
+        server.start()
+        try:
+            handle = server.load("assets/m.glb")
+            server.wait_until_ready(handle)
+            server.watch(handle)
+
+            for _ in range(srv.WATCH_SCAN_PERIOD_POLLS * 2 + 2):
+                server.poll(budget_ms=1.0)
+            assert io.rechazos, "el escenario exige que al menos un barrido se rechace"
+            assert not server._watch_scan_inflight, "la bandera quedó atascada"
+
+            # Y el vigilante sigue vivo: sin rechazos, la recarga llega.
+            io.rechazar = False
+            version = handle.version
+            fuente.write_bytes(make_glb(6))
+            for _ in range(600):
+                server.poll(budget_ms=5.0)
+                if handle.version > version:
+                    break
+                time.sleep(0.002)
+            assert handle.version > version, "el hot reload quedó muerto tras el rechazo"
+        finally:
+            server.stop()
+
+    def test_un_fichero_bloqueado_no_ciega_al_resto(self, tmp_path, monkeypatch) -> None:
+        """El hash estaba FUERA del try, así que un PermissionError en un solo
+        asset —el lock que muchos exportadores ponen mientras escriben— abortaba
+        el barrido entero y ningún otro asset se comprobaba."""
+        from engine.assets import server as srv
+
+        (tmp_path / "assets").mkdir()
+        sano = tmp_path / "assets" / "sano.glb"
+        bloqueado = tmp_path / "assets" / "bloqueado.glb"
+        sano.write_bytes(make_glb(2))
+        bloqueado.write_bytes(make_glb(2))
+
+        real_hash = srv.content_hash
+
+        def hash_con_lock(path):
+            if Path(path).name == "bloqueado.glb":
+                raise PermissionError(32, "el proceso no puede acceder al fichero")
+            return real_hash(path)
+
+        monkeypatch.setattr(srv, "content_hash", hash_con_lock)
+
+        server = AssetServer(tmp_path)
+        server.start()
+        try:
+            h_sano = server.load("assets/sano.glb")
+            h_malo = server.load("assets/bloqueado.glb")
+            server.wait_until_ready(h_sano)
+            server.wait_until_ready(h_malo)
+            server.watch(h_sano)
+            server.watch(h_malo)
+
+            version = h_sano.version
+            sano.write_bytes(make_glb(7))
+            for _ in range(600):
+                server.poll(budget_ms=5.0)
+                if h_sano.version > version:
+                    break
+                time.sleep(0.002)
+            assert h_sano.version > version, (
+                "el asset sano no se recargó: el bloqueo del otro cegó el barrido"
+            )
+        finally:
+            server.stop()
+
+    def test_un_resultado_obsoleto_no_publica_dato_viejo_con_version_nueva(self, tmp_path) -> None:
+        """Dos guardados encadenados lanzan dos cocinados a la vez; el IOThread
+        usa varios workers y el handle publicaba en orden de TERMINACIÓN, así
+        que el trabajo lento de la versión anterior ganaba la versión más alta
+        con el dato viejo. El consumidor compara ``version`` para decidir si
+        re-subir, así que no tenía forma de distinguirlo."""
+        (tmp_path / "assets").mkdir()
+        (tmp_path / "assets" / "m.glb").write_bytes(make_glb(2))
+
+        server = AssetServer(tmp_path)
+        server.start()
+        try:
+            handle = server.load("assets/m.glb")
+            server.wait_until_ready(handle)
+            record = server._db.get(handle.asset_id)
+            version_buena = handle.version
+            malla_buena = handle.get()
+
+            # Inyecta un resultado con una secuencia YA publicada: es
+            # exactamente lo que produce el cocinado lento de la versión
+            # anterior al terminar tarde.
+            from engine.assets.iothread import Result
+            from engine.assets.server import _Cooked
+
+            obsoleto = _Cooked(
+                mesh=import_glb(make_glb(9)),  # dato distinto y reconocible
+                cooked_rel=record.cooked,
+                content_hash="obsoleto",
+                seq=server._published_seq[handle.asset_id],
+            )
+            server._io._results.put(
+                Result(key=handle.asset_id, value=obsoleto, error="", cancelled=False)
+            )
+            server.poll(budget_ms=100.0)
+
+            assert handle.version == version_buena, "una versión nueva con dato obsoleto"
+            assert handle.get() is malla_buena
+            assert record.content_hash != "obsoleto", "el record se contaminó"
+        finally:
+            server.stop()
+
+    def test_el_cocinado_obsoleto_se_borra_al_publicar_el_nuevo(self, tmp_path) -> None:
+        """La poda solo corría en ``start()``, así que cada guardado en caliente
+        dejaba un cocinado más sin techo: medido, 4,8 MB por guardado y 43,6 MB
+        tras ocho ediciones de un solo asset."""
+        from engine.assets.server import COOKED_DIR
+
+        (tmp_path / "assets").mkdir()
+        fuente = tmp_path / "assets" / "m.glb"
+        fuente.write_bytes(make_glb(2))
+        cooked = tmp_path / COOKED_DIR
+
+        server = AssetServer(tmp_path)
+        server.start()
+        try:
+            handle = server.load("assets/m.glb")
+            server.wait_until_ready(handle)
+            server.watch(handle)
+            tras_carga = len(list(cooked.iterdir()))
+
+            for n in (4, 6, 8):
+                version = handle.version
+                fuente.write_bytes(make_glb(n))
+                for _ in range(600):
+                    server.poll(budget_ms=5.0)
+                    if handle.version > version:
+                        break
+                    time.sleep(0.002)
+                assert handle.version > version, f"no recargó con {n} quads"
+
+            vivos = len(list(cooked.iterdir()))
+            assert vivos <= tras_carga, (
+                f"{vivos} cocinados tras 3 recargas (había {tras_carga}): crece sin techo"
+            )
+        finally:
+            server.stop()
+
     def test_el_hilo_del_frame_no_hace_syscalls_de_fichero(self, tmp_path, monkeypatch) -> None:
         """El invariante que sustituye a cualquier medición de tiempo.
 
