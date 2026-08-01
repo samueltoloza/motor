@@ -57,6 +57,7 @@ addopts = "-q --strict-markers"
 markers = [
     "gpu: requiere adaptador GPU real (se salta en entornos sin GPU)",
     "window: abre una ventana real (se salta en headless)",
+    "slow: arranca el motor en un subproceso; segundos, no milisegundos",
 ]
 
 [tool.uv]

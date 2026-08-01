@@ -27,6 +27,14 @@ _CHECK_ECS = (
 )
 
 
+_CHECK_AI = (
+    "import sys; import engine.ai; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform') "
+    "if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
 def _run(code: str) -> int:
     return subprocess.run([sys.executable, "-c", code], check=False).returncode
 
@@ -44,6 +52,15 @@ class TestLayering:
         assert _run(_CHECK_ECS) == 0, (
             "engine.ecs (L2) importó L0 (rhi/platform/wgpu/glfw): viola la regla de capas"
         )
+
+    def test_ai_no_importa_l0(self) -> None:
+        """`engine.ai` es L3, pero la IA no toca GPU ni ventana.
+
+        No es cosmética: es lo que permite validar el presupuesto de CPU
+        headless (Constitución §4.4). Si la IA arrastrase la RHI, medir la
+        simulación sin GPU compitiendo dejaría de ser posible.
+        """
+        assert _run(_CHECK_AI) == 0, "engine.ai importó L0: la IA dejaría de medirse headless"
 
     def test_l0_solo_importa_core_log(self) -> None:
         """L0 no importa L1, con la única excepción transversal declarada en

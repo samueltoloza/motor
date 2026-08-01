@@ -1157,3 +1157,151 @@ def _tga_liso(lado: int, color: tuple[int, int, int]) -> bytes:
     cabecera = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, lado, lado, 24, 0x20)
     r, g, b = color
     return cabecera + bytes([b, g, r]) * (lado * lado)
+
+
+_GAMEPLAY_V3_CON_SISTEMA_NUEVO = """
+from engine.ecs import component, f32, system
+
+FACTOR = 1.0
+
+@component
+class Pos:
+    x: f32
+
+@system(queries=[dict(comps=(Pos,), write=(Pos,))], reads=(Pos,), writes=(Pos,))
+def mover(ctx):
+    for (p,) in ctx.queries[0]:
+        p.x += FACTOR
+
+@system(queries=[dict(comps=(Pos,), write=(Pos,))], reads=(Pos,), writes=(Pos,))
+def frenar(ctx):
+    for (p,) in ctx.queries[0]:
+        p.x -= 0.5
+"""
+
+
+class TestDefectosDescubiertosPorElPanelDeFase6:
+    """Los tres defectos del motor que el panel de diseño de Fase 6 destapó.
+
+    Ninguno lo encontró un test: los tres estaban en código que los tests
+    ejercitaban a diario, y salieron de intentar escribir un juego contra el
+    motor desde fuera.
+    """
+
+    def _motor(self, modulo):
+        from engine.core import EngineConfig, RunMode
+        from engine.runtime import Engine
+
+        engine = Engine(EngineConfig(app_name="t", mode=RunMode.DEV), headless=True)
+        engine.add_system(modulo.mover)
+        engine.start(scene=lambda w: w.spawn_batch(3, modulo.Pos(x=0.0)))
+        return engine
+
+    def test_anadir_un_sistema_en_caliente_no_se_reporta_como_ok(self, gameplay) -> None:
+        """`reload_gameplay` reconstruye el schedule desde `system_targets()`
+        —la foto de ANTES— así que un `@system` nuevo se ignora.
+
+        Eso es una limitación defendible; lo que no lo era es que el informe
+        dijera `ok=True` mientras el sistema nuevo no corría. La promesa del
+        nicho es «hot reload total del gameplay» (Constitución §1) y el usuario
+        no tenía forma de enterarse.
+        """
+        modulo, ruta = gameplay
+        engine = self._motor(modulo)
+        try:
+            entidad = int(next(iter(engine.world._tables.values())).entities[0])
+            engine.step(1 / 60)
+
+            ruta.write_text(_GAMEPLAY_V3_CON_SISTEMA_NUEVO, encoding="utf-8")
+            informe = engine.reload_gameplay(modulo)
+
+            assert informe.systems_added == ("frenar",), informe.systems_added
+            assert informe.systems_changed
+            assert not informe.ok, "decía ok=True con un sistema declarado que no corre"
+            assert not informe.rolled_back, "la recarga en sí es válida: no se revierte"
+
+            # Y el sistema nuevo, efectivamente, NO corre: +1.0 y no +0.5.
+            antes = engine.world.get(entidad, modulo.Pos).x
+            engine.step(1 / 60)
+            assert engine.world.get(entidad, modulo.Pos).x - antes == 1.0
+        finally:
+            engine.close()
+
+    def test_quitar_un_sistema_del_fuente_se_detecta_aunque_sobreviva(self, gameplay) -> None:
+        """La otra mitad del defecto, y resultó **peor** de lo que parecía.
+
+        `importlib.reload` re-ejecuta el módulo sobre el mismo `__dict__`, así
+        que un `@system` borrado del fuente **no desaparece del módulo**: se
+        re-resuelve por nombre sin error y **sigue ejecutándose con su cuerpo
+        viejo**. Ni lanzaba ni se revertía: el sistema que el programador acaba
+        de borrar seguía corriendo.
+
+        Se detecta por identidad: una definición que el fuente nuevo ejecuta
+        produce un objeto función nuevo; una que ya no está conserva el objeto
+        idéntico.
+        """
+        import importlib
+
+        from engine.core import EngineConfig, RunMode
+        from engine.runtime import Engine
+
+        modulo, ruta = gameplay
+        ruta.write_text(_GAMEPLAY_V3_CON_SISTEMA_NUEVO, encoding="utf-8")
+        importlib.reload(modulo)
+        engine = Engine(EngineConfig(app_name="t", mode=RunMode.DEV), headless=True)
+        engine.add_system(modulo.mover)
+        engine.add_system(modulo.frenar)
+        engine.start(scene=lambda w: w.spawn_batch(3, modulo.Pos(x=0.0)))
+        try:
+            ruta.write_text(_GAMEPLAY_V1, encoding="utf-8")
+            informe = engine.reload_gameplay(modulo)
+            assert informe.systems_removed == ("frenar",), informe.systems_removed
+            assert not informe.ok, "el sistema borrado sigue corriendo y decía ok=True"
+            # El fantasma sigue en el módulo: eso es cosa de importlib y no se
+            # puede evitar. Lo que sí se puede es no callarlo.
+            assert hasattr(modulo, "frenar")
+        finally:
+            engine.close()
+
+    def test_una_recarga_normal_sigue_diciendo_ok(self, gameplay) -> None:
+        """La guarda nueva no puede convertir en fallo lo que funciona: cambiar
+        el cuerpo y las constantes de un sistema existente es el caso normal."""
+        modulo, ruta = gameplay
+        engine = self._motor(modulo)
+        try:
+            ruta.write_text(_GAMEPLAY_V2, encoding="utf-8")
+            informe = engine.reload_gameplay(modulo)
+            assert informe.ok, (informe.error, informe.systems_added, informe.systems_removed)
+            assert not informe.systems_changed
+        finally:
+            engine.close()
+
+    def test_step_puede_avanzar_el_reloj_de_frames(self, gameplay) -> None:
+        """`step()` LEE `clock.frame_index` pero solo `tick()` lo avanza.
+
+        Quien pilota el bucle a mano llamando solo a `step()` deja el índice
+        clavado en 0, y un sistema que trocee trabajo por `ctx.frame` **no
+        trocea nada** — con su instrumento de latencia dando PASA porque todos
+        los agentes «decidieron en el frame 0».
+        """
+        modulo, _ = gameplay
+        engine = self._motor(modulo)
+        try:
+            for _ in range(5):
+                engine.step(1 / 60)
+            assert engine.app.clock.frame_index == 0, "el comportamiento histórico cambió"
+
+            for _ in range(5):
+                engine.step(1 / 60, tick=True)
+            assert engine.app.clock.frame_index == 5
+        finally:
+            engine.close()
+
+    def test_el_paquete_raiz_declara_que_no_exporta_nada(self) -> None:
+        """El criterio 4 de la fase se apoya en los `__all__`, y el paquete raíz
+        no tenía ninguno: un auditor que exija «exportado en un __all__» habría
+        declarado que `engine` no exporta nada **por accidente**. Ahora lo
+        declara a propósito."""
+        import engine
+
+        assert engine.__all__ == ["__version__"]

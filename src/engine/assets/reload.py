@@ -45,10 +45,27 @@ class ReloadReport:
     total_ms: float = 0.0
     rolled_back: bool = False
     error: str = ""
+    # Sistemas que el módulo recargado declara y el schedule NO tiene, y al
+    # revés. La recarga reconstruye el schedule a partir de los targets de
+    # **antes**, así que añadir o quitar un `@system` se ignora. Sin estos dos
+    # campos eso ocurría con `ok=True`, que es la peor combinación posible:
+    # el editor dice que recargó, el sistema nuevo no corre, y no hay señal.
+    systems_added: tuple[str, ...] = ()
+    systems_removed: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
-        return not self.rolled_back and not self.error
+        return (
+            not self.rolled_back
+            and not self.error
+            and not self.systems_added
+            and not self.systems_removed
+        )
+
+    @property
+    def systems_changed(self) -> bool:
+        """El conjunto de sistemas del módulo ya no es el del schedule."""
+        return bool(self.systems_added or self.systems_removed)
 
 
 def _snapshot(modules: tuple[ModuleType, ...]) -> dict[str, dict]:
@@ -201,6 +218,8 @@ def reload_modules(
             None,
         )
 
+    en_schedule = {qual for _, qual in schedule.system_targets()}
+    declarados = declared_systems(modules, snapshot)
     report = ReloadReport(
         modules=names,
         systems_resolved=len(schedule.system_targets()),
@@ -208,13 +227,64 @@ def reload_modules(
         reload_ms=reload_ms,
         rebuild_ms=rebuild_ms,
         total_ms=(time.perf_counter() - t0) * 1e3,
+        systems_added=tuple(sorted(declarados - en_schedule)),
+        systems_removed=tuple(sorted(en_schedule - declarados)),
     )
     if report.orphan_components:
         _log.warning(
             "componentes huérfanos tras recargar (entidades sin dueño): %s",
             ", ".join(report.orphan_components),
         )
+    if report.systems_changed:
+        # WARNING y no excepción: el resto de la recarga es válido y el mundo
+        # sigue corriendo con los sistemas que había. Lo que no puede pasar es
+        # que esto ocurra en silencio y `ok` diga que sí.
+        _log.warning(
+            "el conjunto de sistemas cambió y la recarga NO lo aplica "
+            "(el schedule se reconstruye desde los sistemas de antes): "
+            "nuevos sin registrar: %s | registrados que ya no existen: %s. "
+            "Para aplicarlo, construye un Schedule nuevo desde el módulo y "
+            "asígnalo a engine.schedule y engine.context.schedule.",
+            ", ".join(report.systems_added) or "ninguno",
+            ", ".join(report.systems_removed) or "ninguno",
+        )
     return report, schedule
+
+
+def declared_systems(
+    modules: tuple[ModuleType, ...], snapshot: dict[str, dict] | None = None
+) -> set[str]:
+    """Los ``@system`` que estos módulos declaran **en su fuente actual**.
+
+    Se mira el atributo que cuelga el decorador, no el nombre: una función
+    renombrada es un sistema distinto, y una que pierde el decorador deja de
+    serlo. Solo cuentan las funciones **definidas** en el módulo — una importada
+    de otro sitio no es suya y contarla produciría falsos «añadidos».
+
+    Con ``snapshot`` (el namespace de antes de recargar) se filtran además los
+    **fantasmas**, y esto no es una sutileza: ``importlib.reload`` re-ejecuta el
+    módulo sobre el mismo ``__dict__``, así que **un sistema borrado del fuente
+    no desaparece del módulo** — sigue ahí, se re-resuelve por nombre sin error y
+    **sigue ejecutándose con su cuerpo viejo**. Verificado: tras borrar `frenar`
+    del fuente y recargar, `hasattr(modulo, "frenar")` es True.
+
+    La identidad los distingue con precisión: una definición que el nuevo fuente
+    ejecuta produce un objeto función **nuevo**, y una que ya no está conserva el
+    objeto **idéntico** al de antes. Medido: `mover is antes_mover` → False,
+    `frenar is antes_frenar` → True.
+    """
+    declarados: set[str] = set()
+    for module in modules:
+        previo = (snapshot or {}).get(module.__name__, {})
+        for nombre, obj in vars(module).items():
+            if getattr(obj, "__ecs_system__", None) is None:
+                continue
+            if getattr(obj, "__module__", None) != module.__name__:
+                continue
+            if previo.get(nombre) is obj:
+                continue  # fantasma: el fuente nuevo ya no lo define
+            declarados.add(getattr(obj, "__qualname__", nombre))
+    return declarados
 
 
 @dataclass(slots=True)

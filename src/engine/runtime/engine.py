@@ -254,14 +254,28 @@ class Engine:
 
     # -- frame -------------------------------------------------------------
 
-    def step(self, dt: float) -> FramePhaseStats:
-        """Un frame completo. Público para que los tests puedan pilotarlo."""
+    def step(self, dt: float, *, tick: bool = False) -> FramePhaseStats:
+        """Un frame completo. Público para que los tests puedan pilotarlo.
+
+        ``tick=True`` avanza además el reloj de frames. Existe porque ``step()``
+        **lee** ``clock.frame_index`` pero solo ``clock.tick()`` lo avanza, y esa
+        pareja de llamadas públicas tiene un modo de fallo silencioso: quien
+        pilote el bucle a mano llamando solo a ``step()`` deja el índice de frame
+        clavado en 0 para siempre. Un sistema que trocee trabajo por
+        ``ctx.frame`` —el patrón que la Fase 6 entrega— **no trocearía nada**, y
+        su instrumento de latencia daría PASA con cero agentes decidiendo.
+
+        Sigue sin ser el defecto por omisión para no cambiar el contrato de
+        ``run()`` ni de los ejemplos, que ya emparejan ``tick()`` con ``step()``.
+        """
         # Sin esta guarda, un step() tras close() no lanzaba: el ThreadPool
         # apagado cae al camino en línea, así que los sistemas corrían y
         # MUTABAN el mundo sin ventana, sin render y con la Application ya en
         # STOPPED — ni excepción ni aviso.
         if self._closed:
             raise RuntimeError("step() sobre un Engine ya cerrado")
+        if tick:
+            self.app.clock.tick()
         poll_ms = 0.0
         input_ms = 0.0
         if self.window is not None:
