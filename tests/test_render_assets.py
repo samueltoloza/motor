@@ -68,9 +68,10 @@ def _glb_sin_indices() -> bytes:
 
 def _quad_mesh(lado: float) -> MeshData:
     """Quad en el plano XY con la esquina en el origen, normal hacia +Z."""
-    v = np.zeros((4, 6), dtype=np.float32)
+    v = np.zeros((4, 8), dtype=np.float32)
     v[:, :3] = [(0, 0, 0), (lado, 0, 0), (lado, lado, 0), (0, lado, 0)]
     v[:, 5] = 1.0
+    v[:, 6:8] = [(0, 1), (1, 1), (1, 0), (0, 0)]
     return MeshData(vertices=v, indices=np.array([0, 1, 2, 0, 2, 3], dtype=np.uint32))
 
 
@@ -206,15 +207,21 @@ class TestGlbEnPantalla:
             server.stop()
 
     def test_una_malla_con_otro_layout_se_rechaza(self, gfx) -> None:
-        """El fallo silencioso que midió el panel: una malla de 8 floats por
-        vértice en el pipeline de stride 24 cubría 4.096 de 4.096 píxeles sin
-        excepción ni aviso, solo con un color distinto."""
-        ancha = MeshData(
-            vertices=np.zeros((4, 8), dtype=np.float32),
+        """El fallo silencioso que midió el panel: una malla con otro número de
+        floats por vértice cubría 4.096 de 4.096 píxeles sin excepción ni
+        aviso, solo con un color distinto.
+
+        Es el mismo test de 5b con los papeles cambiados: entonces la ancha era
+        la de 8 y la buena la de 6, y **este commit invierte justo eso**. Que la
+        guarda siga sujetando con el bump hecho es la razón de que el bump y la
+        guarda fueran en fases distintas.
+        """
+        estrecha = MeshData(
+            vertices=np.zeros((4, 6), dtype=np.float32),
             indices=np.zeros(6, dtype=np.uint32),
         )
         with pytest.raises(MeshLayoutError, match="posición"):
-            InstancedMeshFeature(gfx, ancha, Pos)
+            InstancedMeshFeature(gfx, estrecha, Pos)
 
     def test_una_malla_degenerada_no_mata_el_motor(self, gfx, proyecto: Path) -> None:
         """El fallo que la revisión marcó MEDIA pero total cuando ocurre.
@@ -241,7 +248,7 @@ class TestGlbEnPantalla:
             # Publica una malla degenerada como haría una recarga.
             handle._publish(
                 MeshData(
-                    vertices=np.zeros((4, 6), dtype=np.float32),
+                    vertices=np.zeros((4, 8), dtype=np.float32),
                     indices=np.zeros(0, dtype=np.uint32),
                 )
             )
@@ -333,13 +340,18 @@ class TestVariasMallas:
 
         # La malla A (lado 0,5 escalado a 0,25) ocupa NDC x∈[-0.5,-0.25];
         # la B (lado 0,25 → 0,125) ocupa x∈[0.25, 0.375]. Y ambas y∈[0, ·].
-        izquierda = _pixel(data, 20, 28)
-        derecha = _pixel(data, 42, 30)
-        assert izquierda != (0, 0, 0), "la malla izquierda no pintó"
-        assert derecha != (0, 0, 0), "la malla derecha no pintó"
-        assert izquierda != derecha, "las dos mallas comparten stream de color"
+        assert _pixel(data, 20, 28) != (0, 0, 0), "la malla izquierda no pintó"
+        assert _pixel(data, 42, 30) != (0, 0, 0), "la malla derecha no pintó"
         # Entre las dos siluetas sigue el clear: no se solapan ni se estiran.
         assert _pixel(data, 32, 30) == (0, 0, 0)
+        # Y los bordes de cada silueta, para fijar que cada malla tiene su
+        # TAMAÑO y no solo su sitio: el stream de color decorativo que
+        # distinguía los grupos en 5b ha muerto con la llegada de los
+        # materiales, y sin él «pintó algo» ya no basta. La izquierda ocupa
+        # píxeles x∈[16, 24) y la derecha x∈[40, 44).
+        assert _pixel(data, 17, 28) != (0, 0, 0), "la izquierda no llega a su borde"
+        assert _pixel(data, 14, 28) == (0, 0, 0), "la izquierda se sale de su silueta"
+        assert _pixel(data, 47, 30) == (0, 0, 0), "la derecha se estira de más"
 
     def test_un_grupo_sin_entidades_no_emite_draw(self, gfx) -> None:
         """Un grupo vacío no puede costar un draw ni dibujar basura."""

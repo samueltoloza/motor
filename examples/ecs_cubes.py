@@ -26,10 +26,10 @@ import sys
 import numpy as np
 
 from engine.core import EngineConfig, FrameStats, GcPolicy, RunMode, configure_logging
-from engine.ecs import World, component, f32, system
+from engine.ecs import World, component, f32, system, u32
 from engine.jobs import ThreadPoolExecutor
 from engine.platform import WindowConfig
-from engine.render import InstancedMeshFeature, cube_mesh
+from engine.render import InstancedMeshFeature, MaterialTable, cube_mesh
 from engine.runtime import Engine
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else 100_000
@@ -49,6 +49,36 @@ class Transform:
 @component
 class Velocity:
     xyz: tuple[f32, 3]
+
+
+@component
+class Material:
+    """Índice **lógico** de material, estable para toda la vida de la entidad.
+
+    Hasta Fase 5b el color de cada cubo venía de un stream decorativo indexado
+    por posición en el buffer, así que no identificaba a nadie: cambiaba solo
+    con cada swap-remove del ECS. Ahora es una columna como cualquier otra, y
+    se extrae en el **mismo query** que la posición — con dos queries y un
+    arquetipo sin material en medio, el panel midió 6 de 12 instancias con el
+    material equivocado.
+    """
+
+    slot: u32
+
+
+# Paleta de la demo: una textura 1×1 por color. Un material no necesita ser una
+# imagen grande, y así el ejemplo enseña el camino real (asset → capa de textura
+# array → índice por instancia) sin arrastrar ficheros.
+PALETA = [
+    (232, 92, 72),
+    (240, 176, 64),
+    (96, 200, 128),
+    (72, 160, 232),
+    (160, 112, 224),
+    (232, 128, 184),
+    (96, 208, 208),
+    (216, 216, 120),
+]
 
 
 _scratch: dict[int, np.ndarray] = {}
@@ -101,9 +131,18 @@ def make_scene(n: int):
             n,
             Transform(xyz=rng.uniform(-60, 60, (n, 3)).astype(np.float32)),
             Velocity(xyz=rng.normal(0, 6, (n, 3)).astype(np.float32)),
+            Material(slot=rng.integers(0, len(PALETA), n, dtype=np.uint32)),
         )
 
     return loader
+
+
+def _material_liso(color: tuple[int, int, int]):
+    """Un ``TextureAsset`` de 1×1 con el color pedido, sin pasar por disco."""
+    from engine.assets import COOKED_RGBA8, TextureAsset
+
+    texel = np.array([*color, 255], dtype=np.uint8)
+    return TextureAsset(width=1, height=1, format=COOKED_RGBA8, levels=(texel,))
 
 
 def perspective(fov_y: float, aspect: float, near: float, far: float) -> np.ndarray:
@@ -149,7 +188,18 @@ def main() -> dict[str, object]:
     engine.add_system(bounce)
     feature = None
     if not HEADLESS:
-        feature = InstancedMeshFeature(engine.gfx, cube_mesh(), Transform)
+        materiales = MaterialTable(engine.gfx)
+        for color in PALETA:
+            materiales.add(_material_liso(color))
+        # Los ocho materiales caben en UNA clase de tamaño (todos son 1×1 RGBA8
+        # de un nivel), así que los 100.000 cubos siguen costando **un draw**.
+        feature = InstancedMeshFeature(
+            engine.gfx,
+            cube_mesh(),
+            Transform,
+            material_component=Material,
+            materials=materiales,
+        )
         engine.add_feature(feature)
 
     # Camino oficial: el Engine ordena arranque, carga de escena, freeze del

@@ -16,12 +16,52 @@ from engine.assets.errors import AssetError
 from engine.assets.formats import MESH_VERSION, MeshAsset, read_mesh, write_mesh
 from engine.assets.gltf import import_glb
 from engine.assets.handle import AssetState, Handle
+from engine.assets.images import TEXTURE_VERSION, TextureAsset, cook_image, read_texture_asset
 from engine.assets.iothread import IOThread
 from engine.core.log import get_logger
 
 _log = get_logger("assets")
 
 COOKED_DIR = Path(".motor") / "cooked"
+
+# Sufijo del fuente → tipo de asset. El tipo NO se cablea en `load()`: hacerlo
+# era lo que impedía que hubiera un segundo tipo de asset, y el sufijo es la
+# única señal que el llamante ya da sin tener que declarar nada.
+_KIND_POR_SUFIJO = {
+    ".glb": "mesh",
+    ".gltf": "mesh",
+    ".png": "texture",
+    ".tga": "texture",
+}
+
+# tipo → sufijo del cocinado.
+_SUFIJO_COCINADO = {"mesh": ".mmesh", "texture": ".mtex"}
+
+
+def _version_cocinador(kind: str) -> int:
+    """Versión del cocinador, **leída en el momento y no congelada**.
+
+    Entra en la clave del cocinado: sin ella, subir una versión no re-cocina
+    —el fuente no ha cambiado— y el lector rechaza el fichero viejo para
+    siempre (3 de 3 arranques en FAILED, reproducido por el panel de 5b).
+
+    Se lee aquí y no desde una tabla construida al importar porque una tabla
+    congela el valor: subir la constante dejaría de cambiar la clave, que es
+    exactamente el fallo que la clave existe para evitar.
+    """
+    return MESH_VERSION if kind == "mesh" else TEXTURE_VERSION
+
+
+def _kind_of(source: Path | str) -> str:
+    sufijo = Path(source).suffix.lower()
+    kind = _KIND_POR_SUFIJO.get(sufijo)
+    if kind is None:
+        raise AssetError(
+            f"no hay cocinador para {sufijo or 'un fichero sin extensión'} ({source}). "
+            f"Soportados: {', '.join(sorted(_KIND_POR_SUFIJO))}"
+        )
+    return kind
+
 
 # Cada cuántos barridos se ignora el atajo (tamaño, mtime) y se hashea igual.
 # Con el periodo de abajo son ~0,5 s: acota cuánto puede tardarse en detectar
@@ -85,7 +125,7 @@ def _barrido(trabajo: list[tuple[str, str, _Hint | None]]) -> list[tuple[str, _H
 
 @dataclass(slots=True, frozen=True)
 class _Cooked:
-    """Lo que el IOThread devuelve: la malla y con qué quedó cocinada.
+    """Lo que el IOThread devuelve: el asset y con qué quedó cocinado.
 
     ``seq`` es el número de secuencia POR ASSET del trabajo que lo produjo. Sin
     él, dos guardados encadenados publicaban el dato **viejo con la versión
@@ -96,7 +136,7 @@ class _Cooked:
     re-subir, no tenía forma de distinguirlo.
     """
 
-    mesh: MeshAsset
+    asset: MeshAsset | TextureAsset
     cooked_rel: str
     content_hash: str
     seq: int = 0
@@ -250,13 +290,23 @@ class AssetServer:
 
     # -- carga -------------------------------------------------------------
 
-    def load(self, source: Path | str, *, priority: int = 100) -> Handle[MeshAsset]:
+    def load(
+        self, source: Path | str, *, priority: int = 100, kind: str | None = None
+    ) -> Handle[MeshAsset | TextureAsset]:
         """Pide un asset. **Nunca bloquea.**
 
         Si la cola está llena el handle vuelve en ``REJECTED`` y el llamante
         reintenta: la invariante del hot path manda sobre la contrapresión.
+
+        ``kind`` se deriva del sufijo; el parámetro solo existe para el fuente
+        que miente sobre su contenido, y se valida contra los cocinadores
+        conocidos en vez de aceptarse a ciegas.
         """
-        record = self._db.register(source, kind="mesh")
+        if kind is None:
+            kind = _kind_of(source)
+        elif kind not in _SUFIJO_COCINADO:
+            raise AssetError(f"tipo de asset desconocido: {kind!r}")
+        record = self._db.register(source, kind=kind)
         handle = self._handles.get(record.asset_id)
         if handle is None:
             handle = Handle(record.asset_id, record.source)
@@ -282,11 +332,13 @@ class AssetServer:
         root = self._db.root
         source_rel = record.source
         asset_id = record.asset_id
+        kind = record.kind
+        comprimir = record.options.get("compress") == "bc1"
         self._seq[asset_id] = seq = self._seq.get(asset_id, 0) + 1
 
         def work() -> _Cooked:
-            """Corre EN EL IOThread: hashea, cocina si hace falta y devuelve la
-            malla ya contigua, lista para subir sin más trabajo.
+            """Corre EN EL IOThread: hashea, cocina si hace falta y devuelve el
+            asset ya contiguo, listo para subir sin más trabajo.
 
             Todo el I/O vive aquí, incluido el hash: leer 50 MB en el hilo
             principal para decidir si hay que cocinar sería exactamente el
@@ -301,17 +353,29 @@ class AssetServer:
             """
             source = root / source_rel
             digest = content_hash(source)
-            # La VERSIÓN DEL COCINADOR va en la clave, no solo el hash del
-            # fuente. Sin ella, al subir MESH_VERSION el .glb no cambia, no se
-            # re-cocina, y read_mesh rechaza el fichero viejo: 3 de 3 arranques
-            # en FAILED, permanente y sin salida (el panel lo reprodujo, y
-            # _prune_cooked tampoco lo borraba porque seguía referenciado).
-            cooked_rel = (COOKED_DIR / f"{asset_id}-v{MESH_VERSION}-{digest[:16]}.mmesh").as_posix()
+            version, sufijo = _version_cocinador(kind), _SUFIJO_COCINADO[kind]
+            # En la clave va TODO lo que determina el contenido cocinado: la
+            # versión del cocinador y sus opciones, no solo el hash del fuente.
+            # Con la versión fuera, subirla no re-cocina —el fuente no ha
+            # cambiado— y el lector rechaza el fichero viejo para siempre. Con
+            # las opciones fuera pasa lo mismo y peor: cambiar `compress` en el
+            # `.meta` no re-cocinaría, y el `.mtex` RGBA8 anterior se leería sin
+            # error alguno, así que la textura seguiría sin comprimirse y el
+            # único síntoma sería la memoria.
+            firma = "-bc1" if (kind == "texture" and comprimir) else ""
+            cooked_rel = (
+                COOKED_DIR / f"{asset_id}-v{version}{firma}-{digest[:16]}{sufijo}"
+            ).as_posix()
             cooked_path = root / cooked_rel
-            if not cooked_path.is_file():
-                mesh = import_glb(source.read_bytes())
-                write_mesh(cooked_path, mesh)
-            return _Cooked(read_mesh(cooked_path), cooked_rel, digest, seq)
+            if kind == "mesh":
+                if not cooked_path.is_file():
+                    write_mesh(cooked_path, import_glb(source.read_bytes()))
+                asset: MeshAsset | TextureAsset = read_mesh(cooked_path)
+            else:
+                if not cooked_path.is_file():
+                    cook_image(source.read_bytes(), cooked_path, comprimir=comprimir)
+                asset = read_texture_asset(cooked_path)
+            return _Cooked(asset, cooked_rel, digest, seq)
 
         if self._io.submit(asset_id, work, priority=priority):
             handle._mark(AssetState.LOADING)
@@ -369,8 +433,8 @@ class AssetServer:
                     self._watch[result.key] = cooked.content_hash
                 # Publicación conjunta de dato y versión: el consumidor jamás
                 # ve una versión nueva con un dato viejo.
-                handle._publish(cooked.mesh)
-                self._bytes_loaded += cooked.mesh.nbytes
+                handle._publish(cooked.asset)
+                self._bytes_loaded += cooked.asset.nbytes
                 published += 1
                 # Justo DESPUÉS de publicar: es el instante en que muere por
                 # refcount la última referencia al memmap anterior. Sin esto

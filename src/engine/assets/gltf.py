@@ -5,8 +5,8 @@ retener el GIL 70 ms sin que a nadie le importe, porque esto es una
 herramienta, no un camino de producción. Lo que sale es un `.mmesh` crudo
 que el runtime abre con memmap sin decodificar nada.
 
-Soporta el subconjunto que el motor usa hoy: POSITION, NORMAL, índices y
-primitivas múltiples. Lo demás (animaciones, skins, cámaras, materiales) se
+Soporta el subconjunto que el motor usa hoy: POSITION, NORMAL, TEXCOORD_0,
+índices y primitivas múltiples. Lo demás (animaciones, skins, cámaras) se
 ignora con aviso, nunca con error: un modelo con animaciones debe cargar
 igual, simplemente sin ellas.
 """
@@ -123,6 +123,41 @@ def read_accessor(gltf: dict, binary: memoryview, index: int) -> np.ndarray:
     return np.ascontiguousarray(out)
 
 
+# Los enteros normalizados que glTF admite para TEXCOORD_0, con su divisor.
+# La spec fija exactamente estos dos y ninguno más para coordenadas de textura.
+_UV_NORMALIZADORES = {5121: 255.0, 5123: 65535.0}
+
+
+def _read_uv(gltf: dict, binary: memoryview, attributes: dict, n: int) -> np.ndarray:
+    """TEXCOORD_0 → (n, 2) float32. Sin el atributo, ceros.
+
+    ``read_accessor`` sabía leer esto desde la Fase 5a; lo que faltaba era que
+    alguien lo pidiera. Y hay una trampa con nombre: glTF permite TEXCOORD_0 en
+    **entero normalizado** (u8 o u16), no solo en float. Leerlo sin dividir da
+    coordenadas de hasta 65.535 en vez de 0..1, que con ``REPEAT`` no lanza nada
+    —solo produce una textura repetida miles de veces, indistinguible de ruido—
+    y con ``CLAMP`` deja la malla entera del color del último téxel.
+    """
+    if "TEXCOORD_0" not in attributes:
+        return np.zeros((n, 2), dtype=np.float32)
+    index = attributes["TEXCOORD_0"]
+    accessor = gltf["accessors"][index]
+    if accessor.get("type") != "VEC2":
+        raise AssetError(f"TEXCOORD_0 de tipo {accessor.get('type')}: debe ser VEC2")
+    crudo = read_accessor(gltf, binary, index)
+    if len(crudo) != n:
+        raise AssetError(f"TEXCOORD_0 tiene {len(crudo)} elementos y POSITION {n}")
+    tipo = accessor["componentType"]
+    if tipo == 5126:
+        return np.ascontiguousarray(crudo, dtype=np.float32)
+    divisor = _UV_NORMALIZADORES.get(tipo)
+    if divisor is None:
+        raise AssetError(
+            f"TEXCOORD_0 con componentType {tipo}: glTF solo admite float, u8 o u16 normalizados"
+        )
+    return (crudo.astype(np.float32) / divisor).astype(np.float32, copy=False)
+
+
 def import_glb(data: bytes) -> MeshAsset:
     """Convierte un .glb en una malla cocinada lista para el runtime."""
     gltf, binary = parse_glb(data)
@@ -168,10 +203,12 @@ def import_glb(data: bytes) -> MeshAsset:
             else:
                 normals = np.zeros((n, 3), dtype=np.float32)
                 normals[:, 1] = 1.0
+            uvs = _read_uv(gltf, binary, attributes, n)
 
             block = np.empty((n, VERTEX_FLOATS), dtype=np.float32)
             block[:, :3] = positions[:, :3]
-            block[:, 3:] = normals[:, :3]
+            block[:, 3:6] = normals[:, :3]
+            block[:, 6:8] = uvs
             vertex_blocks.append(block)
 
             if "indices" in primitive:
@@ -219,7 +256,18 @@ def _warn_unsupported(gltf: dict) -> None:
     for key, what in (
         ("animations", "animaciones"),
         ("skins", "skins"),
-        ("materials", "materiales"),
     ):
         if gltf.get(key):
-            _log.info("el glb trae %s: ignoradas en Fase 5a", what)
+            _log.info("el glb trae %s: ignoradas en v1", what)
+    # Los materiales del glTF sí se avisan aparte, y en WARNING: la malla ya
+    # trae UV, así que el modelo se ve con la geometría correcta y una textura
+    # que no es la suya. Las tres formas de referenciar imagen del estándar
+    # (URI externa, data: embebido y bufferView) están soportadas al 0 %, y sin
+    # este aviso las tres importan sin un solo mensaje.
+    if gltf.get("materials") or gltf.get("images"):
+        _log.warning(
+            "el glb declara %d materiales y %d imágenes: v1 NO los importa. "
+            "La textura se asigna desde el código con MaterialTable.",
+            len(gltf.get("materials", ())),
+            len(gltf.get("images", ())),
+        )

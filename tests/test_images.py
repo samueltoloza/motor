@@ -293,20 +293,22 @@ class TestFormatoCocinado:
         niveles = generate_mips(_imagen(8, 8))
         destino = tmp_path / "t.mtex"
         write_texture_asset(destino, niveles, comprimir=False)
-        ancho, alto, formato, leidos = read_texture_asset(destino)
-        assert (ancho, alto, formato, len(leidos)) == (8, 8, COOKED_RGBA8, len(niveles))
-        primero = np.frombuffer(leidos[0], dtype=np.uint8).reshape(8, 8, 4)
+        leido = read_texture_asset(destino)
+        assert (leido.width, leido.height, leido.format) == (8, 8, COOKED_RGBA8)
+        assert leido.mip_levels == len(niveles)
+        primero = np.asarray(leido.levels[0]).reshape(8, 8, 4)
         assert np.array_equal(primero, niveles[0])
 
     def test_ida_y_vuelta_bc1(self, tmp_path) -> None:
         niveles = generate_mips(_imagen(16, 16))
         destino = tmp_path / "t.mtex"
         write_texture_asset(destino, niveles, comprimir=True)
-        _, _, formato, leidos = read_texture_asset(destino)
-        assert formato == COOKED_BC1
+        leido = read_texture_asset(destino)
+        assert leido.format == COOKED_BC1
+        assert leido.compressed
         # Los niveles por debajo de 4×4 ocupan un bloque entero: es el tamaño
         # FÍSICO, y es justo lo que la RHI exige declarar al escribirlos.
-        assert len(leidos[-1]) == 8
+        assert leido.levels[-1].nbytes == 8
 
     def test_rechaza_version_ajena(self, tmp_path) -> None:
         destino = tmp_path / "t.mtex"

@@ -14,6 +14,7 @@ import numpy as np
 from engine.core.log import get_logger
 from engine.ecs import World
 from engine.render.feature import RenderFeature
+from engine.render.materials import MAX_SIZE_CLASSES, MaterialTable
 from engine.rhi import (
     BindGroupLayoutDesc,
     Binding,
@@ -27,9 +28,11 @@ from engine.rhi import (
     RenderPass,
     ShaderStage,
     TextureFormat,
+    TextureViewDesc,
     VertexAttribute,
     VertexBufferLayout,
     VertexFormat,
+    ViewDimension,
 )
 
 _log = get_logger("render.instanced")
@@ -43,49 +46,86 @@ MAX_TABLES_PER_STREAM = 8  # cada write_buffer extra cuesta 12–20 µs medidos
 # 5b metió una malla de 8 floats por vértice en el pipeline de stride 24 y
 # cubrió 4.096 de 4.096 píxeles **sin excepción y sin aviso**, solo con un
 # color distinto. Ahora la constante es explícita y `_validar_malla` la exige.
-VERTEX_FLOATS = 6  # posición(3) + normal(3)
+VERTEX_FLOATS = 8  # posición(3) + normal(3) + uv(2)
 VERTEX_STRIDE = VERTEX_FLOATS * 4
 
-SHADER = """
-struct Camera {
-    view_proj: mat4x4f,
-}
-@group(0) @binding(0) var<uniform> cam: Camera;
 
-struct VSIn {
+# El WGSL se genera porque el número de clases de tamaño es un eje del shader
+# (una rama del switch por clase) y de la RHI (un binding por clase) a la vez.
+# Escribirlo dos veces es escribirlo mal: el día que MAX_SIZE_CLASSES suba, un
+# switch corto no da error, solo materiales blancos.
+def _shader() -> str:
+    bindings = "\n".join(
+        f"@group(0) @binding({3 + i}) var albedo{i}: texture_2d_array<f32>;"
+        for i in range(MAX_SIZE_CLASSES)
+    )
+    ramas = "\n".join(
+        f"        case {i}u: {{ base = textureSample(albedo{i}, muestreador, in.uv, capa); }}"
+        for i in range(MAX_SIZE_CLASSES)
+    )
+    return f"""
+struct Camera {{
+    view_proj: mat4x4f,
+}}
+@group(0) @binding(0) var<uniform> cam: Camera;
+// La tabla la lee el FRAGMENT, no el vertex: los storage buffers en la etapa
+// de vértice dependen de un límite del adaptador que no todos garantizan, y
+// aquí no hace falta pagar ese riesgo por nada.
+@group(0) @binding(1) var<storage, read> materiales: array<u32>;
+@group(0) @binding(2) var muestreador: sampler;
+{bindings}
+
+struct VSIn {{
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
-    @location(2) ipos: vec3f,
-    @location(3) icol: vec4f,
-}
-struct VSOut {
+    @location(2) uv: vec2f,
+    @location(3) ipos: vec3f,
+    @location(4) islot: u32,
+}}
+struct VSOut {{
     @builtin(position) clip: vec4f,
-    @location(0) col: vec3f,
-}
+    @location(0) uv: vec2f,
+    @location(1) shade: f32,
+    @location(2) @interpolate(flat) slot: u32,
+}}
 
 @vertex
-fn vs(in: VSIn) -> VSOut {
+fn vs(in: VSIn) -> VSOut {{
     let world = in.pos * 0.5 + in.ipos;
     let light = normalize(vec3f(0.4, 0.85, 0.35));
-    let shade = 0.25 + 0.75 * max(dot(in.normal, light), 0.0);
     var out: VSOut;
     out.clip = cam.view_proj * vec4f(world, 1.0);
-    out.col = in.icol.rgb * shade;
+    out.uv = in.uv;
+    out.shade = 0.25 + 0.75 * max(dot(in.normal, light), 0.0);
+    out.slot = in.islot;
     return out;
-}
+}}
 
 @fragment
-fn fs(in: VSOut) -> @location(0) vec4f {
-    return vec4f(in.col, 1.0);
-}
+fn fs(in: VSOut) -> @location(0) vec4f {{
+    let packed = materiales[in.slot];
+    let clase = packed >> 16u;
+    let capa = i32(packed & 0xffffu);
+    // Blanco por defecto: un material sin capa todavía es el estado NORMAL
+    // durante los primeros frames de una carga asíncrona.
+    var base = vec4f(1.0, 1.0, 1.0, 1.0);
+    switch clase {{
+{ramas}
+        default: {{}}
+    }}
+    return vec4f(base.rgb * in.shade, 1.0);
+}}
 """
+
+
+SHADER = _shader()
 
 
 @dataclass(slots=True, frozen=True)
 class MeshData:
-    """Malla estática: vértices (pos+normal entrelazados) e índices."""
+    """Malla estática: vértices (pos+normal+uv entrelazados) e índices."""
 
-    vertices: np.ndarray  # (v, 6) float32
+    vertices: np.ndarray  # (v, 8) float32
     indices: np.ndarray  # (i,) uint32
 
 
@@ -111,7 +151,7 @@ def _validar_malla(mesh, origen: str) -> None:
     if v.ndim != 2 or v.shape[1] != VERTEX_FLOATS:
         raise MeshLayoutError(
             f"{origen}: vértices con forma {v.shape}, esta feature dibuja "
-            f"(v, {VERTEX_FLOATS}) — posición(3) + normal(3)"
+            f"(v, {VERTEX_FLOATS}) — posición(3) + normal(3) + uv(2)"
         )
     if v.dtype != np.float32:
         raise MeshLayoutError(f"{origen}: vértices {v.dtype}, se esperaba float32")
@@ -150,12 +190,12 @@ class _Grupo:
 
     __slots__ = (
         "capacity",
-        "color_buffer",
         "handle",
         "ib",
         "index_count",
         "instance_vb",
         "instances",
+        "material_vb",
         "mesh_version",
         "nombre",
         "pendiente",
@@ -197,11 +237,11 @@ class _Grupo:
         self.tables = 0
         self.query = None
         self.instance_vb = None
-        self.color_buffer = None
+        self.material_vb = None
 
 
 def cube_mesh() -> MeshData:
-    """Cubo unitario con normales por cara: 24 vértices, 36 índices."""
+    """Cubo unitario con normales y UV por cara: 24 vértices, 36 índices."""
     faces = [
         ((0, 0, 1), [(-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]),
         ((0, 0, -1), [(1, -1, -1), (-1, -1, -1), (-1, 1, -1), (1, 1, -1)]),
@@ -210,12 +250,16 @@ def cube_mesh() -> MeshData:
         ((0, 1, 0), [(-1, 1, 1), (1, 1, 1), (1, 1, -1), (-1, 1, -1)]),
         ((0, -1, 0), [(-1, -1, -1), (1, -1, -1), (1, -1, 1), (-1, -1, 1)]),
     ]
-    vertices = np.zeros((24, 6), dtype=np.float32)
+    # Cada cara recorre la textura entera, con el origen arriba a la izquierda
+    # (convenio de glTF, que es el que produce el importador).
+    uv_cara = [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+    vertices = np.zeros((24, VERTEX_FLOATS), dtype=np.float32)
     indices = np.zeros(36, dtype=np.uint32)
     for f, (normal, corners) in enumerate(faces):
         for v, corner in enumerate(corners):
             vertices[f * 4 + v, :3] = corner
-            vertices[f * 4 + v, 3:] = normal
+            vertices[f * 4 + v, 3:6] = normal
+            vertices[f * 4 + v, 6:8] = uv_cara[v]
         base = f * 4
         indices[f * 6 : f * 6 + 6] = [base, base + 1, base + 2, base, base + 2, base + 3]
     return MeshData(vertices=vertices, indices=indices)
@@ -247,6 +291,10 @@ class InstancedMeshFeature(RenderFeature):
         "_gfx",
         "_grupos",
         "_layout",
+        "_material_component",
+        "_materials",
+        "_materials_generation",
+        "_materials_own",
         "_pipeline",
         "_position_component",
         "_ub",
@@ -255,7 +303,15 @@ class InstancedMeshFeature(RenderFeature):
         "tables",
     )
 
-    def __init__(self, gfx, meshes, position_component: type) -> None:
+    def __init__(
+        self,
+        gfx,
+        meshes,
+        position_component: type,
+        *,
+        material_component: type | None = None,
+        materials: MaterialTable | None = None,
+    ) -> None:
         """``meshes`` es una malla suelta o una secuencia de ``MeshGroup``.
 
         Una malla suelta —``MeshData`` estático o ``Handle`` de asset— equivale
@@ -263,9 +319,20 @@ class InstancedMeshFeature(RenderFeature):
         todavía** al construir (la carga es asíncrona por diseño) y puede
         **cambiar de forma** en caliente; las dos cosas se resuelven en
         ``extract``, el único punto con un frame abierto en el que subir.
+
+        ``material_component`` es la columna con el índice de material. Va en el
+        **mismo query** que la posición, y eso no es una comodidad: el panel
+        midió que con dos queries y un arquetipo sin material en medio salen
+        **6 de 12 instancias con el material equivocado** y 3 entidades
+        desaparecidas, de forma determinista. Sin él, todas las instancias usan
+        el material 0.
         """
         self._gfx = gfx
         self._position_component = position_component
+        self._material_component = material_component
+        self._materials = materials
+        self._materials_own = materials is None
+        self._materials_generation = -1
         self.instances = 0
         self.tables = 0
         self.mesh_uploads = 0
@@ -367,6 +434,11 @@ class InstancedMeshFeature(RenderFeature):
 
     def build(self, world: World, color_format: TextureFormat) -> None:
         gfx = self._gfx
+        if self._materials is None:
+            # Sin tabla, el bind group seguiría necesitando sus recursos: una
+            # vacía cuesta una textura 1×1 y un buffer de 64 B, y evita tener
+            # dos caminos de render con dos formas distintas de fallar.
+            self._materials = MaterialTable(gfx)
         self._ub = gfx.create_buffer(
             size=self._camera.nbytes,
             usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
@@ -375,9 +447,22 @@ class InstancedMeshFeature(RenderFeature):
         self._layout = BindGroupLayoutDesc(
             bindings=(
                 Binding(slot=0, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.VERTEX),
+                Binding(
+                    slot=1, type=BindingType.STORAGE_BUFFER_RO, visibility=ShaderStage.FRAGMENT
+                ),
+                Binding(slot=2, type=BindingType.SAMPLER, visibility=ShaderStage.FRAGMENT),
+                *(
+                    Binding(
+                        slot=3 + i,
+                        type=BindingType.TEXTURE_2D,
+                        visibility=ShaderStage.FRAGMENT,
+                        dimension=ViewDimension.D2_ARRAY,
+                    )
+                    for i in range(MAX_SIZE_CLASSES)
+                ),
             )
         )
-        self._bind_group = gfx.create_bind_group(self._layout, (self._ub,))
+        self._rebuild_bind_group()
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
                 shader_wgsl=SHADER,
@@ -387,20 +472,21 @@ class InstancedMeshFeature(RenderFeature):
                         attributes=(
                             VertexAttribute(location=0, format=VertexFormat.FLOAT32X3, offset=0),
                             VertexAttribute(location=1, format=VertexFormat.FLOAT32X3, offset=12),
+                            VertexAttribute(location=2, format=VertexFormat.FLOAT32X2, offset=24),
                         ),
                     ),
                     VertexBufferLayout(
                         stride=12,
                         per_instance=True,
                         attributes=(
-                            VertexAttribute(location=2, format=VertexFormat.FLOAT32X3, offset=0),
+                            VertexAttribute(location=3, format=VertexFormat.FLOAT32X3, offset=0),
                         ),
                     ),
                     VertexBufferLayout(
                         stride=4,
                         per_instance=True,
                         attributes=(
-                            VertexAttribute(location=3, format=VertexFormat.UNORM8X4, offset=0),
+                            VertexAttribute(location=4, format=VertexFormat.UINT32, offset=0),
                         ),
                     ),
                 ),
@@ -411,14 +497,36 @@ class InstancedMeshFeature(RenderFeature):
                 label="instanced-mesh",
             )
         )
-        for indice, grupo in enumerate(self._grupos):
+        for grupo in self._grupos:
             if grupo.pendiente is not None:
                 self._subir_malla(grupo, grupo.pendiente, 0)
                 grupo.pendiente = None
             tags = (grupo.tag,) if grupo.tag is not None else ()
-            grupo.query = world.query(self._position_component, with_tags=tags)
+            componentes = (self._position_component,)
+            if self._material_component is not None:
+                componentes += (self._material_component,)
+            grupo.query = world.query(*componentes, with_tags=tags)
             self._grow(grupo, self._required_capacity(grupo))
-            self._upload_colors(grupo, indice)  # bytes de carga inicial: fuera del frame
+
+    def _rebuild_bind_group(self) -> None:
+        """(Re)crea el bind group contra los recursos VIGENTES de la tabla.
+
+        Hace falta porque crecer un array de materiales no lo redimensiona: lo
+        sustituye por otro objeto. Sin rehacer el bind group no hay error
+        ninguno —el grupo sigue siendo válido— y los materiales se quedan
+        congelados en la textura anterior.
+        """
+        materiales = self._materials
+        arrays = tuple(
+            (textura, TextureViewDesc(dimension=ViewDimension.D2_ARRAY))
+            for textura in materiales.arrays
+        )
+        self._bind_group = self._gfx.create_bind_group(
+            self._layout,
+            (self._ub, materiales.table, materiales.sampler, *arrays),
+            label="instanced-mesh",
+        )
+        self._materials_generation = materiales.generation
 
     def _required_capacity(self, grupo: _Grupo) -> int:
         """Dimensionado por la CAPACIDAD de las tablas, no por el recuento
@@ -441,29 +549,25 @@ class InstancedMeshFeature(RenderFeature):
             usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
             label=f"{grupo.nombre}-instancias-pos",
         )
-        grupo.color_buffer = gfx.create_buffer(
+        # Sin componente de material no se escribe nunca: WebGPU garantiza que
+        # un buffer nace a ceros, así que todas las instancias apuntan al
+        # material 0 sin costar un solo `write_buffer` por frame. El stream de
+        # color decorativo que había aquí antes sí costaba uno por cada
+        # redimensionado, y no identificaba a ninguna entidad —el slot depende
+        # del orden de tablas, que cambia con cada swap-remove—. El material lo
+        # sustituye siendo dato de verdad, y el número de streams no sube.
+        grupo.material_vb = gfx.create_buffer(
             size=capacity * 4,
             usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
-            label=f"{grupo.nombre}-instancias-color",
+            label=f"{grupo.nombre}-instancias-material",
         )
         grupo.capacity = capacity
         _log.debug("buffer de instancias de %s redimensionado a %d", grupo.nombre, capacity)
 
-    def _upload_colors(self, grupo: _Grupo, semilla: int) -> int:
-        """Colores decorativos por SLOT del stream, subidos al crecer.
-
-        Deliberadamente decorativos: el slot depende del orden de tablas y de
-        la fila, y ambos cambian con los swap-remove, así que un color no
-        identifica a una entidad. Para color estable por entidad hay que
-        extraerlo como columna, igual que las posiciones (deuda declarada).
-        La semilla va por grupo para que dos mallas se distingan a simple vista.
-        Devuelve los bytes escritos para que entren en el presupuesto.
-        """
-        rng = np.random.default_rng(11 + semilla)
-        colors = rng.integers(70, 255, (grupo.capacity, 4), dtype=np.uint8)
-        colors[:, 3] = 255
-        self._gfx.write_buffer(grupo.color_buffer, colors)
-        return colors.nbytes
+    @property
+    def materials(self) -> MaterialTable:
+        """La tabla de materiales, creada por la feature si no se le dio una."""
+        return self._materials
 
     def set_camera(self, view_proj: np.ndarray) -> None:
         self._camera[:] = view_proj.reshape(16)
@@ -481,24 +585,34 @@ class InstancedMeshFeature(RenderFeature):
         # anterior, y el resto de la extracción asume buffers coherentes.
         for grupo in self._grupos:
             written += self._sincronizar_malla(grupo)
+        written += self._materials.sync()
+        if self._materials.generation != self._materials_generation:
+            self._rebuild_bind_group()
         gfx.write_buffer(self._ub, self._camera)
         written += self._camera.nbytes
 
         instancias = 0
         tablas = 0
-        for indice, grupo in enumerate(self._grupos):
+        con_material = self._material_component is not None
+        for grupo in self._grupos:
             required = self._required_capacity(grupo)
             if required > grupo.capacity:
                 self._grow(grupo, required)
-                written += self._upload_colors(grupo, indice)
 
             offset = 0
             grupo_tablas = 0
-            for (positions,) in grupo.query:
-                column = positions.xyz
+            for vistas in grupo.query:
+                column = vistas[0].xyz
                 n = len(column)
                 gfx.write_buffer(grupo.instance_vb, column, offset=offset * 12)
                 written += column.nbytes
+                if con_material:
+                    # MISMA tabla, MISMA iteración: es lo que garantiza que la
+                    # fila i del stream de posiciones y la del de materiales son
+                    # de la misma entidad.
+                    slots = vistas[1].slot
+                    gfx.write_buffer(grupo.material_vb, slots, offset=offset * 4)
+                    written += slots.nbytes
                 offset += n
                 grupo_tablas += 1
             grupo.instances = offset
@@ -538,6 +652,16 @@ class InstancedMeshFeature(RenderFeature):
         for grupo in dibujables:
             render_pass.set_vertex_buffer(0, grupo.vb)
             render_pass.set_vertex_buffer(1, grupo.instance_vb)
-            render_pass.set_vertex_buffer(2, grupo.color_buffer)
+            render_pass.set_vertex_buffer(2, grupo.material_vb)
             render_pass.set_index_buffer(grupo.ib, IndexFormat.UINT32)
             render_pass.draw_indexed(grupo.index_count, instances=grupo.instances)
+
+    def close(self) -> None:
+        """Libera la tabla de materiales **solo si es suya**.
+
+        Una tabla que le pasó el juego puede estar compartida con otras
+        features: cerrarla aquí destruiría texturas que otro sigue usando.
+        """
+        if self._materials_own and self._materials is not None:
+            self._materials.close()
+        self._materials = None

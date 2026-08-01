@@ -13,7 +13,7 @@ se usa como pista barata para decidir a quién hashear.
 import json
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import blake2b
 from pathlib import Path
 
@@ -44,11 +44,16 @@ class AssetRecord:
 
     asset_id: AssetId
     source: str  # ruta relativa a la raíz del proyecto
-    kind: str  # "mesh", "image", …
+    kind: str  # "mesh", "texture", …
     content_hash: str = ""
     mtime_ns: int = 0  # solo pista: el hash es la verdad
     cooked: str = ""  # ruta relativa del artefacto cocinado
     dependencies: tuple[AssetId, ...] = ()
+    # Opciones de cocinado declaradas en el `.meta`. Existen porque la
+    # compresión BC1 **no se puede aplicar a ciegas**: mide 43,4 dB en albedo
+    # difuso y 13,0 en bordes duros saturados (UI, atlas de texto), que es
+    # basura visible. La decisión es por asset, así que viaja con el asset.
+    options: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return {
@@ -59,6 +64,7 @@ class AssetRecord:
             "mtime_ns": self.mtime_ns,
             "cooked": self.cooked,
             "deps": list(self.dependencies),
+            "options": self.options,
         }
 
     @staticmethod
@@ -71,6 +77,7 @@ class AssetRecord:
             mtime_ns=data.get("mtime_ns", 0),
             cooked=data.get("cooked", ""),
             dependencies=tuple(data.get("deps", ())),
+            options=dict(data.get("options", {})),
         )
 
 
@@ -113,18 +120,28 @@ class AssetDatabase:
         if not absolute.is_file():
             raise AssetNotFound(f"no existe el fichero fuente: {rel}")
 
-        existing_id = self._by_source.get(rel)
-        if existing_id is not None:
-            return self._by_id[existing_id]
-
+        # El `.meta` se lee SIEMPRE, también cuando el asset ya está en la base
+        # de datos. Con el atajo por ruta delante, las opciones de cocinado que
+        # persistió la sesión anterior ganaban al `.meta` del disco: editar el
+        # `.meta` para pedir compresión no surtía efecto **nunca**, ni
+        # reiniciando, y el único síntoma habría sido la memoria. Cuesta leer
+        # ~100 bytes una vez por asset y por sesión.
         meta_path = absolute.with_name(absolute.name + _META_SUFFIX)
+        options: dict = {}
         if meta_path.is_file():
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             asset_id = meta["id"]
+            options = dict(meta.get("options", {}))
         else:
             asset_id = str(uuid.uuid4())
             _write_atomic(meta_path, json.dumps({"id": asset_id, "kind": kind}, indent=2))
             _log.debug("nuevo asset %s → %s", rel, asset_id)
+
+        existing_id = self._by_source.get(rel)
+        if existing_id is not None:
+            existente = self._by_id[existing_id]
+            existente.options = options
+            return existente
 
         record = self._by_id.get(asset_id)
         if record is not None and record.source != rel:
@@ -143,6 +160,7 @@ class AssetDatabase:
         elif record is None:
             record = AssetRecord(asset_id=asset_id, source=rel, kind=kind)
             self._by_id[asset_id] = record
+        record.options = options
         self._by_source[rel] = asset_id
         return record
 

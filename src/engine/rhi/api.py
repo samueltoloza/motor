@@ -22,6 +22,7 @@ from engine.rhi.descriptors import (
     StoreOp,
     TextureFormat,
     TextureUsage,
+    TextureViewDesc,
 )
 
 type ClearColor = tuple[float, float, float, float]
@@ -94,6 +95,32 @@ class Texture(ABC):
     @property
     @abstractmethod
     def format(self) -> TextureFormat: ...
+
+    @property
+    @abstractmethod
+    def mip_levels(self) -> int: ...
+
+    @property
+    @abstractmethod
+    def array_layers(self) -> int: ...
+
+    @abstractmethod
+    def view_of(self, desc: TextureViewDesc | None = None) -> object:
+        """Vista cacheada de una parte de la textura.
+
+        Existe en el ABC porque el consumidor la necesita: una vista de **todos**
+        los mips no es renderizable y una vista ``2d`` no sirve para muestrear un
+        array, así que «la vista de la textura» no es una noción que se pueda
+        dejar implícita. **Crear fuera del frame**: 25,7 µs cada una.
+        """
+
+    @abstractmethod
+    def destroy(self) -> None:
+        """Libera la memoria de GPU sin esperar al recolector. Idempotente.
+
+        El refcount no basta: medido en 5b, sin ``destroy`` cada recarga dejaba
+        un residuo monótono de 1,18 MiB; con él, 0,00 sobre 30 recargas.
+        """
 
 
 class Sampler:
@@ -249,6 +276,8 @@ class GraphicsContext(ABC):
         height: int,
         format: TextureFormat,
         usage: TextureUsage = TextureUsage.SAMPLED | TextureUsage.COPY_DST,
+        mip_levels: int = 1,
+        array_layers: int = 1,
         label: str = "",
     ) -> Texture: ...
 
@@ -262,7 +291,12 @@ class GraphicsContext(ABC):
     def create_bind_group(
         self,
         layout: BindGroupLayoutDesc,
-        entries: tuple[Buffer | Texture | Sampler, ...],
+        # Una entrada de textura puede ser la textura —y entonces la vista se
+        # deriva de la dimensión del binding— o el par ``(textura, vista)`` para
+        # acotar niveles o capas. Tener la dimensión en el binding y en la vista
+        # a la vez sería tenerla en ninguno, así que se validan la una contra la
+        # otra.
+        entries: tuple[Buffer | Texture | Sampler | tuple[Texture, TextureViewDesc], ...],
         *,
         label: str = "",
     ) -> BindGroup: ...
@@ -272,7 +306,26 @@ class GraphicsContext(ABC):
     def write_buffer(self, buffer: Buffer, data: object, *, offset: int = 0) -> None: ...
 
     @abstractmethod
-    def write_texture(self, texture: Texture, data: object, *, bytes_per_row: int) -> None: ...
+    def write_texture(
+        self,
+        texture: Texture,
+        data: object,
+        *,
+        bytes_per_row: int | None = None,
+        mip_level: int = 0,
+        origin: tuple[int, int, int] = (0, 0, 0),
+        size: tuple[int, int, int] | None = None,
+        rows_per_image: int | None = None,
+    ) -> None:
+        """Escribe una región de una textura.
+
+        Contrato que el backend debe cumplir y que **no es opcional**:
+        ``bytes_per_row=0`` y ``rows_per_image=0`` abortan el proceso con un
+        panic no capturable desde Python (exit 127), así que se validan antes de
+        tocar el nativo; y unos datos que no midan exactamente lo que la copia
+        declara son un error, no un truncamiento silencioso. En formatos de
+        bloque, las cuentas van **en bloques**.
+        """
 
     # -- frame --
     @abstractmethod

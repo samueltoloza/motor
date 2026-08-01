@@ -140,6 +140,22 @@ recarga** a 2,7 ms/MB. Para un TGA de 16,8 MB son 258 ms, el **50,1 %** de su
 latencia total — más que decodificar (13,3 %) y generar mipmaps (23,3 %) juntos.
 Bajar de 4–5 hashes a 1 devuelve ~194 ms. Es deuda de 5a que 5c cobra.
 
+> **Enmienda (implementación de 5c, S10).** Este párrafo estaba **medio
+> equivocado y su conclusión no se puede aplicar**. Contados con un espía sobre
+> `content_hash` en proceso limpio: **1 hash** por la ruta directa y **3–4** por
+> la del vigilante, no «4–5» a secas — el número dependía del camino, y el
+> diseño no distinguía los caminos. Y el reparto de la latencia sale muy por
+> debajo de lo publicado: **26,5–40,9 %** en TGA y **2,4–28,4 %** en PNG, no el
+> 50,1 %.
+>
+> Sobre todo, **«bajar a 1 hash» no es una optimización disponible**: de los 3–4
+> del camino del vigilante, dos son las observaciones que exige el antirrebote
+> —y el propio diseño las justifica con 6 lecturas incompletas de 7 al guardar—
+> y el tercero es el que produce la clave del cocinado. Reutilizar ese último
+> significaría cocinar unos bytes y nombrarlos con el hash de otros, que es
+> exactamente el envenenamiento de caché de §7. **La deuda queda cerrada por
+> inexistente**, no por arreglada.
+
 Hay además un **suelo de latencia del servidor de 8–10 frames (125–160 ms)**
 antes de cocinar nada, que hay que restar del presupuesto antes de repartirlo.
 

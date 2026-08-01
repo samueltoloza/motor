@@ -33,16 +33,23 @@ from engine.assets.errors import AssetError
 _MESH_MAGIC = b"MOTORMSH"
 _MESH_HEADER = struct.Struct("<8sIIIII")
 _SUBMESH = struct.Struct("<II")  # primer índice, cantidad
-MESH_VERSION = 2
+MESH_VERSION = 3
 
-VERTEX_FLOATS = 6  # posición(3) + normal(3): el layout de MeshData
+# posición(3) + normal(3) + uv(2). **Este bump es la costura entre 5b y 5c**:
+# el panel de diseño demostró que hacer el arreglo de la caché cocinada y el
+# cambio que la envenena en el mismo commit es como se pierden los
+# diagnósticos, así que la protección (versión del cocinador en la clave, y la
+# comprobación de abajo) entró en 5b y el cambio entra aquí. Sin UV no hay
+# materiales: es el atributo que `import_glb` ignoraba aunque `read_accessor`
+# supiera leerlo.
+VERTEX_FLOATS = 8
 
 
 @dataclass(slots=True, frozen=True)
 class MeshAsset:
     """Malla lista para subir a GPU, sin transformaciones pendientes.
 
-    ``vertices`` es (v, 6) float32 C-contiguo e ``indices`` es (i,) uint32:
+    ``vertices`` es (v, 8) float32 C-contiguo e ``indices`` es (i,) uint32:
     exactamente lo que consume ``engine.render.MeshData``. Si el cocinado
     tuviera que reordenar algo en el runtime, el diseño habría fallado.
     """

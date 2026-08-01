@@ -14,10 +14,14 @@ from engine.render.instanced import (
     MeshLayoutError,
     cube_mesh,
 )
+from engine.render.materials import MAX_SIZE_CLASSES, MaterialError, MaterialTable
 
 __all__ = [
+    "MAX_SIZE_CLASSES",
     "FlyCamera",
     "InstancedMeshFeature",
+    "MaterialError",
+    "MaterialTable",
     "MeshData",
     "MeshGroup",
     "MeshLayoutError",

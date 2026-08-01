@@ -31,15 +31,27 @@ from engine.assets import (
 # --------------------------------------------------------------- utilidades
 
 
-def make_glb(n_quads: int = 2, *, interleaved: bool = False, no_normals: bool = False) -> bytes:
+def make_glb(
+    n_quads: int = 2,
+    *,
+    interleaved: bool = False,
+    no_normals: bool = False,
+    uv: str | None = None,
+) -> bytes:
     """Genera un .glb 2.0 válido. ``interleaved`` produce byteStride > elemento,
-    el caso que rompe las vistas sin copia."""
-    positions, normals, indices = [], [], []
+    el caso que rompe las vistas sin copia.
+
+    ``uv`` añade TEXCOORD_0: ``"f32"`` en coma flotante, ``"u8"``/``"u16"`` en
+    entero normalizado — que la spec admite y que sin dividir da coordenadas de
+    hasta 65.535 en vez de 0..1.
+    """
+    positions, normals, uvs, indices = [], [], [], []
     for i in range(n_quads):
         base = len(positions)
         x = i * 2.0
         positions += [(x, 0.0, 0.0), (x + 1, 0.0, 0.0), (x + 1, 1.0, 0.0), (x, 1.0, 0.0)]
         normals += [(0.0, 0.0, 1.0)] * 4
+        uvs += [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
         indices += [base, base + 1, base + 2, base, base + 2, base + 3]
 
     pos = np.array(positions, dtype=np.float32)
@@ -85,8 +97,28 @@ def make_glb(n_quads: int = 2, *, interleaved: bool = False, no_normals: bool = 
             {"bufferView": 2, "componentType": 5123, "count": len(idx), "type": "SCALAR"},
         ]
 
-    blob += b"\x00" * (-len(blob) % 4)
     attributes = {"POSITION": 0} if no_normals else {"POSITION": 0, "NORMAL": 1}
+    if uv is not None:
+        crudo = np.array(uvs, dtype=np.float32)
+        tipo, datos = {
+            "f32": (5126, crudo),
+            "u8": (5121, (crudo * 255).astype(np.uint8)),
+            "u16": (5123, (crudo * 65535).astype(np.uint16)),
+        }[uv]
+        attributes["TEXCOORD_0"] = len(accessors)
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": datos.nbytes})
+        accessors.append(
+            {
+                "bufferView": len(views) - 1,
+                "componentType": tipo,
+                "count": len(datos),
+                "type": "VEC2",
+                "normalized": tipo != 5126,
+            }
+        )
+        blob += datos.tobytes()
+
+    blob += b"\x00" * (-len(blob) % 4)
     gltf = {
         "asset": {"version": "2.0"},
         "buffers": [{"byteLength": len(blob)}],
@@ -140,6 +172,30 @@ class TestGltf:
     def test_sin_normales_genera_por_defecto(self) -> None:
         mesh = import_glb(make_glb(1, no_normals=True))
         assert np.allclose(mesh.vertices[:, 4], 1.0)
+
+    def test_texcoord_en_coma_flotante(self) -> None:
+        """El atributo que ``read_accessor`` sabía leer desde 5a y que nadie
+        pedía. Sin él no hay materiales: la malla llega sin coordenadas."""
+        mesh = import_glb(make_glb(1, uv="f32"))
+        assert mesh.vertices.shape[1] == 8
+        assert np.allclose(mesh.vertices[:, 6:8], [(0, 1), (1, 1), (1, 0), (0, 0)])
+
+    @pytest.mark.parametrize("tipo", ["u8", "u16"])
+    def test_texcoord_en_entero_normalizado_se_divide(self, tipo: str) -> None:
+        """La trampa con nombre: glTF admite TEXCOORD_0 en entero normalizado.
+
+        Leerlo sin dividir da coordenadas de hasta 65.535 en vez de 0..1, y eso
+        **no lanza nada**: con REPEAT sale una textura repetida miles de veces
+        —indistinguible de ruido— y con CLAMP la malla entera del color del
+        último téxel.
+        """
+        mesh = import_glb(make_glb(1, uv=tipo))
+        assert mesh.vertices[:, 6:8].max() <= 1.0
+        assert np.allclose(mesh.vertices[:, 6:8], [(0, 1), (1, 1), (1, 0), (0, 0)], atol=0.005)
+
+    def test_sin_texcoord_las_uv_son_cero(self) -> None:
+        mesh = import_glb(make_glb(1))
+        assert np.array_equal(mesh.vertices[:, 6:8], np.zeros((4, 2), np.float32))
 
     def test_submallas_por_primitiva(self) -> None:
         mesh = import_glb(make_glb(2))
@@ -770,7 +826,7 @@ class TestDeudaCocinadoYVigilante:
             from engine.assets.server import _Cooked
 
             obsoleto = _Cooked(
-                mesh=import_glb(make_glb(9)),  # dato distinto y reconocible
+                asset=import_glb(make_glb(9)),  # dato distinto y reconocible
                 cooked_rel=record.cooked,
                 content_hash="obsoleto",
                 seq=server._published_seq[handle.asset_id],

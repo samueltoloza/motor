@@ -20,6 +20,7 @@ Formatos de origen y por qué:
 
 import struct
 import zlib
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -362,6 +363,16 @@ def _rellenar_a_bloque(nivel: np.ndarray) -> np.ndarray:
     return salida
 
 
+def cook_image(datos: bytes, path, *, comprimir: bool) -> int:
+    """Decodifica una imagen y escribe su `.mtex`. Devuelve bytes escritos.
+
+    Es el cocinador completo de un asset de imagen: decodificar, generar la
+    cadena de mipmaps —que §4 del diseño declara obligatoria— y escribir. Corre
+    **en el IOThread**, nunca en el frame.
+    """
+    return write_texture_asset(path, generate_mips(decode_image(datos)), comprimir=comprimir)
+
+
 def write_texture_asset(path, niveles: list[np.ndarray], *, comprimir: bool) -> int:
     """Escribe un `.mtex`: cabecera + niveles consecutivos, sin comprimir zlib.
 
@@ -384,28 +395,79 @@ def write_texture_asset(path, niveles: list[np.ndarray], *, comprimir: bool) -> 
     return path.stat().st_size
 
 
-def read_texture_asset(path) -> tuple[int, int, int, list[bytes]]:
-    """Lee un `.mtex`. Devuelve (ancho, alto, formato, niveles en bytes)."""
-    datos = path.read_bytes()
-    if len(datos) < _TEX_HEADER.size:
+def level_bytes(ancho: int, alto: int, formato: int, nivel: int) -> int:
+    """Bytes que ocupa un nivel de mip. En BC1, en bloques de 4×4.
+
+    Está aquí y no en cada llamante porque el redondeo a bloque de los niveles
+    pequeños es justo donde se equivoca todo el mundo: un nivel 2×2 de BC1 no
+    ocupa un cuarto de bloque, ocupa **un bloque entero**.
+    """
+    w = max(ancho >> nivel, 1)
+    h = max(alto >> nivel, 1)
+    if formato == COOKED_BC1:
+        return max((w + 3) // 4, 1) * max((h + 3) // 4, 1) * 8
+    return w * h * 4
+
+
+@dataclass(slots=True, frozen=True)
+class TextureAsset:
+    """Textura cocinada lista para subir, sin nada que decodificar.
+
+    ``levels`` son vistas uint8 **del memmap**, en el mismo orden y layout que
+    la GPU espera: subir es un ``write_texture`` por nivel y nada más. Simétrico
+    a ``MeshAsset``, y por la misma razón — si el runtime tuviera que
+    transformar algo aquí, el cocinado habría fallado.
+    """
+
+    width: int
+    height: int
+    format: int  # COOKED_RGBA8 | COOKED_BC1; L3 lo traduce a TextureFormat
+    levels: tuple[np.ndarray, ...]
+
+    @property
+    def mip_levels(self) -> int:
+        return len(self.levels)
+
+    @property
+    def nbytes(self) -> int:
+        return sum(int(n.nbytes) for n in self.levels)
+
+    @property
+    def compressed(self) -> bool:
+        return self.format == COOKED_BC1
+
+
+def read_texture_asset(path, *, mmap: bool = True) -> TextureAsset:
+    """Lee un `.mtex` sin decodificar nada.
+
+    Con ``mmap`` el sistema operativo pagina bajo demanda, igual que en
+    ``read_mesh``: una textura de 16 MB no se copia a RAM para acabar copiada
+    otra vez al staging de la GPU.
+    """
+    with path.open("rb") as handle:
+        cabecera = handle.read(_TEX_HEADER.size)
+    if len(cabecera) < _TEX_HEADER.size:
         raise AssetError(f"{path.name}: cabecera truncada")
-    magic, version, ancho, alto, mips, formato = _TEX_HEADER.unpack_from(datos)
+    magic, version, ancho, alto, mips, formato = _TEX_HEADER.unpack(cabecera)
     if magic != _TEX_MAGIC:
         raise AssetError(f"{path.name}: no es un .mtex (magic {magic!r})")
     if version != TEXTURE_VERSION:
         raise AssetError(f"{path.name}: versión {version}, esperada {TEXTURE_VERSION}")
+    if formato not in (COOKED_RGBA8, COOKED_BC1):
+        raise AssetError(f"{path.name}: formato cocinado {formato} desconocido")
+    if mips < 1:
+        raise AssetError(f"{path.name}: {mips} niveles de mip")
 
-    niveles: list[bytes] = []
+    if mmap:
+        base = np.memmap(path, dtype=np.uint8, mode="r")
+    else:
+        base = np.frombuffer(path.read_bytes(), dtype=np.uint8)
+    niveles: list[np.ndarray] = []
     offset = _TEX_HEADER.size
     for nivel in range(mips):
-        w = max(ancho >> nivel, 1)
-        h = max(alto >> nivel, 1)
-        if formato == COOKED_BC1:
-            tam = max((w + 3) // 4, 1) * max((h + 3) // 4, 1) * 8
-        else:
-            tam = w * h * 4
-        if offset + tam > len(datos):
+        tam = level_bytes(ancho, alto, formato, nivel)
+        if offset + tam > base.nbytes:
             raise AssetError(f"{path.name}: truncado en el nivel {nivel}")
-        niveles.append(datos[offset : offset + tam])
+        niveles.append(base[offset : offset + tam])
         offset += tam
-    return ancho, alto, formato, niveles
+    return TextureAsset(width=ancho, height=alto, format=formato, levels=tuple(niveles))
