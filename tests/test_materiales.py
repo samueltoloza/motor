@@ -474,3 +474,186 @@ class TestTablaDeMateriales:
         with pytest.raises(MaterialError, match="llegó str"):
             materiales.add("assets/albedo.png")
         materiales.close()
+
+
+# ------------------------------------ regresiones de la revisión adversarial
+
+
+def _asset_liso(lado: int, color: tuple[int, int, int]):
+    arr = np.zeros((lado, lado, 4), dtype=np.uint8)
+    arr[..., :3] = color
+    arr[..., 3] = 255
+    return _asset_en_memoria(arr)
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestRegresionesAdversariales:
+    """Un test por defecto confirmado. Cada uno falla con el código anterior."""
+
+    def test_crecer_una_clase_no_re_sube_el_asset_de_otro_tamano(self, gfx) -> None:
+        """**Defecto 1, crítico.** ``_crecer_clase`` re-subía el asset *vigente*
+        de cada ocupante en vez del que estaba en la capa.
+
+        ``sync()`` va en dos pasadas: la primera deja el asset nuevo en todos los
+        slots recargados, la segunda coloca en orden de slot. Si un slot anterior
+        llena la clase, el crecimiento re-encolaba un asset de otro tamaño dentro
+        del array viejo. Bastaban **dos** texturas recargadas con cambio de
+        tamaño entre dos frames.
+
+        Con el fallo dentro: ``RhiValidationError`` desde ``extract()`` con el
+        frame abierto y, como la subida solo se saca de la cola al completarse,
+        en **todos** los frames siguientes. El bucle de render muerto.
+        """
+        materiales = MaterialTable(gfx)
+        # El escenario que lo dispara, y que es el de una carga asíncrona
+        # normal: un material que llega TARDE fuerza el crecimiento, y otro que
+        # se coloca DESPUÉS que él ya trae su asset nuevo de otro tamaño.
+        #
+        # El orden importa y es la razón de que el primer intento de este test
+        # no reprodujera nada: si el recargado se coloca primero, `_liberar` ya
+        # ha soltado su capa cuando la clase crece y el defecto no se ve.
+        tarde = materiales.add()  # slot 0: su handle aún no ha publicado
+        slots = [materiales.add(_asset_liso(8, _color_de(k))) for k in range(1, 5)]
+        materiales.sync()
+        assert materiales._clases[0].capacity == 4, "la clase de 8×8 debe estar llena"
+
+        # Ahora, en el MISMO sync: el que llega tarde (8×8, fuerza el
+        # crecimiento) y uno de los ocupantes recargado a 16×16.
+        materiales._slots[tarde].asset = _asset_liso(8, _color_de(9))
+        materiales._slots[slots[1]].asset = _asset_liso(16, (10, 20, 30))
+        materiales._por_colocar.extend([tarde, slots[1]])
+        materiales.sync()
+
+        for _ in range(64):
+            if not materiales.pending_uploads:
+                break
+            materiales.sync()  # con el defecto, lanzaba aquí en todos los frames
+        assert materiales.pending_uploads == 0
+        materiales.close()
+
+    def test_una_recarga_que_no_cabe_conserva_la_capa_que_ya_tenia(self, gfx) -> None:
+        """**Defecto 10, colateral.** ``_liberar`` corría **antes** de comprobar
+        si la clase de destino podía crecer.
+
+        Un material con capa válida que recarga a un tamaño cuya clase está
+        llena hasta el techo perdía su capa anterior *y* no conseguía la nueva:
+        se quedaba en blanco habiendo tenido un sitio perfectamente bueno. El
+        crecimiento que justificaba soltarla ni siquiera llegó a ocurrir.
+        """
+        from engine.render import materials as mod
+
+        original = mod.MAX_LAYERS
+        mod.MAX_LAYERS = 4
+        try:
+            materiales = MaterialTable(gfx)
+            # Clase 0 (8×8) llena hasta el techo, y un material en la clase 1.
+            for k in range(4):
+                materiales.add(_asset_liso(8, _color_de(k)))
+            viajero = materiales.add(_asset_liso(16, (10, 20, 30)))
+            materiales.sync()
+            antes = materiales.layer_of(viajero)
+            assert antes[0] == 1, "el viajero debería estar en la clase de 16×16"
+
+            # Recarga a 8×8: la clase de destino está llena y no puede crecer.
+            materiales._slots[viajero].asset = _asset_liso(8, (40, 50, 60))
+            materiales._por_colocar.append(viajero)
+            materiales.sync()
+
+            assert materiales.layer_of(viajero) == antes, (
+                "perdió su capa válida por un crecimiento que ni siquiera ocurrió"
+            )
+            materiales.close()
+        finally:
+            mod.MAX_LAYERS = original
+
+    def test_el_techo_de_capas_es_el_declarado_y_no_el_del_primer_lote(self, gfx) -> None:
+        """**Defecto 10.** ``capacity * 2 > MAX_LAYERS`` dejaba clavada cualquier
+        clase cuya capacidad no fuera potencia de dos — que es justo lo que
+        produce contar el lote. Con 129 materiales el techo efectivo era 129, no
+        256, y el mensaje culpaba a un techo que no se estaba aplicando."""
+        from engine.render import materials as mod
+
+        original = mod.MAX_LAYERS
+        mod.MAX_LAYERS = 8
+        try:
+            materiales = MaterialTable(gfx)
+            for k in range(5):  # capacidad inicial contada = 5, no potencia de 2
+                materiales.add(_asset_liso(4, _color_de(k)))
+            materiales.sync()
+            assert materiales._clases[0].capacity == 5
+            sexto = materiales.add(_asset_liso(4, _color_de(6)))
+            materiales.sync()
+            assert materiales._clases[0].capacity == 8, "se quedó clavada por debajo del techo"
+            assert materiales.layer_of(sexto) != (-1, -1)
+            materiales.close()
+        finally:
+            mod.MAX_LAYERS = original
+
+    def test_dimensionado_cuenta_a_los_que_recargan_cambiando_de_tamano(self, gfx) -> None:
+        """**Defecto 9.** El filtro ``clase < 0`` de ``_capacidad_para`` excluía a
+        los materiales que recargan a otro tamaño, así que la clase nueva nacía
+        con 4 capas y se recreaba por duplicación — la patología de +26,2 MiB que
+        el commit decía haber cerrado, reaparecida por la puerta de la recarga."""
+        materiales = MaterialTable(gfx)
+        slots = [materiales.add(_asset_liso(8, _color_de(k))) for k in range(8)]
+        materiales.sync()
+        generacion = materiales.generation
+        for s in slots:
+            materiales._slots[s].asset = _asset_liso(16, _color_de(s))
+            materiales._por_colocar.append(s)
+        materiales.sync()
+        assert materiales._clases[1].capacity == 8, (
+            f"la clase nueva nació con {materiales._clases[1].capacity} capas y se recreará"
+        )
+        assert materiales.generation == generacion + 1, "hubo recreaciones por duplicación"
+        materiales.close()
+
+    def test_una_textura_comprimida_no_potencia_de_dos_se_sube_entera(self, gfx) -> None:
+        """**Defecto 2, crítico.** Todo nivel de mip de formato de bloque con
+        tamaño lógico ≥4 no múltiplo de 4 era **inescribible por las dos vías**:
+        el extent físico se rechazaba por «se sale del nivel» y el lógico por no
+        ser múltiplo de bloque. Con él, cualquier material BC1 que no fuese
+        potencia de dos moría — 640×480, 1920×1080…"""
+        from engine.assets.images import (
+            COOKED_BC1,
+            TextureAsset,
+            _rellenar_a_bloque,
+            encode_bc1,
+            generate_mips,
+        )
+
+        rgba = np.zeros((12, 12, 4), dtype=np.uint8)
+        rgba[..., 0] = 200
+        rgba[..., 3] = 255
+        niveles = [
+            np.frombuffer(encode_bc1(_rellenar_a_bloque(n)), dtype=np.uint8)
+            for n in generate_mips(rgba)
+        ]
+        asset = TextureAsset(width=12, height=12, format=COOKED_BC1, levels=tuple(niveles))
+
+        materiales = MaterialTable(gfx)
+        materiales.add(asset)
+        for _ in range(64):
+            materiales.sync()  # con el defecto dentro, lanzaba en el nivel 6×6
+            if not materiales.pending_uploads:
+                break
+        assert materiales.pending_uploads == 0, "la textura NPOT no llegó a subirse entera"
+        materiales.close()
+
+    def test_una_subida_que_falla_no_envenena_la_cola_para_siempre(self, gfx) -> None:
+        """**Defecto 1, segunda mitad.** ``_pendientes.pop(0)`` solo ocurría al
+        completar la subida, así que una que fallara se reintentaba en todos los
+        frames siguientes: no un frame perdido, el bucle de render muerto."""
+        materiales = MaterialTable(gfx)
+        materiales.add(_asset_liso(8, (10, 200, 10)))
+        materiales.sync()
+        assert materiales.pending_uploads == 0
+        mala = materiales._subidas_de(materiales._clases[0].texture, _asset_liso(8, (1, 2, 3)), 0)[
+            0
+        ]
+        mala.capa = 99  # capa fuera de rango: write_texture lo rechaza
+        materiales._pendientes.append(mala)
+        materiales.sync()
+        assert materiales.pending_uploads == 0, "la subida rota sigue en cabeza de la cola"
+        materiales.close()

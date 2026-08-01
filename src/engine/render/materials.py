@@ -86,13 +86,28 @@ class _Slot:
 
 
 @dataclass(slots=True)
+class _Ocupante:
+    """Quién vive en una capa y **con qué asset**.
+
+    El asset se guarda aquí y no se lee del slot al re-subir. La diferencia
+    parece cosmética y no lo es: un slot que se recarga cambiando de tamaño ya
+    tiene su asset NUEVO cuando la clase vieja crece, así que leerlo del slot
+    re-subía un asset de otro tamaño dentro del array viejo. Con el asset
+    anclado a la capa, lo que se re-sube es por construcción lo que estaba.
+    """
+
+    slot: int
+    asset: object
+
+
+@dataclass(slots=True)
 class _Clase:
     """Un array de textura y las capas que ha repartido."""
 
     key: tuple
     texture: object
     capacity: int
-    ocupantes: list[int]  # índice de slot por capa
+    ocupantes: list[_Ocupante | None]  # por capa; None = capa liberada
 
 
 @dataclass(slots=True)
@@ -287,11 +302,18 @@ class MaterialTable:
         devolvió 0,0 MiB al proceso en las tres variantes medidas, así que cada
         recreación deja su huella para siempre. Contar es gratis y adivinar
         cuesta 6,4×.
+
+        La clase que se está creando es nueva, así que **ningún** slot puede
+        estar ya colocado en ella: cuentan todos los que traen esa key, incluidos
+        los que ahora mismo ocupan una capa de OTRA clase porque se están
+        recargando con otro tamaño. Filtrar por ``clase < 0`` los dejaba fuera y
+        la patología volvía por la puerta de la recarga — medido: 16 materiales
+        recargados a otro tamaño creaban la clase tres veces (4, 8 y 16 capas)
+        contra una sola vez si son nuevos, y **+26,2 MiB** de RSS que ``close()``
+        no devuelve.
         """
         esperados = sum(
-            1
-            for s in self._slots
-            if s.clase < 0 and s.asset is not None and self._key_de(s.asset) == key
+            1 for s in self._slots if s.asset is not None and self._key_de(s.asset) == key
         )
         return max(min(esperados, MAX_LAYERS), INITIAL_LAYERS)
 
@@ -327,32 +349,49 @@ class MaterialTable:
 
     def _crecer_clase(self, indice: int) -> None:
         """Duplica las capas. **Re-sube todo lo que había**, porque una textura
-        array no se redimensiona y la nueva nace vacía."""
+        array no se redimensiona y la nueva nace vacía.
+
+        Es **transaccional**: la textura nueva no se publica, la vieja no se
+        destruye y las subidas en vuelo no se descartan hasta que todo lo que
+        había está re-encolado. La versión anterior publicaba la clase nueva
+        —vacía— antes del bucle, así que un fallo a mitad dejaba en **negro
+        permanente** a materiales que nadie había tocado, con `pending_uploads`
+        a cero, la textura vieja filtrada y un único log ERROR que nombraba al
+        material equivocado.
+        """
         vieja = self._clases[indice]
-        if vieja.capacity * 2 > MAX_LAYERS:
+        if vieja.capacity >= MAX_LAYERS:
             raise MaterialError(
                 f"la clase {vieja.key} llegó al techo de {MAX_LAYERS} capas del motor"
             )
-        nueva = self._crear_clase(vieja.key, vieja.capacity * 2)
+        # `min` con el techo, no `capacity * 2 > MAX_LAYERS: raise`. Con la
+        # capacidad inicial contada del lote, una clase que nazca con 129 capas
+        # no es potencia de dos: la comprobación anterior la dejaba **clavada**
+        # ahí (258 > 256) y el mensaje culpaba a un techo de 256 que no era el
+        # que se estaba aplicando. El techo efectivo dependía del primer lote.
+        nueva = self._crear_clase(vieja.key, min(vieja.capacity * 2, MAX_LAYERS))
         nueva.ocupantes = list(vieja.ocupantes)
+        pendientes_nuevas: list[_Subida] = []
+        for capa, ocupante in enumerate(nueva.ocupantes):
+            # None es una capa liberada por un material que cambió de tamaño: no
+            # tiene asset que re-subir. Y el asset sale del OCUPANTE, no del
+            # slot: el slot puede tener ya el asset nuevo de otro tamaño.
+            if ocupante is not None:
+                pendientes_nuevas.extend(self._subidas_de(nueva.texture, ocupante.asset, capa))
+        # A partir de aquí ya no puede fallar nada: se publica.
         self._clases[indice] = nueva
         # Las subidas en vuelo apuntaban a la textura vieja: seguir con ellas
         # escribiría en un recurso que ya nadie muestrea, y el material se
         # quedaría en negro sin un solo error.
         self._pendientes = [p for p in self._pendientes if p.texture is not vieja.texture]
-        for capa, slot in enumerate(nueva.ocupantes):
-            # -1 es una capa liberada por un material que cambió de tamaño: no
-            # tiene asset que re-subir, y `self._slots[-1]` habría cogido el
-            # último material de la lista — datos de otro material, sin error.
-            if slot >= 0:
-                self._encolar(nueva.texture, self._slots[slot].asset, capa)
+        self._pendientes.extend(pendientes_nuevas)
         vieja.texture.destroy()
         self._generation += 1
         _log.info(
             "clase %s crecida a %d capas (re-subiendo %d)",
             nueva.key,
             nueva.capacity,
-            sum(1 for s in nueva.ocupantes if s >= 0),
+            sum(1 for o in nueva.ocupantes if o is not None),
         )
 
     def _colocar(self, slot: int, asset) -> None:
@@ -365,13 +404,18 @@ class MaterialTable:
         # capas iniciales, cinco guardados se comían el array entero).
         if entrada.clase == clase_idx and entrada.capa >= 0:
             capa = entrada.capa
+            clase.ocupantes[capa] = _Ocupante(slot=slot, asset=asset)
         else:
-            self._liberar(slot)
+            # Crecer ANTES de liberar. Al revés, una clase que ya no puede
+            # crecer se llevaba por delante la capa vieja del material antes de
+            # descubrirlo: el material se quedaba blanco y encima perdía su
+            # sitio anterior, que seguía siendo válido.
             if len(clase.ocupantes) >= clase.capacity:
                 self._crecer_clase(clase_idx)
                 clase = self._clases[clase_idx]
+            self._liberar(slot)
             capa = len(clase.ocupantes)
-            clase.ocupantes.append(slot)
+            clase.ocupantes.append(_Ocupante(slot=slot, asset=asset))
         entrada.clase, entrada.capa = clase_idx, capa
         entrada.asset = asset
         self._tabla_cpu[slot] = np.uint32((clase_idx << 16) | capa)
@@ -391,13 +435,20 @@ class MaterialTable:
             return
         clase = self._clases[entrada.clase]
         if clase is not None and 0 <= entrada.capa < len(clase.ocupantes):
-            clase.ocupantes[entrada.capa] = -1
+            clase.ocupantes[entrada.capa] = None
         entrada.clase = entrada.capa = -1
 
-    def _encolar(self, textura, asset, capa: int) -> None:
-        """Parte una textura en subidas por nivel, listas para trocear."""
+    def _subidas_de(self, textura, asset, capa: int) -> list[_Subida]:
+        """Parte una textura en subidas por nivel. **No toca el estado.**
+
+        Construir y encolar están separados porque construir puede fallar
+        (`MaterialError`) y encolar no: es lo que permite que ``_crecer_clase``
+        prepare todas las re-subidas antes de publicar nada.
+        """
         formato = textura.format
         bh = formato.block_height
+        bw = formato.block_width
+        salida: list[_Subida] = []
         for nivel in range(asset.mip_levels):
             ancho = max(asset.width >> nivel, 1)
             alto = max(asset.height >> nivel, 1)
@@ -405,7 +456,6 @@ class MaterialTable:
             # de bloque aunque el lógico no lo sea: un nivel 2×2 de BC1 ocupa un
             # bloque entero, y declarar el extent lógico falla con «Copy width
             # is not a multiple of block width».
-            bw = formato.block_width
             ancho_fisico = ((ancho + bw - 1) // bw) * bw
             alto_fisico = ((alto + bh - 1) // bh) * bh
             bpr = formato.row_bytes(ancho_fisico)
@@ -417,7 +467,7 @@ class MaterialTable:
                     f"nivel {nivel} de {asset.width}x{asset.height}: el cocinado trae "
                     f"{datos.nbytes} B y la GPU espera {esperado} ({bpr} B/fila × {filas})"
                 )
-            self._pendientes.append(
+            salida.append(
                 _Subida(
                     texture=textura,
                     datos=datos,
@@ -429,6 +479,10 @@ class MaterialTable:
                     filas=filas,
                 )
             )
+        return salida
+
+    def _encolar(self, textura, asset, capa: int) -> None:
+        self._pendientes.extend(self._subidas_de(textura, asset, capa))
 
     # -- por frame ---------------------------------------------------------
 
@@ -478,14 +532,29 @@ class MaterialTable:
             inicio = subida.hechas * subida.bytes_por_fila
             trozo = subida.datos[inicio : inicio + filas * subida.bytes_por_fila]
             bh = subida.texture.format.block_height
-            gfx.write_texture(
-                subida.texture,
-                trozo,
-                bytes_per_row=subida.bytes_por_fila,
-                mip_level=subida.nivel,
-                origin=(0, subida.hechas * bh, subida.capa),
-                size=(subida.ancho, filas * bh, 1),
-            )
+            try:
+                gfx.write_texture(
+                    subida.texture,
+                    trozo,
+                    bytes_per_row=subida.bytes_por_fila,
+                    mip_level=subida.nivel,
+                    origin=(0, subida.hechas * bh, subida.capa),
+                    size=(subida.ancho, filas * bh, 1),
+                )
+            except Exception as exc:
+                # Esto corre con el FRAME ABIERTO y `Engine.step` no envuelve
+                # `extract` en try/except: dejar subir la excepción mata el
+                # proceso. Y como la subida solo se saca de la cola al
+                # completarse, una que falle se reintentaría en **todos** los
+                # frames siguientes: no es un frame perdido, es el bucle de
+                # render muerto para siempre. Se descarta la culpable y se
+                # sigue; la capa se queda a medio subir, que es visible pero
+                # recuperable con la siguiente recarga.
+                self._pendientes.pop(0)
+                _log.error(
+                    "subida descartada (nivel %d, capa %d): %s", subida.nivel, subida.capa, exc
+                )
+                continue
             escritos += trozo.nbytes
             subida.hechas += filas
             if subida.hechas >= subida.filas:

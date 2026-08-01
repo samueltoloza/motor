@@ -27,6 +27,7 @@ from engine.assets import (
     read_mesh,
     write_mesh,
 )
+from engine.assets.server import _WATCH_KEY
 
 # --------------------------------------------------------------- utilidades
 
@@ -842,10 +843,19 @@ class TestDeudaCocinadoYVigilante:
         finally:
             server.stop()
 
-    def test_el_cocinado_obsoleto_se_borra_al_publicar_el_nuevo(self, tmp_path) -> None:
+    def test_el_cocinado_obsoleto_se_acaba_borrando(self, tmp_path) -> None:
         """La poda solo corría en ``start()``, así que cada guardado en caliente
         dejaba un cocinado más sin techo: medido, 4,8 MB por guardado y 43,6 MB
-        tras ocho ediciones de un solo asset."""
+        tras ocho ediciones de un solo asset.
+
+        El borrado es **diferido al barrido**, no inmediato al publicar. La
+        revisión adversarial de 5c demostró por qué: con un consumidor real
+        sujetando el asset publicado —una `MaterialTable`, o cualquiera que
+        guarde lo que le dio `snapshot()`— el `unlink` inmediato falla en
+        Windows 5 de 5 veces, y como se tragaba el `OSError` la basura se
+        quedaba para siempre. Lo que se exige aquí es la propiedad que importa:
+        que **acabe** borrándose dentro de la sesión, sin esperar al reinicio.
+        """
         from engine.assets.server import COOKED_DIR
 
         (tmp_path / "assets").mkdir()
@@ -871,7 +881,14 @@ class TestDeudaCocinadoYVigilante:
                     time.sleep(0.002)
                 assert handle.version > version, f"no recargó con {n} quads"
 
-            vivos = len(list(cooked.iterdir()))
+            # El barrido corre cada WATCH_SCAN_PERIOD_POLLS sondeos y es quien
+            # reintenta los borrados: se bombea hasta que converge.
+            for _ in range(600):
+                vivos = len(list(cooked.iterdir()))
+                if vivos <= tras_carga:
+                    break
+                server.poll(budget_ms=5.0)
+                time.sleep(0.002)
             assert vivos <= tras_carga, (
                 f"{vivos} cocinados tras 3 recargas (había {tras_carga}): crece sin techo"
             )
@@ -918,3 +935,225 @@ class TestDeudaCocinadoYVigilante:
             assert not culpables, f"{len(culpables)} stat() en el hilo del frame: {culpables[:3]}"
         finally:
             server.stop()
+
+
+# ---------------------------- regresiones de la revisión adversarial de 5c
+
+
+class TestRegresionesAdversariales5c:
+    """Un test por defecto confirmado. Cada uno falla con el código anterior."""
+
+    def test_extensiones_requeridas_no_producen_una_malla_de_ceros(self) -> None:
+        """**Defecto 5, alto.** `extensionsRequired` no se miraba en ningún sitio.
+
+        Un `.glb` con `KHR_draco_mesh_compression` —lo que produce
+        `gltf-pipeline` por defecto— trae los accessors sin `bufferView` porque
+        la geometría vive en el bloque Draco. `read_accessor` caía en su rama de
+        «ceros por spec» y el importador publicaba una malla con el número
+        correcto de vértices, `triangle_count` plausible y **todo a 0.0**, con el
+        handle en READY, sin un solo log, y escribiendo esa malla en la caché.
+        """
+        crudo = json.loads(_json_de(make_glb(2)))
+        crudo["extensionsRequired"] = ["KHR_draco_mesh_compression"]
+        with pytest.raises(AssetError, match=r"Draco|extensiones"):
+            import_glb(_con_json(make_glb(2), crudo))
+
+    def test_un_accessor_no_puede_leer_del_buffer_view_vecino(self) -> None:
+        """**Defecto 7, segunda mitad.** `read_accessor` no respetaba
+        `byteLength`: un `count` excesivo leía del bufferView siguiente y
+        devolvía geometría de otro atributo **sin error ninguno**."""
+        crudo = json.loads(_json_de(make_glb(2)))
+        crudo["accessors"][0]["count"] = 64  # el bufferView solo tiene 8 vértices
+        with pytest.raises(AssetError, match="bufferView"):
+            import_glb(_con_json(make_glb(2), crudo))
+
+    def test_un_glb_entrelazado_al_final_del_binario_carga(self) -> None:
+        """**Defecto 7.** `np.frombuffer(count=stride*count)` pedía el relleno
+        del último elemento, que no existe.
+
+        Solo se ve cuando el bufferView entrelazado es **el último del binario**:
+        con cualquier cosa detrás —los índices, en el generador de estos tests—
+        la sobre-lectura cae en bytes que existen y el fallo se esconde. Por eso
+        `test_accessor_entrelazado` nunca lo cogió.
+
+        Fallaba con un `ValueError` de numpy que no nombraba ni el atributo ni el
+        fichero. Es deuda de 5a, pero **el bump a 8 floats la empeoró**: la cola
+        necesaria pasó de 12 a 24 bytes, así que mallas entrelazadas pequeñas que
+        cargaban en 5b dejaron de cargar en 5c.
+        """
+        mesh = import_glb(_glb_entrelazado_al_final())
+        assert len(mesh.vertices) == 4
+        assert mesh.vertices.shape[1] == 8
+        assert float(mesh.vertices[1, 0]) == 1.0
+        assert float(mesh.vertices[0, 5]) == 1.0  # la normal z, leída entera
+
+    def test_el_tipo_de_asset_sigue_al_sufijo_y_no_al_persistido(self, proyecto) -> None:
+        """**Defecto 6.** `kind` solo se usaba al **construir** el registro, y se
+        persiste. Un `.glb` renombrado a `.png` con su `.meta` conservaba
+        `kind='mesh'` y `load()` devolvía **READY con un MeshAsset**: quien pidió
+        una textura por el sufijo se llevaba una malla, sin un aviso."""
+        origen = proyecto / "assets" / "cubo.glb"
+        origen.write_bytes(make_glb(1))
+        server = AssetServer(proyecto)
+        server.start()
+        try:
+            handle = server.load("assets/cubo.glb")
+            assert server.wait_until_ready(handle)
+            asset_id = handle.asset_id
+            server.stop()
+
+            # Renombrado a .png, con su .meta: es el mismo asset para la base de
+            # datos, pero el sufijo dice ahora que es una textura.
+            destino = proyecto / "assets" / "cubo.png"
+            origen.rename(destino)
+            (proyecto / "assets" / "cubo.glb.meta").rename(proyecto / "assets" / "cubo.png.meta")
+
+            server = AssetServer(proyecto)
+            server.start()
+            handle = server.load("assets/cubo.png")
+            server.wait_until_ready(handle)
+            assert server.database.get(asset_id).kind == "texture", (
+                "el tipo se quedó en el persistido y se cocinó con el cocinador equivocado"
+            )
+            # Y como un .glb no es un PNG, el asset falla RUIDOSAMENTE en vez de
+            # entregar una malla a quien pidió una textura.
+            assert handle.state is AssetState.FAILED
+        finally:
+            server.stop()
+
+    def test_un_compress_no_reconocido_no_se_ignora(self, proyecto) -> None:
+        """**Defecto 12.** `== "bc1"` convertía cualquier otro valor en «no
+        comprimir»: un typo dejaba la compresión apagada con 8× más téxeles y el
+        único síntoma era la memoria."""
+        fuente = proyecto / "assets" / "t.tga"
+        fuente.write_bytes(_tga_liso(8, (10, 20, 30)))
+        (proyecto / "assets" / "t.tga.meta").write_text(
+            json.dumps(
+                {"id": "11111111-2222-3333-4444-555555555555", "options": {"compress": "bc7"}}
+            ),
+            encoding="utf-8",
+        )
+        server = AssetServer(proyecto)
+        server.start()
+        try:
+            handle = server.load("assets/t.tga")
+            server.wait_until_ready(handle)
+            assert handle.state is AssetState.FAILED
+            assert "compress" in (handle.error or ""), handle.error
+        finally:
+            server.stop()
+
+    def test_una_recarga_rechazada_por_cola_llena_no_se_pierde(self, proyecto, monkeypatch) -> None:
+        """**Defecto 4, alto.** `_on_watch_result` daba por visto el contenido
+        nuevo **antes** de saber si el trabajo se encoló. Con la cola llena, el
+        vigilante no volvía a reportar ese hash nunca: la edición se perdía sin
+        excepción y sin log, y el handle se quedaba con el dato viejo."""
+        fuente = proyecto / "assets" / "m.glb"
+        fuente.write_bytes(make_glb(1))
+        server = AssetServer(proyecto)
+        server.start()
+        try:
+            handle = server.load("assets/m.glb")
+            assert server.wait_until_ready(handle)
+            server.watch(handle)
+            version = handle.version
+
+            # La cola rechaza mientras dure: es lo que hace un cambio de rama de
+            # git que toca más assets vigilados que `max_queue` (medido: 44 de
+            # 300 ediciones perdidas con el valor por defecto).
+            fuente.write_bytes(make_glb(4))
+            real = type(server._io).submit
+            monkeypatch.setattr(
+                type(server._io),
+                "submit",
+                lambda self, key, work, **k: (
+                    False if key != _WATCH_KEY else real(self, key, work, **k)
+                ),
+            )
+            for _ in range(40):
+                server.poll(budget_ms=5.0)
+                time.sleep(0.002)
+            monkeypatch.undo()
+
+            # El vigilante NO puede haber dado por visto ese contenido.
+            for _ in range(600):
+                server.poll(budget_ms=5.0)
+                if handle.version > version:
+                    break
+                time.sleep(0.002)
+            assert handle.version > version, "la edición se perdió: el vigilante la dio por vista"
+        finally:
+            server.stop()
+
+
+def _json_de(glb: bytes) -> bytes:
+    largo = struct.unpack_from("<I", glb, 12)[0]
+    return glb[20 : 20 + largo]
+
+
+def _con_json(glb: bytes, crudo: dict) -> bytes:
+    """Reconstruye un .glb con otro chunk JSON, manteniendo el binario."""
+    largo = struct.unpack_from("<I", glb, 12)[0]
+    binario = glb[20 + largo :]
+    js = json.dumps(crudo).encode()
+    js += b" " * (-len(js) % 4)
+    total = 12 + 8 + len(js) + len(binario)
+    return (
+        struct.pack("<4sII", b"glTF", 2, total)
+        + struct.pack("<I4s", len(js), b"JSON")
+        + js
+        + binario
+    )
+
+
+def _glb_entrelazado_al_final() -> bytes:
+    """Un .glb válido cuyo bufferView entrelazado es el ÚLTIMO del binario.
+
+    Es la disposición que destapa la sobre-lectura: el accessor de NORMAL empieza
+    12 bytes dentro del stride, así que pedir `stride*count` se sale por 24 bytes
+    y no hay nada detrás que lo tape.
+    """
+    pos = np.array(
+        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)], dtype=np.float32
+    )
+    nrm = np.tile(np.array([(0.0, 0.0, 1.0)], dtype=np.float32), (4, 1))
+    idx = np.array([0, 1, 2, 0, 2, 3], dtype=np.uint16)
+    entrelazado = np.empty((4, 6), dtype=np.float32)
+    entrelazado[:, :3] = pos
+    entrelazado[:, 3:] = nrm
+    blob = idx.tobytes() + entrelazado.tobytes()  # los vértices, AL FINAL
+    gltf = {
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": len(blob)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": idx.nbytes},
+            {
+                "buffer": 0,
+                "byteOffset": idx.nbytes,
+                "byteLength": entrelazado.nbytes,
+                "byteStride": 24,
+            },
+        ],
+        "accessors": [
+            {"bufferView": 1, "byteOffset": 0, "componentType": 5126, "count": 4, "type": "VEC3"},
+            {"bufferView": 1, "byteOffset": 12, "componentType": 5126, "count": 4, "type": "VEC3"},
+            {"bufferView": 0, "componentType": 5123, "count": len(idx), "type": "SCALAR"},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2}]}],
+    }
+    js = json.dumps(gltf).encode()
+    js += b" " * (-len(js) % 4)
+    total = 12 + 8 + len(js) + 8 + len(blob)
+    return (
+        struct.pack("<4sII", b"glTF", 2, total)
+        + struct.pack("<I4s", len(js), b"JSON")
+        + js
+        + struct.pack("<I4s", len(blob), b"BIN\x00")
+        + blob
+    )
+
+
+def _tga_liso(lado: int, color: tuple[int, int, int]) -> bytes:
+    cabecera = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, lado, lado, 24, 0x20)
+    r, g, b = color
+    return cabecera + bytes([b, g, r]) * (lado * lado)

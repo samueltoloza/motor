@@ -298,6 +298,24 @@ class WgpuRenderPass(RenderPass):
         self._frame.calls += 1
 
 
+def _destino(target) -> tuple[WgpuTexture, TextureViewDesc]:
+    """Normaliza el destino de un attachment a ``(textura, vista)``.
+
+    El diseño (textures-v1.md §6) exige literalmente que «los attachments dejen
+    de consumir ``texture.view``», porque una vista de **todos** los mips **no es
+    renderizable** —wgpu la rechaza con «more than one mipmap level»— y porque
+    con varias capas no hay forma de elegir a cuál se dibuja. Se ensanchó
+    ``create_bind_group`` y este lado se quedó sin ensanchar, así que ``view_of``
+    era inalcanzable desde un attachment y el comentario de ``WgpuTexture``
+    afirmaba lo contrario de lo que hacía el código.
+
+    Sin vista explícita se toma **un solo nivel**, que es lo único renderizable.
+    """
+    if isinstance(target, tuple):
+        return target
+    return target, TextureViewDesc(mip_level_count=1, array_layer_count=1)
+
+
 class WgpuFrame(Frame):
     __slots__ = (
         "_acquire_wait",
@@ -365,11 +383,12 @@ class WgpuFrame(Frame):
                 self.backbuffer  # noqa: B018 — fuerza la adquisición perezosa
                 view = self._surface_view
             else:
-                if att.target.format.is_depth:
+                textura, vista = _destino(att.target)
+                if textura.format.is_depth:
                     raise RhiValidationError(
-                        f"ColorAttachment con textura de profundidad ({att.target.format.name})"
+                        f"ColorAttachment con textura de profundidad ({textura.format.name})"
                     )
-                view = att.target.view
+                view = textura.view_of(vista)
             color_attachments.append(
                 {
                     "view": view,
@@ -381,12 +400,13 @@ class WgpuFrame(Frame):
 
         depth_attachment = None
         if depth is not None:
-            if not depth.texture.format.is_depth:
+            textura_z, vista_z = _destino(depth.texture)
+            if not textura_z.format.is_depth:
                 raise RhiValidationError(
-                    f"DepthAttachment con textura de color ({depth.texture.format.name})"
+                    f"DepthAttachment con textura de color ({textura_z.format.name})"
                 )
             depth_attachment = {
-                "view": depth.texture.view,
+                "view": textura_z.view_of(vista_z),
                 "depth_load_op": depth.load.value,
                 "depth_store_op": depth.store.value,
                 "depth_clear_value": depth.clear_value,
@@ -872,11 +892,20 @@ class WgpuGraphicsContext(GraphicsContext):
             )
         ancho = max(texture.width >> mip_level, 1)
         alto = max(texture.height >> mip_level, 1)
+        # El tamaño FÍSICO de un nivel en un formato de bloque se redondea
+        # ARRIBA al bloque, no solo cuando el nivel es menor que un bloque. Un
+        # nivel de 6×6 ocupa 8×8 físicos, y declarar (8,8) —la única forma de
+        # escribirlo— era rechazado por «se sale del nivel» mientras que
+        # declarar (6,6) lo rechazaba el filtro de múltiplo de bloque: el nivel
+        # quedaba **inescribible por las dos vías**, y con él toda textura
+        # comprimida que no fuera potencia de dos (640×480, 1920×1080…).
+        # Verificado que no es una limitación de wgpu: la llamada nativa acepta
+        # (8,8,1) sobre ese nivel. En formatos sin bloque, bw=bh=1 y estas dos
+        # líneas son la identidad.
+        ancho_fisico = ((ancho + bw - 1) // bw) * bw
+        alto_fisico = ((alto + bh - 1) // bh) * bh
         if size is None:
-            # Alineado a bloque: en BC el tamaño FÍSICO de un nivel se redondea
-            # al bloque, así que declarar el extent lógico (2×2, 1×1) falla con
-            # «Copy width is not a multiple of block width».
-            size = (max(ancho, bw), max(alto, bh), 1)
+            size = (ancho_fisico, alto_fisico, 1)
         ancho_copia, alto_copia, capas = size
         if ancho_copia <= 0 or alto_copia <= 0 or capas <= 0:
             raise RhiValidationError(f"extent de copia inválido {size}")
@@ -884,9 +913,10 @@ class WgpuGraphicsContext(GraphicsContext):
             raise RhiValidationError(
                 f"extent {ancho_copia}x{alto_copia} no es múltiplo del bloque {bw}x{bh}"
             )
-        if origin[0] + ancho_copia > max(ancho, bw) or origin[1] + alto_copia > max(alto, bh):
+        if origin[0] + ancho_copia > ancho_fisico or origin[1] + alto_copia > alto_fisico:
             raise RhiValidationError(
-                f"origen {origin} + extent {size} se sale del nivel {mip_level} ({ancho}x{alto})"
+                f"origen {origin} + extent {size} se sale del nivel {mip_level} "
+                f"({ancho}x{alto}, físico {ancho_fisico}x{alto_fisico})"
             )
         if origin[2] + capas > texture.array_layers:
             raise RhiValidationError(

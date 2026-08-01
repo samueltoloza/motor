@@ -141,6 +141,7 @@ class AssetDatabase:
         if existing_id is not None:
             existente = self._by_id[existing_id]
             existente.options = options
+            self._refrescar_kind(existente, kind)
             return existente
 
         record = self._by_id.get(asset_id)
@@ -161,8 +162,35 @@ class AssetDatabase:
             record = AssetRecord(asset_id=asset_id, source=rel, kind=kind)
             self._by_id[asset_id] = record
         record.options = options
+        self._refrescar_kind(record, kind)
         self._by_source[rel] = asset_id
         return record
+
+    def _refrescar_kind(self, record: AssetRecord, kind: str) -> None:
+        """El tipo del registro sigue al que pide el llamante, no al persistido.
+
+        ``kind`` solo se usaba al **construir** un registro nuevo, y se persiste
+        en `assets.json`. Dos consecuencias, las dos medidas:
+
+        - un `.glb` renombrado a `.png` (con su `.meta`) se resolvía por la rama
+          de movimiento conservando `kind='mesh'`, y `load('cubo.png')` devolvía
+          **READY con un `MeshAsset`**: quien pidió una textura por el sufijo se
+          llevaba una malla, sin un solo aviso, y el fallo aparecía lejos.
+        - una sola llamada equivocada a `load(p, kind='mesh')` sobre un `.png`
+          fijaba `kind='mesh'` en `assets.json` **para siempre**: el llamante
+          correcto no conseguía cargarla nunca más, ni reiniciando, y no había
+          API para corregirlo salvo borrar la base de datos a mano.
+
+        Al cambiar el tipo, el cocinado anterior deja de ser válido: es de otro
+        formato. Se olvida para que se re-cocine en vez de leerse con el lector
+        equivocado.
+        """
+        if record.kind == kind:
+            return
+        _log.info("asset %s cambia de tipo: %s → %s", record.source, record.kind, kind)
+        record.kind = kind
+        record.cooked = ""
+        record.content_hash = ""
 
     def get(self, asset_id: AssetId) -> AssetRecord:
         record = self._by_id.get(asset_id)

@@ -5,7 +5,6 @@ todo el módulo: **el hilo principal solo publica; el IOThread solo produce**
 (docs/design/assets-v1.md §3–§5).
 """
 
-import contextlib
 import os
 import time
 from dataclasses import dataclass
@@ -52,6 +51,32 @@ def _version_cocinador(kind: str) -> int:
     return MESH_VERSION if kind == "mesh" else TEXTURE_VERSION
 
 
+# Valores admitidos de la opción `compress` del `.meta`.
+_COMPRESIONES = {None: False, "none": False, "bc1": True}
+
+
+def _quiere_bc1(source: str, options: dict) -> bool:
+    """Traduce la opción `compress` del `.meta`, **rechazando lo que no entiende**.
+
+    Un `== "bc1"` a secas convertía cualquier otro valor en «no comprimir», así
+    que un typo (`bc7`, `BC1`, `true`) dejaba la compresión apagada con **8× más
+    téxeles** y sin un solo aviso: el único síntoma era la memoria. El `.meta` es
+    un fichero que el diseño invita a editar a mano, y este módulo ya declara en
+    otro sitio que un fallo cuyo único síntoma sea la memoria es inaceptable.
+
+    Se evalúa **dentro del trabajo del IOThread**, no al encolarlo: así un typo
+    deja ese asset en FAILED con su mensaje, en vez de tumbar el `poll` del
+    frame o el `load` de quien no tiene nada que ver.
+    """
+    valor = options.get("compress")
+    if valor not in _COMPRESIONES:
+        raise AssetError(
+            f"{source}: compress={valor!r} no se reconoce. "
+            f"Valores admitidos: {', '.join(repr(v) for v in _COMPRESIONES if v is not None)}."
+        )
+    return _COMPRESIONES[valor]
+
+
 def _kind_of(source: Path | str) -> str:
     sufijo = Path(source).suffix.lower()
     kind = _KIND_POR_SUFIJO.get(sufijo)
@@ -80,9 +105,11 @@ _WATCH_KEY = "\x00watch\x00"
 _Hint = tuple[int, int]
 
 
-def _barrido(trabajo: list[tuple[str, str, _Hint | None]]) -> list[tuple[str, _Hint, str]]:
+def _barrido(
+    trabajo: list[tuple[str, str, _Hint | None]], basura: tuple[str, ...] = ()
+) -> tuple[list[tuple[str, _Hint, str]], list[str]]:
     """Corre EN EL IOThread: hace stat de todos los vigilados y hashea los que
-    cambiaron. Devuelve solo lo que cambió.
+    cambiaron. Devuelve lo que cambió y qué basura consiguió borrar.
 
     Está aquí, y no en el hilo del frame, porque ``os.stat`` cuesta en Windows
     **37,6–40,4 µs de mediana** con una cola larguísima: **p99 187–232 µs y max
@@ -120,7 +147,23 @@ def _barrido(trabajo: list[tuple[str, str, _Hint | None]]) -> list[tuple[str, _H
             cambios.append((asset_id, hint, content_hash(Path(ruta))))
         except OSError:
             continue
-    return cambios
+
+    # Los cocinados obsoletos se borran AQUÍ y no en el hilo del frame, por la
+    # misma razón que el resto del barrido: es I/O. Y se reintentan barrido tras
+    # barrido porque en Windows el primer intento falla casi siempre — el
+    # consumidor todavía tiene el memmap del asset anterior cuando `poll`
+    # publica el nuevo, así que `unlink` da WinError 32. Medido: 5 de 5 fallidos
+    # y `.motor/cooked` creciendo un fichero por recarga durante toda la sesión.
+    borrados = []
+    for ruta in basura:
+        try:
+            Path(ruta).unlink()
+            borrados.append(ruta)
+        except FileNotFoundError:
+            borrados.append(ruta)  # ya no está: fuera de la lista igualmente
+        except OSError:
+            continue  # sigue mapeado; se reintenta en el próximo barrido
+    return cambios, borrados
 
 
 @dataclass(slots=True, frozen=True)
@@ -167,6 +210,7 @@ class AssetServer:
     """
 
     __slots__ = (
+        "_basura",
         "_bytes_loaded",
         "_db",
         "_handles",
@@ -192,6 +236,10 @@ class AssetServer:
         self._io = IOThread(max_queue=max_queue)
         self._handles: dict[str, Handle] = {}
         self._pending: set[str] = set()
+        # Cocinados obsoletos que todavía no se han podido borrar: en Windows
+        # el consumidor suele tener el memmap vivo cuando `poll` publica el
+        # reemplazo, así que el borrado se reintenta desde el IOThread.
+        self._basura: set[str] = set()
         self._watch: dict[str, str] = {}  # asset_id → hash visto por el vigilante
         self._watch_paths: dict[str, str] = {}  # ruta absoluta resuelta una vez
         self._watch_hint: dict[str, tuple[int, int]] = {}  # (tamaño, mtime): pista barata
@@ -262,22 +310,26 @@ class AssetServer:
         return borrados
 
     def _descartar_cocinado(self, cooked_rel: str, asset_id: str) -> None:
-        """Borra el cocinado que acaba de quedar obsoleto, si nadie lo usa.
+        """Marca para borrado el cocinado que acaba de quedar obsoleto.
 
-        El docstring de ``_prune_cooked`` afirmaba que hacía falta esperar al
-        arranque porque «un fichero ya mapeado no se puede borrar en Windows».
-        Es cierto del cocinado **vigente** (``PermissionError``), pero **falso
-        de los huérfanos**, que es justo el único caso que hay que tocar aquí:
-        medido, 5 de 5 y 8 de 8 se borran en caliente sin dañar el handle vivo.
+        **No borra aquí.** El docstring anterior afirmaba que los huérfanos sí
+        se pueden borrar en caliente («5 de 5 y 8 de 8»), y eso solo es cierto
+        cuando **nadie sujeta el asset publicado**. Con un consumidor real —una
+        `MaterialTable`, o cualquiera que guarde lo que `snapshot()` le dio— el
+        memmap del `.mtex` anterior sigue vivo en el instante del `poll`, porque
+        `Engine.step` publica *antes* de que las features extraigan. No es una
+        carrera: es determinista, 5 de 5, y `.motor/cooked` crecía un fichero
+        por recarga durante toda la sesión.
+
+        Así que se encola y lo intenta el barrido, en el IOThread, tantas veces
+        como haga falta. La poda del arranque sigue siendo la red final.
         """
         if not cooked_rel:
             return
         for otro in self._db.records():
             if otro.asset_id != asset_id and otro.cooked == cooked_rel:
                 return  # compartido por contenido: no es basura
-        # Todavía mapeado: se lo llevará la poda del próximo arranque.
-        with contextlib.suppress(OSError):
-            (self._db.root / cooked_rel).unlink()
+        self._basura.add(str(self._db.root / cooked_rel))
 
     def stop(self) -> None:
         """Se llama ANTES de cerrar features y GPU: pueden tener handles vivos."""
@@ -328,12 +380,18 @@ class AssetServer:
         self._submit(record, handle, priority=priority)
         return handle
 
-    def _submit(self, record: AssetRecord, handle: Handle, *, priority: int) -> None:
+    def _submit(self, record: AssetRecord, handle: Handle, *, priority: int) -> bool:
+        """Encola el cocinado. Devuelve si el IOThread lo aceptó.
+
+        El booleano no es decorativo: el llamante que ya ha dado por vista una
+        edición tiene que saber si el trabajo entró, o la pierde en silencio.
+        """
         root = self._db.root
         source_rel = record.source
         asset_id = record.asset_id
         kind = record.kind
-        comprimir = record.options.get("compress") == "bc1"
+        # Copia: el trabajo corre en otro hilo y el registro es mutable.
+        opciones = dict(record.options)
         self._seq[asset_id] = seq = self._seq.get(asset_id, 0) + 1
 
         def work() -> _Cooked:
@@ -352,6 +410,7 @@ class AssetServer:
             por contenido sale gratis.
             """
             source = root / source_rel
+            comprimir = _quiere_bc1(source_rel, opciones)
             digest = content_hash(source)
             version, sufijo = _version_cocinador(kind), _SUFIJO_COCINADO[kind]
             # En la clave va TODO lo que determina el contenido cocinado: la
@@ -380,8 +439,9 @@ class AssetServer:
         if self._io.submit(asset_id, work, priority=priority):
             handle._mark(AssetState.LOADING)
             self._pending.add(asset_id)
-        else:
-            handle._mark(AssetState.REJECTED, "cola de IO llena")
+            return True
+        handle._mark(AssetState.REJECTED, "cola de IO llena")
+        return False
 
     # -- integración por frame --------------------------------------------
 
@@ -406,7 +466,9 @@ class AssetServer:
             if result.key == _WATCH_KEY:
                 self._watch_scan_inflight = False
                 if not (result.error or result.cancelled):
-                    for asset_id, hint, digest in result.value:
+                    cambios, borrados = result.value
+                    self._basura.difference_update(borrados)
+                    for asset_id, hint, digest in cambios:
                         self._watch_hint[asset_id] = hint
                         self._on_watch_result(asset_id, digest)
                 continue
@@ -507,9 +569,10 @@ class AssetServer:
         # el vigilante MUERTO para el resto del proceso, sin excepción, sin log
         # y sin que ningún estado lo delatara: el hot reload —el titular de
         # esta fase— dejaba de funcionar en silencio.
+        basura = tuple(self._basura)
         if not self._io.submit(
             _WATCH_KEY,
-            lambda t=trabajo: _barrido(t),
+            lambda t=trabajo, b=basura: _barrido(t, b),
             priority=200,  # la vigilancia jamás adelanta a una carga real
         ):
             self._watch_scan_inflight = False
@@ -529,15 +592,30 @@ class AssetServer:
             self._watch_seen[asset_id] = (current, times + 1 if seen_hash == current else 1)
             return
         self._watch_seen.pop(asset_id, None)
-        self._watch[asset_id] = current
         record = self._db.get(asset_id)
-        record.content_hash = ""  # fuerza el re-cocinado
         handle = self._handles.get(asset_id)
         if handle is None:
+            self._watch[asset_id] = current
             return
-        self._reloads += 1
         _log.info("asset modificado, recargando: %s", record.source)
-        self._submit(record, handle, priority=10)
+        # El vigilante NO da por visto el contenido nuevo hasta que el trabajo
+        # está encolado. Al revés —que es como estaba— un rechazo por cola llena
+        # dejaba a `_watch` creyendo que ya conocía ese hash, así que no lo
+        # volvía a reportar: esa edición se perdía **sin excepción y sin log**,
+        # y el handle se quedaba con el dato viejo. Es el mismo fallo que el
+        # barrido ya tenía corregido veinte líneas más arriba, y al submit de la
+        # recarga se le había quedado sin poner. Alcanzable con el `max_queue`
+        # por defecto: un cambio de rama que toque más de 256 assets vigilados
+        # perdió 44 de 300 ediciones, medido.
+        record.content_hash = ""  # fuerza el re-cocinado
+        if not self._submit(record, handle, priority=10):
+            _log.warning(
+                "cola de IO llena: la recarga de %s se reintentará en el próximo barrido",
+                record.source,
+            )
+            return
+        self._watch[asset_id] = current
+        self._reloads += 1
         for dependent in self._db.dependents_of(asset_id):
             dep_handle = self._handles.get(dependent)
             if dep_handle is not None:

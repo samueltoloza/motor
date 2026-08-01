@@ -465,3 +465,116 @@ class TestRenderOffscreen:
         with pytest.raises(RhiValidationError, match="color"):
             frame.render_pass(colors=(), depth=DepthAttachment(texture=color))
         frame.finish()
+
+
+# ---------------------------- regresiones de la revisión adversarial de 5c
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestRegresionesAdversariales5c:
+    def test_los_niveles_de_bloque_no_multiplos_de_cuatro_son_escribibles(self, gfx) -> None:
+        """**Defecto 2, crítico.** El límite del extent se calculaba con
+        ``max(ancho, bw)``, que solo redondea cuando el nivel es MENOR que un
+        bloque.
+
+        Un nivel de 6×6 lógicos ocupa 8×8 físicos: declarar (8,8) se rechazaba
+        por «se sale del nivel» y declarar (6,6) por no ser múltiplo de bloque.
+        El nivel quedaba **inescribible por las dos vías**, y con él toda textura
+        comprimida que no fuese potencia de dos (640×480, 1920×1080…). No es una
+        limitación de wgpu: la llamada nativa acepta ese extent.
+        """
+        tex = gfx.create_texture(
+            width=12,
+            height=12,
+            format=TextureFormat.BC1_RGBA_UNORM,
+            usage=TextureUsage.SAMPLED | TextureUsage.COPY_DST,
+            mip_levels=3,  # 12×12, 6×6, 3×3
+            label="npot-bc1",
+        )
+        # Nivel 1: 6×6 lógicos → 8×8 físicos → 2×2 bloques de 8 B.
+        gfx.write_texture(
+            tex,
+            np.zeros(2 * 2 * 8, dtype=np.uint8),
+            bytes_per_row=2 * 8,
+            mip_level=1,
+            size=(8, 8, 1),
+        )
+        # Y con `size=None` la RHI tiene que calcular ese mismo extent físico.
+        gfx.write_texture(tex, np.zeros(2 * 2 * 8, dtype=np.uint8), mip_level=1)
+        # El nivel 2 (3×3 → 4×4 físicos) es el caso que ya funcionaba.
+        gfx.write_texture(tex, np.zeros(8, dtype=np.uint8), mip_level=2)
+        tex.destroy()
+
+    def test_un_attachment_puede_elegir_nivel_y_capa(self, gfx) -> None:
+        """**Defecto 11.** Los attachments consumían ``texture.view`` —la vista
+        de TODOS los mips—, que **no es renderizable**.
+
+        El diseño (textures-v1.md §6) exige que dejen de hacerlo; se ensanchó
+        ``create_bind_group`` y este lado se quedó sin ensanchar, así que
+        ``view_of`` era inalcanzable desde un attachment y el comentario del
+        backend afirmaba lo contrario de lo que hacía el código. Cerraba la
+        generación de mipmaps en GPU, los shadow maps por capa y el post-proceso
+        por nivel.
+        """
+        from engine.rhi import TextureViewDesc, ViewDimension
+
+        con_mips = gfx.create_texture(
+            width=8,
+            height=8,
+            format=TextureFormat.RGBA8_UNORM,
+            usage=TextureUsage.RENDER_TARGET | TextureUsage.COPY_SRC,
+            mip_levels=4,
+            label="target-con-mips",
+        )
+        # Sin vista explícita: un solo nivel, que es lo único renderizable.
+        frame = gfx.begin_frame()
+        frame.render_pass(
+            colors=(ColorAttachment(target=con_mips, clear_value=(1.0, 0.0, 0.0, 1.0)),),
+            label="nivel-0",
+        ).end()
+        frame.finish()
+
+        # Y con vista explícita se elige el nivel: es lo que hace posible
+        # generar mipmaps dibujando de un nivel al siguiente.
+        frame = gfx.begin_frame()
+        frame.render_pass(
+            colors=(
+                ColorAttachment(
+                    target=(con_mips, TextureViewDesc(base_mip_level=2, mip_level_count=1)),
+                    clear_value=(0.0, 1.0, 0.0, 1.0),
+                ),
+            ),
+            label="nivel-2",
+        ).end()
+        frame.finish()
+        con_mips.destroy()
+
+        # Lo mismo por capas: un render target de array puede elegir a cuál
+        # dibuja, que antes no se podía expresar.
+        capas = gfx.create_texture(
+            width=8,
+            height=8,
+            format=TextureFormat.RGBA8_UNORM,
+            usage=TextureUsage.RENDER_TARGET,
+            array_layers=2,
+            label="target-por-capas",
+        )
+        frame = gfx.begin_frame()
+        frame.render_pass(
+            colors=(
+                ColorAttachment(
+                    target=(
+                        capas,
+                        TextureViewDesc(
+                            base_array_layer=1,
+                            array_layer_count=1,
+                            dimension=ViewDimension.D2,
+                        ),
+                    ),
+                ),
+            ),
+            label="capa-1",
+        ).end()
+        frame.finish()
+        capas.destroy()

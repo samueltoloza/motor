@@ -159,7 +159,15 @@ class BackbufferTarget:
 
 @dataclass(slots=True, frozen=True, kw_only=True)
 class ColorAttachment:
-    target: Texture | BackbufferTarget
+    """Un destino de color. El par ``(textura, vista)`` elige nivel y capa.
+
+    Sin vista, se dibuja sobre **un solo nivel y una sola capa**: una vista de
+    todos los mips no es renderizable, así que «la textura entera» no es un
+    destino expresable. El par es lo que hace posibles la generación de mipmaps
+    en GPU, los shadow maps por capa y el post-proceso por nivel.
+    """
+
+    target: Texture | BackbufferTarget | tuple[Texture, TextureViewDesc]
     load: LoadOp = LoadOp.CLEAR
     clear_value: ClearColor = (0.0, 0.0, 0.0, 1.0)
     store: StoreOp = StoreOp.STORE
@@ -167,7 +175,7 @@ class ColorAttachment:
 
 @dataclass(slots=True, frozen=True, kw_only=True)
 class DepthAttachment:
-    texture: Texture
+    texture: Texture | tuple[Texture, TextureViewDesc]
     load: LoadOp = LoadOp.CLEAR
     clear_value: float = 1.0
     store: StoreOp = StoreOp.STORE

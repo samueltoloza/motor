@@ -1,7 +1,6 @@
 # Informe de Fase 5c — Texturas, materiales y el bump de formato de vértice
 
-**Fecha:** 2026-07-31 · **Estado:** implementación cerrada; **pendiente la
-revisión adversarial** (paso 4 del proceso).
+**Fecha:** 2026-07-31 · **Estado:** cerrada (revisión adversarial incluida).
 Máquina de referencia: i7-1065G7 + Iris Plus, Windows 10, CPython 3.14.6.
 Deriva térmica **no controlada**: máquina pasiva, corridas seguidas; los rangos
 publicados llevan ese ruido dentro (Constitución §4.1).
@@ -218,8 +217,99 @@ la subida desde un hilo distinto del principal; y el reparto exacto de los
 
 ## 11. Tests
 
-**244 tests con `--hardware`**, ruff y formato limpios. Los once nuevos de
+**264 tests con `--hardware`**, ruff y formato limpios. Los once nuevos de
 `test_materiales.py` cubren los criterios 1 y 2 por píxeles, las clases de
 tamaño, el crecimiento con re-subida, el troceado por presupuesto y los dos modos
 de fallo que **no pueden matar el frame** (quedarse sin clases, y que el error se
 registre una vez y no en cada frame).
+
+## 12. La revisión adversarial
+
+13 agentes: 6 lentes independientes, refutación **cruzada** (los hallazgos de
+cada lente los verifica un agente distinto del que los encontró, con sesgo
+«refutado si hay duda») y síntesis. 23 hallazgos brutos → **12 defectos
+confirmados**, 10 exagerados y 1 refutado. **Los 23 traían reproductor
+ejecutado**: ninguno se aceptó por razonamiento.
+
+**Cinco de los doce estaban en `materials.py`, escrito el mismo día**, y los dos
+críticos también. Es exactamente para lo que existe el paso.
+
+### Los dos críticos
+
+**`_crecer_clase` re-subía el asset *vigente* de cada ocupante, no el que estaba
+en la capa.** Lo introduje al arreglar el RSS: la segunda pasada de `sync()`
+deja el asset nuevo en todos los slots recargados, así que al crecer se
+re-encolaba un asset de otro tamaño dentro del array viejo. Bastaban **dos**
+texturas re-exportadas con cambio de tamaño entre dos frames. Y lo grave no era
+que lanzase, sino que `_pendientes.pop(0)` solo corría al completar la subida:
+la envenenada **nunca salía de la cola** y `extract()` fallaba en todos los
+frames siguientes. El bucle de render muerto, no un frame.
+
+*Corrección:* el asset se ancla a la capa (`_Ocupante`), no se lee del slot. Y
+`_crecer_clase` pasa a ser transaccional: nada se publica, se destruye ni se
+descarta hasta que todas las re-subidas están preparadas.
+
+**`write_texture` hacía inescribible todo nivel de mip de formato de bloque con
+tamaño lógico ≥4 no múltiplo de 4.** El límite se calculaba con
+`max(ancho, bw)`, que solo redondea cuando el nivel es *menor* que un bloque. Un
+nivel de 6×6 ocupa 8×8 físicos: declarar (8,8) se rechazaba por «se sale del
+nivel» y (6,6) por no ser múltiplo de bloque — **inescribible por las dos vías**.
+Consecuencia: cualquier material BC1 que no fuese potencia de dos moría
+(640×480, 1920×1080). Los tests no lo cogían porque usan 128×128. Verificado que
+no era limitación de wgpu: la llamada nativa acepta ese extent.
+
+### Los demás
+
+| # | Defecto | Fichero | Cómo falla |
+|---|---|---|---|
+| 3 | `_crecer_clase` no era atómico: un fallo a mitad dejaba en **negro permanente** a materiales que nadie tocó, y el log culpaba al equivocado | `materials.py` | sin excepción |
+| 4 | Un `_submit` rechazado por cola llena daba la edición por vista: se perdía (44 de 300 medidas) | `server.py` | sin excepción ni log |
+| 5 | `extensionsRequired` no se miraba: un `.glb` con Draco importaba como **malla de ceros con handle READY**, y se cocinaba así | `gltf.py` | sin excepción ni log |
+| 6 | `register()` no refrescaba `kind`: un `.glb` renombrado a `.png` devolvía READY con un `MeshAsset`, y un `kind` equivocado se persistía **sin forma de corregirlo** | `database.py` | sin excepción |
+| 7 | `read_accessor` sobre-leía `byteOffset` bytes; y no respetaba `byteLength`, así que un `count` excesivo leía del bufferView vecino | `gltf.py` | con y sin excepción |
+| 8 | `_descartar_cocinado` no borraba nada con un consumidor vivo: `.motor/cooked` crecía un fichero por recarga durante toda la sesión | `server.py` | sin excepción ni log |
+| 9 | `_capacidad_para` no contaba a los que recargan cambiando de tamaño: la patología de +26,2 MiB volvía por la puerta de la recarga | `materials.py` | sin excepción |
+| 10 | El techo real de capas no era `MAX_LAYERS` sino el del primer lote, y el mensaje mentía; además una recarga que no cabía tiraba su capa válida | `materials.py` | sin excepción |
+| 11 | Los attachments consumían `texture.view` (todos los mips), **al revés de lo que el diseño exige**: `view_of` era inalcanzable desde un attachment | `_wgpu.py` | con excepción, tarde |
+| 12 | Un `compress` no reconocido en el `.meta` se ignoraba: typo → 8× más téxeles y el único síntoma era la memoria | `server.py` | sin excepción |
+
+**Nueve de los doce fallan sin lanzar nada.** Es el patrón de este proyecto y la
+razón de que la lente de «fallos silenciosos» siga siendo la más rentable.
+
+### Atribución honesta
+
+Tres no son de esta fase. El **7** es deuda de 5a, pero **el bump 6→8 la empeoró
+de forma medible**: la cola necesaria pasó de 12 a 24 bytes, así que mallas
+entrelazadas que cargaban en 5b dejaron de cargar en 5c. El **5** y el **6** son
+preexistentes. Los otros nueve son míos, y siete de ellos nacieron en el commit
+de materiales.
+
+### Verificación de las correcciones
+
+**20 tests nuevos**, y ninguno se dio por bueno con «los tests pasan»: los 14 de
+regresión se ejecutaron contra un *worktree* del commit anterior y **los 14
+fallan allí**, cada uno con el síntoma que el defecto describe. Dos de ellos no
+reproducían en su primera versión —el del crítico nº 1 y el colateral del nº 10—
+y hubo que rehacerlos: un test de regresión que pasa con el código roto no es un
+test, es un adorno.
+
+264 tests con `--hardware`.
+
+### Lo que la revisión NO cubrió
+
+Declarado por las propias lentes, porque un recorte silencioso se lee como
+cobertura completa:
+
+- **Nadie corrió la suite completa** durante la revisión (contención de GPU entre
+  seis revisores en paralelo). La suite sí se corrió al aplicar las correcciones.
+- **El troceado en formatos de bloque no está verificado por píxeles**, y todas
+  las texturas de prueba eran de **color liso**: un desfase de fila dentro de una
+  capa habría sido invisible. Es el punto ciego más serio y sigue abierto.
+- **BC5 y BC7 no se crearon nunca en GPU.** El arreglo del crítico nº 2 les
+  aplica por construcción, no por ejecución.
+- No se probó el hot reload de **código** contra los componentes de esta fase, ni
+  `read_texture` sobre arrays o mips, ni la rama `comparison` del internado.
+- Hipótesis declaradas y no ejecutadas: el temporal de nombre fijo de
+  `write_mesh`/`write_texture_asset` con dos cocinados concurrentes del mismo
+  destino, y `_descartar_cocinado` borrando el cocinado **vigente** en POSIX
+  (en Windows no se pudo convertir en daño observable).

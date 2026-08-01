@@ -112,14 +112,33 @@ def read_accessor(gltf: dict, binary: memoryview, index: int) -> np.ndarray:
     element = np.dtype(dtype).itemsize * components
     stride = view_desc.get("byteStride") or element
 
+    # Un accessor no puede leer fuera de SU bufferView. Sin esta comprobación,
+    # un `count` excesivo leía del bufferView vecino y devolvía geometría de
+    # otro atributo **sin error ninguno**.
+    fin_vista = view_desc.get("byteOffset", 0) + view_desc.get("byteLength", len(binary))
+    necesarios = stride * (count - 1) + element if count else 0
+    if base + necesarios > min(fin_vista, len(binary)):
+        raise AssetError(
+            f"accessor {index}: pide {necesarios} B desde {base} y su bufferView acaba "
+            f"en {fin_vista} (binario de {len(binary)} B)"
+        )
+
     if stride == element:
         flat = np.frombuffer(binary, dtype=dtype, count=count * components, offset=base)
         out = flat.reshape(count, components).copy()
     else:
         # Entrelazado: se recorre con el salto declarado y se compacta.
-        raw = np.frombuffer(binary, dtype=np.uint8, count=stride * count, offset=base)
-        out = raw.reshape(count, stride)[:, :element].copy().view(dtype)
-        out = out.reshape(count, components)
+        #
+        # Se leen `stride*(count-1) + element` bytes, **no `stride*count`**: el
+        # último elemento no arrastra su relleno, y pedirlo de más hacía fallar
+        # con `ValueError: buffer is smaller than requested size` a ficheros
+        # perfectamente válidos — los que tienen el bufferView de vértices al
+        # final del binario. El bump a 8 floats lo empeoró: la cola necesaria
+        # pasó de 12 a 24 bytes, así que mallas entrelazadas pequeñas que
+        # cargaban en 5b dejaban de cargar en 5c.
+        raw = np.frombuffer(binary, dtype=np.uint8, count=necesarios, offset=base)
+        filas = np.arange(count)[:, None] * stride + np.arange(element)[None, :]
+        out = raw[filas].copy().view(dtype).reshape(count, components)
     return np.ascontiguousarray(out)
 
 
@@ -158,9 +177,33 @@ def _read_uv(gltf: dict, binary: memoryview, attributes: dict, n: int) -> np.nda
     return (crudo.astype(np.float32) / divisor).astype(np.float32, copy=False)
 
 
+def _check_extensions(gltf: dict) -> None:
+    """`extensionsRequired` significa «si no sabes esto, NO cargues».
+
+    El motor no implementa ninguna, así que cualquiera es motivo de rechazo. Sin
+    esto, un `.glb` con `KHR_draco_mesh_compression` —lo que produce
+    `gltf-pipeline` por defecto y lo que descarga medio internet— trae los
+    accessors de POSITION y NORMAL **sin `bufferView`**, porque la geometría vive
+    en el bloque Draco. `read_accessor` caía entonces en su rama de «accessor
+    vacío: ceros por spec» y el importador publicaba un `MeshAsset` con el número
+    correcto de vértices, un `triangle_count` plausible y **todo a 0.0**, con el
+    handle en READY, sin una sola línea de log, y escribiendo esa malla de ceros
+    en la caché cocinada. Lo mismo con `KHR_mesh_quantization`, que además
+    explica las posiciones a 32.767: la des-normalización que la spec exige solo
+    tiene sentido con esa extensión soportada.
+    """
+    requeridas = gltf.get("extensionsRequired") or ()
+    if requeridas:
+        raise AssetError(
+            f"el glb exige extensiones que v1 no implementa: {', '.join(requeridas)}. "
+            f"Reexporta sin ellas (en gltf-pipeline, sin -d/--draco)."
+        )
+
+
 def import_glb(data: bytes) -> MeshAsset:
     """Convierte un .glb en una malla cocinada lista para el runtime."""
     gltf, binary = parse_glb(data)
+    _check_extensions(gltf)
     meshes = gltf.get("meshes", ())
     if not meshes:
         raise AssetError("el glb no contiene mallas")
