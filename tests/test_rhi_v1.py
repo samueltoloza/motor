@@ -11,14 +11,19 @@ from engine.rhi import (
     ColorAttachment,
     CullMode,
     DepthState,
+    FeatureBit,
+    FilterMode,
     IndexFormat,
     PipelineDesc,
     RhiValidationError,
+    SamplerDesc,
     TextureFormat,
     TextureUsage,
+    TextureViewDesc,
     VertexAttribute,
     VertexBufferLayout,
     VertexFormat,
+    ViewDimension,
 )
 
 # --- Descriptores: validación en creación, sin GPU -------------------------
@@ -41,6 +46,34 @@ class TestDescriptores:
                     VertexAttribute(location=0, format=VertexFormat.FLOAT32X2, offset=8),
                 ),
             )
+
+    def test_formatos_de_bloque_describen_bloques_y_no_pixeles(self) -> None:
+        """``bytes_per_pixel: int`` no puede representar BC1 (0,5 B/píxel)."""
+        bc1 = TextureFormat.BC1_RGBA_UNORM
+        assert (bc1.block_width, bc1.block_height, bc1.bytes_per_block) == (4, 4, 8)
+        assert bc1.is_block_compressed
+        assert bc1.row_bytes(2048) == 4096  # 512 bloques × 8 B
+        assert not TextureFormat.RGBA8_UNORM.is_block_compressed
+        assert TextureFormat.RGBA8_UNORM.row_bytes(2048) == 8192
+
+    def test_la_dimension_de_vista_separa_las_entradas_de_cache(self) -> None:
+        """El hallazgo BLOQUEANTE del panel: sin la dimensión en el descriptor,
+        una textura 2D y un array 2D compartían entrada de caché de layout, así
+        que el array fallaba por un ACIERTO de caché."""
+        dos_d = Binding(slot=0, type=BindingType.TEXTURE_2D)
+        array = Binding(slot=0, type=BindingType.TEXTURE_2D, dimension=ViewDimension.D2_ARRAY)
+        assert dos_d != array
+        assert hash(dos_d) != hash(array)
+        assert BindGroupLayoutDesc(bindings=(dos_d,)) != BindGroupLayoutDesc(bindings=(array,))
+
+    def test_el_sampler_valida_la_anisotropia(self) -> None:
+        """wgpu rechaza anisotropía con filtros no lineales, y `nearest` es
+        justo lo que produciría un llamante despistado."""
+        with pytest.raises(RhiValidationError, match="lineales"):
+            SamplerDesc(filter=FilterMode.NEAREST, anisotropy=4)
+        with pytest.raises(RhiValidationError, match="mínimo 1"):
+            SamplerDesc(anisotropy=0)
+        SamplerDesc(anisotropy=16)  # con los defectos lineales, válido
 
     def test_slots_de_binding_duplicados(self) -> None:
         with pytest.raises(RhiValidationError, match="duplicados"):
@@ -241,6 +274,110 @@ class TestRenderOffscreen:
     def test_buffer_tamano_desalineado(self, gfx) -> None:
         with pytest.raises(RhiValidationError, match="múltiplo de 4"):
             gfx.create_buffer(size=10, usage=BufferUsage.UNIFORM)
+
+    def test_el_device_pide_compresion_de_bloques(self, gfx) -> None:
+        """El adaptador la tenía y el motor no la pedía: `_FEATURE_MAP` no la
+        mapeaba, así que crear una BC1 fallaba con «missing features» — un
+        mensaje que se lee como «este hardware no puede»."""
+        if not gfx.adapter.supports(FeatureBit.TEXTURE_COMPRESSION_BC):
+            pytest.skip("adaptador sin texture-compression-bc")
+        assert gfx.adapter.supports(FeatureBit.TEXTURE_COMPRESSION_BC)
+        tex = gfx.create_texture(
+            width=64, height=64, format=TextureFormat.BC1_RGBA_UNORM, label="bc1"
+        )
+        assert tex.format.is_block_compressed
+        tex.destroy()
+        tex.destroy()  # idempotente
+
+    def test_los_niveles_por_debajo_de_4x4_se_escriben_alineando_al_bloque(self, gfx) -> None:
+        """Un juez publicó «no hay vía»; el sintetizador encontró la que no
+        probó: el tamaño FÍSICO de un nivel en formato de bloque se redondea al
+        bloque, así que hay que declarar el extent alineado, no el lógico."""
+        if not gfx.adapter.supports(FeatureBit.TEXTURE_COMPRESSION_BC):
+            pytest.skip("adaptador sin texture-compression-bc")
+        fmt = TextureFormat.BC1_RGBA_UNORM
+        niveles = 6  # 32,16,8,4,2,1
+        tex = gfx.create_texture(
+            width=32, height=32, format=fmt, mip_levels=niveles, label="mips-bc1"
+        )
+        try:
+            for nivel in range(niveles):
+                ancho = max(32 >> nivel, 1)
+                bloques_fila = max((ancho + 3) // 4, 1)
+                datos = bytes(bloques_fila * bloques_fila * fmt.bytes_per_block)
+                gfx.write_texture(tex, datos, mip_level=nivel)  # incluidos 2×2 y 1×1
+        finally:
+            tex.destroy()
+
+    def test_write_texture_valida_en_python_los_dos_valores_que_matan_el_proceso(self, gfx) -> None:
+        """``bytes_per_row=0`` y ``rows_per_image=0`` no lanzan: **abortan** el
+        proceso con un panic no capturable (exit 127). Tienen que rebotar antes
+        de llegar a wgpu."""
+        tex = gfx.create_texture(width=8, height=8, format=TextureFormat.RGBA8_UNORM)
+        try:
+            datos = bytes(8 * 8 * 4)
+            with pytest.raises(RhiValidationError, match="bytes_per_row"):
+                gfx.write_texture(tex, datos, bytes_per_row=0)
+            with pytest.raises(RhiValidationError, match="rows_per_image"):
+                gfx.write_texture(tex, datos, bytes_per_row=32, rows_per_image=0)
+            with pytest.raises(RhiValidationError, match="mip_level"):
+                gfx.write_texture(tex, datos, mip_level=3)
+        finally:
+            tex.destroy()
+
+    def test_write_texture_rechaza_datos_de_mas_y_de_menos(self, gfx) -> None:
+        """Sobrar era legal y silencioso: pasarle cuatro capas escribía la capa
+        0 y dejaba tres a cero sin avisar. Eso es pérdida de datos."""
+        tex = gfx.create_texture(
+            width=8, height=8, format=TextureFormat.RGBA8_UNORM, array_layers=4
+        )
+        try:
+            with pytest.raises(RhiValidationError, match="pérdida de datos"):
+                gfx.write_texture(tex, bytes(8 * 8 * 4 * 4))  # 4 capas, extent de 1
+            with pytest.raises(RhiValidationError, match="pérdida de datos"):
+                gfx.write_texture(tex, bytes(8 * 8 * 4 - 16))
+            gfx.write_texture(tex, bytes(8 * 8 * 4), origin=(0, 0, 2))  # la capa 2, exacta
+        finally:
+            tex.destroy()
+
+    def test_una_vista_de_array_se_liga_con_su_dimension_declarada(self, gfx) -> None:
+        """Cierra el hueco bloqueante de la opción A de materiales."""
+        tex = gfx.create_texture(
+            width=8, height=8, format=TextureFormat.RGBA8_UNORM, array_layers=3, label="array"
+        )
+        try:
+            layout = BindGroupLayoutDesc(
+                bindings=(
+                    Binding(
+                        slot=0,
+                        type=BindingType.TEXTURE_2D,
+                        dimension=ViewDimension.D2_ARRAY,
+                    ),
+                )
+            )
+            vista = tex.view_of(TextureViewDesc(dimension=ViewDimension.D2_ARRAY))
+            assert vista is tex.view_of(TextureViewDesc(dimension=ViewDimension.D2_ARRAY)), (
+                "las vistas deben cachearse: 25,7 µs cada una"
+            )
+            # La vista se deriva de la dimensión del binding, sin repetirla.
+            gfx.create_bind_group(layout, (tex,))
+            # Y una vista explícita incoherente con el layout se rechaza.
+            with pytest.raises(RhiValidationError, match="layout"):
+                gfx.create_bind_group(layout, ((tex, TextureViewDesc()),))
+        finally:
+            tex.destroy()
+
+    def test_read_texture_rechaza_formatos_de_bloque(self, gfx) -> None:
+        """wgpu-py devuelve 4× los bytes reales. Mejor rechazar que entregar
+        basura plausible."""
+        if not gfx.adapter.supports(FeatureBit.TEXTURE_COMPRESSION_BC):
+            pytest.skip("adaptador sin texture-compression-bc")
+        tex = gfx.create_texture(width=256, height=256, format=TextureFormat.BC1_RGBA_UNORM)
+        try:
+            with pytest.raises(RhiValidationError, match="formatos de bloque"):
+                gfx.read_texture(tex)
+        finally:
+            tex.destroy()
 
     def test_read_texture_depth_rechazado(self, gfx) -> None:
         depth = gfx.create_texture(

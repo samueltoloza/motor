@@ -43,6 +43,7 @@ from engine.rhi.descriptors import (
     ShaderStage,
     TextureFormat,
     TextureUsage,
+    TextureViewDesc,
 )
 
 _log = get_logger("rhi.wgpu")
@@ -61,6 +62,11 @@ _FEATURE_MAP: dict[str, FeatureBit] = {
     "partially-bound-binding-array": FeatureBit.BINDING_ARRAY_PARTIAL,
     "experimental-mesh-shader": FeatureBit.MESH_SHADER,
     "mesh-shader": FeatureBit.MESH_SHADER,
+    # Sin esta línea el device NO pide la feature aunque el adaptador la tenga,
+    # y crear una BC1 falla con «can't be used due to missing features» — que
+    # se lee como «este hardware no soporta BC» cuando el hardware sí puede.
+    # El panel de diseño perdió dos de sus seis lentes en ese diagnóstico.
+    "texture-compression-bc": FeatureBit.TEXTURE_COMPRESSION_BC,
 }
 
 _BUFFER_USAGE_MAP: dict[BufferUsage, int] = {
@@ -138,14 +144,78 @@ class WgpuBuffer(Buffer):
 
 
 class WgpuTexture(Texture):
-    __slots__ = ("_format", "_height", "_width", "native", "view")
+    __slots__ = (
+        "_destroyed",
+        "_format",
+        "_height",
+        "_layers",
+        "_mips",
+        "_views",
+        "_width",
+        "native",
+        "view",
+    )
 
-    def __init__(self, native, width: int, height: int, fmt: TextureFormat) -> None:
+    def __init__(
+        self, native, width: int, height: int, fmt: TextureFormat, mips: int = 1, layers: int = 1
+    ) -> None:
         self.native = native
-        self.view = native.create_view()
         self._width = width
         self._height = height
         self._format = fmt
+        self._mips = mips
+        self._layers = layers
+        self._destroyed = False
+        self._views: dict[TextureViewDesc, object] = {}
+        # `view` sigue siendo la vista completa por compatibilidad, pero NO es
+        # renderizable si hay varios mips: el attachment la rechaza. Para eso
+        # está `view_of(...)`, que es lo que consumen los attachments.
+        self.view = native.create_view()
+
+    def view_of(self, desc: TextureViewDesc | None = None):
+        """Vista cacheada. **Crear fuera del frame**: 25,7 µs cada una."""
+        desc = desc if desc is not None else TextureViewDesc()
+        if desc.base_mip_level >= self._mips:
+            raise RhiValidationError(
+                f"vista con base_mip_level={desc.base_mip_level} sobre una textura "
+                f"de {self._mips} niveles"
+            )
+        cached = self._views.get(desc)
+        if cached is None:
+            kwargs: dict[str, object] = {
+                "dimension": desc.dimension.value,
+                "base_mip_level": desc.base_mip_level,
+                "base_array_layer": desc.base_array_layer,
+            }
+            if desc.mip_level_count is not None:
+                kwargs["mip_level_count"] = desc.mip_level_count
+            if desc.array_layer_count is not None:
+                kwargs["array_layer_count"] = desc.array_layer_count
+            cached = self.native.create_view(**kwargs)
+            self._views[desc] = cached
+        return cached
+
+    @property
+    def mip_levels(self) -> int:
+        return self._mips
+
+    @property
+    def array_layers(self) -> int:
+        return self._layers
+
+    def destroy(self) -> None:
+        """Libera la memoria de GPU sin esperar al recolector.
+
+        Es explícito porque el refcount no basta: medido en 5b, sin `destroy`
+        cada recarga dejaba un residuo monótono de 1,18 MiB; con él, 0,00 sobre
+        30 recargas. Idempotente.
+        """
+        if self._destroyed:
+            return
+        self._destroyed = True
+        self._views.clear()
+        self.view = None
+        self.native.destroy()
 
     @property
     def width(self) -> int:
@@ -566,25 +636,47 @@ class WgpuGraphicsContext(GraphicsContext):
         height: int,
         format: TextureFormat,
         usage: TextureUsage = TextureUsage.SAMPLED | TextureUsage.COPY_DST,
+        mip_levels: int = 1,
+        array_layers: int = 1,
         label: str = "",
     ) -> WgpuTexture:
         self._check_open()
         if width <= 0 or height <= 0:
             raise RhiValidationError(f"textura {label!r}: dimensiones inválidas {width}x{height}")
+        if mip_levels < 1 or array_layers < 1:
+            raise RhiValidationError(
+                f"textura {label!r}: mip_levels={mip_levels} array_layers={array_layers}, "
+                "los dos deben ser ≥ 1"
+            )
+        bw, bh = format.block_width, format.block_height
+        if width % bw or height % bh:
+            raise RhiValidationError(
+                f"textura {label!r}: {width}x{height} no es múltiplo del bloque {bw}x{bh} "
+                f"de {format.name}"
+            )
         native = self._device.create_texture(
             label=label,
-            size=(width, height, 1),
+            size=(width, height, array_layers),
             format=format.value,
             usage=_map_flags(usage, _TEXTURE_USAGE_MAP),
+            mip_level_count=mip_levels,
         )
         self._count_creation()
-        return WgpuTexture(native, width, height, format)
+        return WgpuTexture(native, width, height, format, mip_levels, array_layers)
 
     def create_sampler(self, desc: SamplerDesc | None = None) -> WgpuSampler:
         self._check_open()
         desc = desc if desc is not None else SamplerDesc()
         native = self._device.create_sampler(
-            mag_filter=desc.filter.value, min_filter=desc.filter.value
+            mag_filter=desc.filter.value,
+            min_filter=desc.filter.value,
+            mipmap_filter=desc.mip_filter.value,
+            address_mode_u=desc.address_u.value,
+            address_mode_v=desc.address_v.value,
+            address_mode_w=desc.address_w.value,
+            max_anisotropy=desc.anisotropy,
+            lod_min_clamp=desc.lod_min_clamp,
+            lod_max_clamp=desc.lod_max_clamp,
         )
         self._count_creation()
         return WgpuSampler(native)
@@ -606,9 +698,25 @@ class WgpuGraphicsContext(GraphicsContext):
                     case BindingType.STORAGE_BUFFER_RO:
                         entry["buffer"] = {"type": wgpu.BufferBindingType.read_only_storage}
                     case BindingType.TEXTURE_2D:
-                        entry["texture"] = {}
+                        # `{}` significaba view_dimension="2d" y sample_type
+                        # "float" por omisión. Los dos ejes son ahora campos
+                        # del descriptor, así que el internado los distingue
+                        # y `R32_UINT` —que fallaba desde la Fase 2— funciona.
+                        entry["texture"] = {
+                            "view_dimension": b.dimension.value,
+                            "sample_type": b.sample_type.value,
+                        }
                     case BindingType.SAMPLER:
-                        entry["sampler"] = {}
+                        entry["sampler"] = {"type": wgpu.SamplerBindingType.filtering}
+                    case BindingType.SAMPLER_COMPARISON:
+                        entry["sampler"] = {"type": wgpu.SamplerBindingType.comparison}
+                    case _:
+                        # Sin esta rama, un BindingType nuevo se colaba hasta
+                        # wgpu y salía un ValueError nombrando campos de WebGPU
+                        # que el motor ni siquiera modela.
+                        raise RhiValidationError(
+                            f"BindingType {b.type} sin traducción en el backend"
+                        )
                 entries.append(entry)
             native = self._device.create_bind_group_layout(entries=entries)
             self._bgl_cache[desc] = native
@@ -687,8 +795,20 @@ class WgpuGraphicsContext(GraphicsContext):
                         "size": entry.size,
                     }
                 case (BindingType.TEXTURE_2D, WgpuTexture()):
-                    resource = entry.view
-                case (BindingType.SAMPLER, WgpuSampler()):
+                    # La vista se DERIVA de la dimensión declarada en el
+                    # binding: es el mismo eje que WebGPU hornea en el layout,
+                    # así que tenerlo en dos sitios sería tenerlo en ninguno.
+                    resource = entry.view_of(TextureViewDesc(dimension=binding.dimension))
+                case (BindingType.TEXTURE_2D, (WgpuTexture(), TextureViewDesc())):
+                    # Vista explícita, para acotar niveles o capas.
+                    textura, vista = entry
+                    if vista.dimension is not binding.dimension:
+                        raise RhiValidationError(
+                            f"slot {binding.slot}: la vista declara {vista.dimension.value} "
+                            f"y el layout {binding.dimension.value}"
+                        )
+                    resource = textura.view_of(vista)
+                case (BindingType.SAMPLER | BindingType.SAMPLER_COMPARISON, WgpuSampler()):
                     resource = entry.native
                 case _:
                     raise RhiValidationError(
@@ -718,14 +838,89 @@ class WgpuGraphicsContext(GraphicsContext):
             frame.writes += 1
             frame.bytes_written += view.nbytes
 
-    def write_texture(self, texture: WgpuTexture, data: object, *, bytes_per_row: int) -> None:
+    def write_texture(
+        self,
+        texture: WgpuTexture,
+        data: object,
+        *,
+        bytes_per_row: int | None = None,
+        mip_level: int = 0,
+        origin: tuple[int, int, int] = (0, 0, 0),
+        size: tuple[int, int, int] | None = None,
+        rows_per_image: int | None = None,
+    ) -> None:
+        """Escribe una región de una textura.
+
+        Todo se valida **en Python antes de tocar wgpu**, y no por gusto:
+        ``bytes_per_row=0`` y ``rows_per_image=0`` no lanzan una excepción, sino
+        que **abortan el proceso** con un panic no capturable (exit 127). Y la
+        versión anterior aceptaba en silencio datos de más y de menos: pasarle
+        cuatro capas escribía la capa 0 y dejaba tres a cero **sin avisar**, que
+        es pérdida de datos con cara de éxito.
+
+        En formatos de bloque, ``bytes_per_row`` y ``rows_per_image`` se cuentan
+        **en bloques**, y el extent se redondea al bloque — que es lo que hace
+        escribibles los niveles de mip por debajo de 4×4.
+        """
         self._check_open()
-        view = memoryview(data)
+        fmt = texture.format
+        bw, bh, bpb = fmt.block_width, fmt.block_height, fmt.bytes_per_block
+
+        if mip_level < 0 or mip_level >= texture.mip_levels:
+            raise RhiValidationError(
+                f"mip_level {mip_level} fuera de rango: la textura tiene {texture.mip_levels}"
+            )
+        ancho = max(texture.width >> mip_level, 1)
+        alto = max(texture.height >> mip_level, 1)
+        if size is None:
+            # Alineado a bloque: en BC el tamaño FÍSICO de un nivel se redondea
+            # al bloque, así que declarar el extent lógico (2×2, 1×1) falla con
+            # «Copy width is not a multiple of block width».
+            size = (max(ancho, bw), max(alto, bh), 1)
+        ancho_copia, alto_copia, capas = size
+        if ancho_copia <= 0 or alto_copia <= 0 or capas <= 0:
+            raise RhiValidationError(f"extent de copia inválido {size}")
+        if ancho_copia % bw or alto_copia % bh:
+            raise RhiValidationError(
+                f"extent {ancho_copia}x{alto_copia} no es múltiplo del bloque {bw}x{bh}"
+            )
+        if origin[0] + ancho_copia > max(ancho, bw) or origin[1] + alto_copia > max(alto, bh):
+            raise RhiValidationError(
+                f"origen {origin} + extent {size} se sale del nivel {mip_level} ({ancho}x{alto})"
+            )
+        if origin[2] + capas > texture.array_layers:
+            raise RhiValidationError(
+                f"capas {origin[2]}..{origin[2] + capas} sobre una textura de "
+                f"{texture.array_layers}"
+            )
+
+        filas_bloque = alto_copia // bh
+        if bytes_per_row is None:
+            bytes_per_row = (ancho_copia // bw) * bpb
+        if bytes_per_row <= 0:
+            raise RhiValidationError("bytes_per_row debe ser > 0 (un 0 aborta el proceso)")
+        if rows_per_image is None and capas > 1:
+            rows_per_image = filas_bloque
+        if rows_per_image is not None and rows_per_image <= 0:
+            raise RhiValidationError("rows_per_image debe ser > 0 (un 0 aborta el proceso)")
+
+        view = memoryview(data).cast("B")
+        esperado = bytes_per_row * filas_bloque * capas
+        if view.nbytes != esperado:
+            raise RhiValidationError(
+                f"datos de {view.nbytes} B para una copia de {esperado} B "
+                f"({bytes_per_row} B/fila × {filas_bloque} filas × {capas} capas). "
+                "Sobrar era legal y silencioso: eso es pérdida de datos."
+            )
+
+        layout: dict[str, object] = {"offset": 0, "bytes_per_row": bytes_per_row}
+        if rows_per_image is not None:
+            layout["rows_per_image"] = rows_per_image
         self._queue.write_texture(
-            {"texture": texture.native},
+            {"texture": texture.native, "mip_level": mip_level, "origin": origin},
             view,
-            {"offset": 0, "bytes_per_row": bytes_per_row},
-            (texture.width, texture.height, 1),
+            layout,
+            size,
         )
         frame = self._frame
         if frame is not None:
@@ -820,9 +1015,19 @@ class WgpuGraphicsContext(GraphicsContext):
                 "read_texture no soporta formatos de profundidad en v1 "
                 "(wgpu-py 0.31 no expone el aspecto depth-only)"
             )
+        if texture.format.is_block_compressed:
+            # Medido por el panel: wgpu-py devuelve 4× los bytes reales
+            # (`_api.py` cuenta `size[1]` en filas de píxel, no de bloque) y
+            # `copy_texture_to_buffer` exige bytes_per_row múltiplo de 256, lo
+            # que hace IMPOSIBLE leer una BC1 de menos de 128 px de ancho.
+            # Declarado no soportado en vez de devolver basura plausible.
+            raise RhiValidationError(
+                f"read_texture no soporta formatos de bloque ({texture.format.name}): "
+                "wgpu-py devuelve 4× los bytes. Verifica por píxeles sobre el render target."
+            )
         data = self._queue.read_texture(
             {"texture": texture.native},
-            {"offset": 0, "bytes_per_row": texture.width * texture.format.bytes_per_pixel},
+            {"offset": 0, "bytes_per_row": texture.format.row_bytes(texture.width)},
             (texture.width, texture.height, 1),
         )
         return memoryview(data)

@@ -26,6 +26,7 @@ from engine.rhi.api import (
     Texture,
 )
 from engine.rhi.descriptors import (
+    AddressMode,
     BindGroupLayoutDesc,
     Binding,
     BindingType,
@@ -45,14 +46,18 @@ from engine.rhi.descriptors import (
     ShaderStage,
     StoreOp,
     TextureFormat,
+    TextureSampleType,
     TextureUsage,
+    TextureViewDesc,
     VertexAttribute,
     VertexBufferLayout,
     VertexFormat,
+    ViewDimension,
 )
 
 __all__ = [
     "AdapterDescription",
+    "AddressMode",
     "BackbufferTarget",
     "BindGroup",
     "BindGroupLayoutDesc",
@@ -84,10 +89,13 @@ __all__ = [
     "StoreOp",
     "Texture",
     "TextureFormat",
+    "TextureSampleType",
     "TextureUsage",
+    "TextureViewDesc",
     "VertexAttribute",
     "VertexBufferLayout",
     "VertexFormat",
+    "ViewDimension",
     "create_graphics_context",
 ]
 

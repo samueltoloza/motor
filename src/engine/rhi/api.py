@@ -38,6 +38,7 @@ class FeatureBit(enum.Flag):
     """
 
     NONE = 0
+    TEXTURE_COMPRESSION_BC = enum.auto()
     TIMESTAMP_QUERY = enum.auto()
     PUSH_CONSTANTS = enum.auto()
     MULTI_DRAW_INDIRECT = enum.auto()

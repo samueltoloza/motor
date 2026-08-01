@@ -21,26 +21,67 @@ class TextureFormat(enum.Enum):
     BGRA8_UNORM = "bgra8unorm"
     BGRA8_UNORM_SRGB = "bgra8unorm-srgb"
     RGBA8_UNORM = "rgba8unorm"
+    RGBA8_UNORM_SRGB = "rgba8unorm-srgb"
     RGBA16_FLOAT = "rgba16float"
     R32_UINT = "r32uint"
     DEPTH32_FLOAT = "depth32float"
+    # Comprimidos por bloques de 4×4. Verificados de extremo a extremo en este
+    # adaptador por el panel de diseño: creados, escritos, leídos byte a byte
+    # idénticos y renderizados. Exigen `texture-compression-bc` en el device.
+    BC1_RGBA_UNORM = "bc1-rgba-unorm"
+    BC1_RGBA_UNORM_SRGB = "bc1-rgba-unorm-srgb"
+    BC5_RG_UNORM = "bc5-rg-unorm"  # normales: dos canales, sin pérdida de eje
+    BC7_RGBA_UNORM = "bc7-rgba-unorm"
+    BC7_RGBA_UNORM_SRGB = "bc7-rgba-unorm-srgb"
 
     @property
-    def bytes_per_pixel(self) -> int:
-        return _FORMAT_SIZES[self]
+    def block_width(self) -> int:
+        return _FORMAT_INFO[self][0]
+
+    @property
+    def block_height(self) -> int:
+        return _FORMAT_INFO[self][1]
+
+    @property
+    def bytes_per_block(self) -> int:
+        """Bytes de un bloque. En formatos no comprimidos, de un píxel."""
+        return _FORMAT_INFO[self][2]
+
+    @property
+    def is_block_compressed(self) -> bool:
+        return _FORMAT_INFO[self][0] > 1
 
     @property
     def is_depth(self) -> bool:
         return self is TextureFormat.DEPTH32_FLOAT
 
+    def row_bytes(self, width: int) -> int:
+        """Bytes de una fila de bloques para una anchura en píxeles.
 
-_FORMAT_SIZES = {
-    TextureFormat.BGRA8_UNORM: 4,
-    TextureFormat.BGRA8_UNORM_SRGB: 4,
-    TextureFormat.RGBA8_UNORM: 4,
-    TextureFormat.RGBA16_FLOAT: 8,
-    TextureFormat.R32_UINT: 4,
-    TextureFormat.DEPTH32_FLOAT: 4,
+        Es lo que hay que pasar como ``bytes_per_row``. Sustituye a la vieja
+        ``bytes_per_pixel: int``, que no puede representar BC1 (0,5 B/píxel) y
+        obligaba a que cada llamante recordase que en formatos de bloque la
+        cuenta va **en bloques, no en píxeles** — la fuente clásica de fallo,
+        y con un mensaje de wgpu que culpa al buffer de origen.
+        """
+        bw, _, bpb = _FORMAT_INFO[self]
+        return ((width + bw - 1) // bw) * bpb
+
+
+# formato → (ancho de bloque, alto de bloque, bytes por bloque)
+_FORMAT_INFO: dict[TextureFormat, tuple[int, int, int]] = {
+    TextureFormat.BGRA8_UNORM: (1, 1, 4),
+    TextureFormat.BGRA8_UNORM_SRGB: (1, 1, 4),
+    TextureFormat.RGBA8_UNORM: (1, 1, 4),
+    TextureFormat.RGBA8_UNORM_SRGB: (1, 1, 4),
+    TextureFormat.RGBA16_FLOAT: (1, 1, 8),
+    TextureFormat.R32_UINT: (1, 1, 4),
+    TextureFormat.DEPTH32_FLOAT: (1, 1, 4),
+    TextureFormat.BC1_RGBA_UNORM: (4, 4, 8),
+    TextureFormat.BC1_RGBA_UNORM_SRGB: (4, 4, 8),
+    TextureFormat.BC5_RG_UNORM: (4, 4, 16),
+    TextureFormat.BC7_RGBA_UNORM: (4, 4, 16),
+    TextureFormat.BC7_RGBA_UNORM_SRGB: (4, 4, 16),
 }
 
 
@@ -133,11 +174,32 @@ class ShaderStage(enum.Flag):
     FRAGMENT = enum.auto()
 
 
+class TextureSampleType(enum.Enum):
+    """Cómo muestrea el shader la textura.
+
+    Es un eje que WebGPU **hornea en el BindGroupLayout**, así que tiene que
+    ser campo del descriptor: `R32_UINT` no se puede filtrar y con el valor
+    por defecto fallaba ya hoy, desde la Fase 2.
+    """
+
+    FLOAT = "float"
+    UNFILTERABLE_FLOAT = "unfilterable-float"
+    UINT = "uint"
+    SINT = "sint"
+    DEPTH = "depth"
+
+
+class ViewDimension(enum.Enum):
+    D2 = "2d"
+    D2_ARRAY = "2d-array"
+
+
 class BindingType(enum.Enum):
     UNIFORM_BUFFER = enum.auto()
     STORAGE_BUFFER_RO = enum.auto()
     TEXTURE_2D = enum.auto()
     SAMPLER = enum.auto()
+    SAMPLER_COMPARISON = enum.auto()  # shadow maps: eje del layout, no del sampler
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -173,9 +235,23 @@ class VertexBufferLayout:
 
 @dataclass(slots=True, frozen=True, kw_only=True)
 class Binding:
+    """Una entrada del bind group layout.
+
+    **Regla normativa del internado** (la RHI cachea los layouts por valor):
+    *el internado es correcto si y solo si todo eje que WebGPU hornea en el
+    ``BindGroupLayout`` es campo de este descriptor.* Cuando `dimension` y
+    `sample_type` no estaban aquí, dos usos incompatibles —una textura 2D y un
+    array 2D— **compartían entrada de caché**, así que el array fallaba por un
+    *acierto* de caché: el layout devuelto declaraba `2d` y wgpu rechazaba la
+    vista con «expects dimension = D2, but given a view with dimension =
+    D2Array». Con los ejes dentro, `hash` y `==` los separan solos.
+    """
+
     slot: int
     type: BindingType
     visibility: ShaderStage = ShaderStage.VERTEX | ShaderStage.FRAGMENT
+    dimension: ViewDimension = ViewDimension.D2
+    sample_type: TextureSampleType = TextureSampleType.FLOAT
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -186,6 +262,35 @@ class BindGroupLayoutDesc:
         slots = [b.slot for b in self.bindings]
         if len(set(slots)) != len(slots):
             raise RhiValidationError(f"slots de binding duplicados: {sorted(slots)}")
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class TextureViewDesc:
+    """Qué parte de una textura ve un consumidor.
+
+    Existe porque una vista de **todos** los mips no es renderizable —el
+    attachment la rechaza con «has more than one mipmap level»— y porque una
+    vista `2d` no sirve para muestrear un array. La textura cacheaba una única
+    vista `create_view()` y esa vista servía para los dos usos, así que ninguno
+    de los dos podía expresarse. Se crean y cachean **fuera del frame**: 25,7 µs
+    cada una, frente a 0,38 µs de un acierto de caché de layout.
+    """
+
+    base_mip_level: int = 0
+    mip_level_count: int | None = None  # None = hasta el último
+    base_array_layer: int = 0
+    array_layer_count: int | None = None
+    dimension: ViewDimension = ViewDimension.D2
+
+    def __post_init__(self) -> None:
+        if self.base_mip_level < 0 or self.base_array_layer < 0:
+            raise RhiValidationError("base_mip_level y base_array_layer deben ser no negativos")
+        for nombre, valor in (
+            ("mip_level_count", self.mip_level_count),
+            ("array_layer_count", self.array_layer_count),
+        ):
+            if valor is not None and valor < 1:
+                raise RhiValidationError(f"{nombre} debe ser ≥ 1 o None, y es {valor}")
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -222,9 +327,45 @@ class PipelineDesc:
                 raise RhiValidationError(f"{fmt.name} es de profundidad, no válido como color")
 
 
+class AddressMode(enum.Enum):
+    REPEAT = "repeat"
+    CLAMP_TO_EDGE = "clamp-to-edge"
+    MIRROR_REPEAT = "mirror-repeat"
+
+
 @dataclass(slots=True, frozen=True, kw_only=True)
 class SamplerDesc:
+    """Cómo se lee una textura. Aditivo de verdad: todo tiene defecto.
+
+    El recorte de LOD no es decorativo: una textura de bloques creada con más
+    niveles de los que se pueden escribir dejaría al muestreador leer basura de
+    los niveles vacíos.
+    """
+
     filter: FilterMode = FilterMode.LINEAR
+    mip_filter: FilterMode = FilterMode.LINEAR
+    address_u: AddressMode = AddressMode.REPEAT
+    address_v: AddressMode = AddressMode.REPEAT
+    address_w: AddressMode = AddressMode.REPEAT
+    anisotropy: int = 1
+    lod_min_clamp: float = 0.0
+    lod_max_clamp: float = 32.0
+
+    def __post_init__(self) -> None:
+        if self.anisotropy < 1:
+            raise RhiValidationError(f"anisotropy {self.anisotropy}: mínimo 1")
+        # wgpu rechaza la anisotropía con filtros no lineales, y el defecto de
+        # `nearest` que produciría un llamante despistado es justo el caso.
+        if self.anisotropy > 1 and (
+            self.filter is not FilterMode.LINEAR or self.mip_filter is not FilterMode.LINEAR
+        ):
+            raise RhiValidationError(
+                "anisotropy > 1 exige filter y mip_filter lineales (lo exige WebGPU)"
+            )
+        if self.lod_min_clamp < 0 or self.lod_max_clamp < self.lod_min_clamp:
+            raise RhiValidationError(
+                f"recorte de LOD inválido: [{self.lod_min_clamp}, {self.lod_max_clamp}]"
+            )
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
