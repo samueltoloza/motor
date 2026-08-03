@@ -82,15 +82,24 @@ class TestUtilityAI:
         puntos = np.zeros(n, dtype=np.float32)
         brain.decide(cols, acciones, puntos)  # calienta
 
+        # Se mide el **pico**, no el crecimiento neto. El neto no ve nada que se
+        # asigne y se libere dentro del frame, que es exactamente lo que hace un
+        # kernel con temporales: el kernel prohibido —un temporal (n,K) por
+        # consideración y un `arange` por frame— pasaba este test con 3.024 B de
+        # crecimiento neto mientras su PICO era 4,3× el del kernel bueno.
         tracemalloc.start()
-        antes = tracemalloc.take_snapshot()
+        base = tracemalloc.get_traced_memory()[0]
         for _ in range(20):
             brain.decide(cols, acciones, puntos)
-        despues = tracemalloc.take_snapshot()
+        pico = tracemalloc.get_traced_memory()[1] - base
         tracemalloc.stop()
-        crecimiento = sum(s.size_diff for s in despues.compare_to(antes, "filename"))
-        # El `take_along_axis` de la puntuación asigna un (n,1); el resto no.
-        assert crecimiento < n * 8, f"{crecimiento} B asignados en 20 decisiones de {n} agentes"
+        # El techo va entre los dos picos MEDIDOS, que es lo que hace que el
+        # test discrimine: el kernel bueno pica ~42 KB con n=2.000 y el
+        # prohibido ~130 KB (4,3×). Dos matrices de puntuación (8·n·K) cae justo
+        # en medio. Un umbral por debajo del bueno sería un test que falla solo;
+        # uno por encima del malo es el guardián vacío que había antes.
+        techo = n * len(ACCIONES) * 8
+        assert pico < techo, f"pico de {pico} B en decisiones de {n} agentes (techo {techo})"
 
     def test_la_disponibilidad_impide_elegir_lo_prohibido(self) -> None:
         """Sin ella la matriz elige acciones imposibles: al 65 % de

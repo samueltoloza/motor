@@ -1215,7 +1215,13 @@ class TestDefectosDescubiertosPorElPanelDeFase6:
             ruta.write_text(_GAMEPLAY_V3_CON_SISTEMA_NUEVO, encoding="utf-8")
             informe = engine.reload_gameplay(modulo)
 
-            assert informe.systems_added == ("frenar",), informe.systems_added
+            # El nombre va cualificado con su módulo: comparar solo el qualname
+            # hacía colapsar dos sistemas homónimos de módulos distintos, y
+            # entonces borrar uno de ellos no se detectaba.
+            assert [x.rsplit(".", 1)[-1] for x in informe.systems_added] == ["frenar"], (
+                informe.systems_added
+            )
+            assert all("." in x for x in informe.systems_added), informe.systems_added
             assert informe.systems_changed
             assert not informe.ok, "decía ok=True con un sistema declarado que no corre"
             assert not informe.rolled_back, "la recarga en sí es válida: no se revierte"
@@ -1255,7 +1261,9 @@ class TestDefectosDescubiertosPorElPanelDeFase6:
         try:
             ruta.write_text(_GAMEPLAY_V1, encoding="utf-8")
             informe = engine.reload_gameplay(modulo)
-            assert informe.systems_removed == ("frenar",), informe.systems_removed
+            assert [x.rsplit(".", 1)[-1] for x in informe.systems_removed] == ["frenar"], (
+                informe.systems_removed
+            )
             assert not informe.ok, "el sistema borrado sigue corriendo y decía ok=True"
             # El fantasma sigue en el módulo: eso es cosa de importlib y no se
             # puede evitar. Lo que sí se puede es no callarlo.

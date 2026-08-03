@@ -61,7 +61,15 @@ POLITICA = UtilityPolicy(
         # cero recolecciones. Una política necesita una consideración que
         # **empuje al estado de arranque**, y el instrumento de progreso del
         # criterio 3 es lo que lo delató — el invariante solo, no.
-        Consideration("sin_objetivo", Curve.LINEAR),
+        # «Tengo trabajo que hacer ahí fuera»: no tengo montón, **o lo tengo y
+        # aún no he llegado**. La segunda mitad es la que faltaba, y su ausencia
+        # mataba la colonia por un camino distinto del anterior: un agente con
+        # reserva pero lejos no tenía NINGUNA acción que le empujara a caminar
+        # —«buscar» solo puntuaba sin objetivo, «recolectar» solo estando
+        # encima— así que ganaba «descansar», que lo deja quieto. Medido: última
+        # recolección en el frame 53 de 2.500, con 1.165 montones vivos y 10.551
+        # de comida intacta.
+        Consideration("tengo_que_ir", Curve.LINEAR),
         Consideration("en_el_objetivo", Curve.LINEAR),
     ),
     weights=np.array(
@@ -69,7 +77,7 @@ POLITICA = UtilityPolicy(
         [
             [0.05, 0.05, 0.10, 0.90],  # fatiga
             [0.05, 0.05, 0.95, 0.10],  # carga
-            [0.85, 0.05, 0.10, 0.10],  # sin objetivo → hay que buscar uno
+            [0.85, 0.05, 0.10, 0.10],  # hay que ir a por comida
             [0.05, 0.95, 0.15, 0.05],  # ya está encima → recolectar
         ],
         dtype=np.float32,
@@ -196,9 +204,13 @@ def decidir(ctx) -> None:
         # existen: no hacen falta columnas nuevas para decir «no tengo destino»
         # y «ya estoy encima de él».
         sin_obj = ag.objetivo[seleccion] == SIN_OBJETIVO
-        _features[2][:k] = sin_obj
+        # `en_el_objetivo` y `tengo_que_ir` son complementarias a propósito:
+        # entre las dos cubren TODO agente que no esté depositando, así que
+        # siempre hay una acción de trabajo con puntuación alta y «descansar»
+        # solo gana cuando la fatiga es de verdad alta.
         np.logical_and(~sin_obj, ag.cerca[seleccion] <= 0.05, out=_scratch_bool[:k])
         _features[3][:k] = _scratch_bool[:k]
+        _features[2][:k] = ~_scratch_bool[:k]
 
         acciones = _scratch_u8[:k]
         _brain.decide(
@@ -221,11 +233,13 @@ def mover(ctx) -> None:
     necesita las dos tablas (agentes y recursos) a la vez.
     """
     for pos, ag in ctx.queries[0]:
-        # «Tener destino» incluye ir al almacén, que **no** es un recurso
-        # reservado y por tanto no tiene índice de objetivo. Sin esta segunda
-        # mitad, los agentes que decidían depositar se quedaban clavados con la
-        # carga puesta: 278 recolecciones y 0 depósitos, medido.
-        tiene = (ag.objetivo != SIN_OBJETIVO) | (ag.accion == DEPOSITAR)
+        # Se mueve **todo el que no descansa**, no solo el que tiene reserva.
+        # Antes «tener destino» era tener objetivo o ir a depositar, y eso
+        # dejaba clavados a los que no encontraban candidato: como no se movían,
+        # no cambiaban de celda, y como no cambiaban de celda seguían sin
+        # encontrar. Ese bucle es el que mataba la colonia. Ahora
+        # `asignar_objetivos` les da un destino de vagabundeo y aquí se mueven.
+        tiene = ag.accion != DESCANSAR
         if not tiene.any():
             continue
         destino = _destinos[: len(ag.objetivo)]
@@ -253,6 +267,9 @@ def destinos() -> np.ndarray:
 # --- objetivos: consulta espacial + reserva ---------------------------------
 
 ALMACEN = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+# Radio al que se manda a vagar a quien no encuentra montón. El arnés lo ajusta
+# a la escena con `configurar_grid`.
+MUNDO_VAGAR = 110.0
 
 # La **cota de candidatos** que el diseño obliga a declarar. El tamaño de celda
 # NO puede ser una constante: la consulta mira (2r+1)² celdas, así que su coste
@@ -277,7 +294,8 @@ def configurar_grid(n_objetivos: int, lado: float) -> SpatialGrid:
     Se llama una vez, al montar: el tamaño de celda es un parámetro **declarado**
     de la escena, no un número heredado.
     """
-    global _grid
+    global _grid, MUNDO_VAGAR
+    MUNDO_VAGAR = float(lado)
     celdas_por_lado = max(math.sqrt(max(n_objetivos, 1) / OBJETIVOS_POR_CELDA), 1.0)
     _grid = SpatialGrid(
         origin=(-lado, -lado),
@@ -327,6 +345,16 @@ def asignar_objetivos(ctx) -> None:
     recursos = list(ctx.queries[1])
     if not agentes or not recursos:
         return
+    if len(agentes) > 1 or len(recursos) > 1:
+        # Este sistema resuelve dos tablas a la vez y solo sabe leer la primera
+        # de cada una. Con un segundo arquetipo, la mitad de la colonia no
+        # decidía destino, no recolectaba y **ni siquiera se movía**, sin un
+        # solo log. La deuda estaba declarada; el silencio no.
+        raise RuntimeError(
+            f"asignar_objetivos ve {len(agentes)} tablas de agentes y {len(recursos)} de "
+            f"recursos, y solo sabe resolver una de cada. Un segundo arquetipo dejaría a "
+            f"esas entidades inertes en silencio."
+        )
     pos_ag, ag = agentes[0]
     pos_rec, rec = recursos[0]
     n = len(ag.accion)
@@ -335,8 +363,25 @@ def asignar_objetivos(ctx) -> None:
 
     # El índice se reconstruye amortizado, no cada frame: su coste es O(celdas)
     # y reconstruirlo entero cada frame domina el frame (66–83 %).
-    if int(ctx.frame) % _RECONSTRUIR_CADA == 0:
+    #
+    # `generation == 0` fuerza la primera: `Engine.step(tick=True)` avanza el
+    # reloj **antes** de correr los sistemas, así que el primer frame que se ve
+    # aquí es el 1 y el `% 8` no acertaba hasta el frame 8. Resultado medido:
+    # los frames 1..7 fallaban el 100 % de las consultas contra una rejilla
+    # vacía. También cubre el caso de después de un hot reload, donde el módulo
+    # se re-ejecuta y la rejilla vuelve a nacer sin construir.
+    if _grid.generation == 0 or int(ctx.frame) % _RECONSTRUIR_CADA == 0:
         _grid.rebuild(pos_rec.xyz[:, ::2])
+
+    # El destino se **re-deriva** de la reserva cada frame en vez de fiarse del
+    # buffer. `_destinos` es estado de módulo y `importlib.reload` lo pone a
+    # ceros mientras `ag.objetivo` sobrevive en el mundo: tras un hot reload,
+    # los 256 agentes con reserva viva salían disparados al almacén con su
+    # destino a (0,0,0), y el informe de recarga decía `ok=True`. Cuesta una
+    # indexación vectorizada por frame y elimina la dependencia.
+    con_objetivo = ag.objetivo != SIN_OBJETIVO
+    if con_objetivo.any():
+        _destinos[:n][con_objetivo] = pos_rec.xyz[ag.objetivo[con_objetivo].astype(np.int64)]
 
     # **Solo la rebanada de este frame.** Sin esto, todos los agentes sin
     # destino consultan la rejilla en todos los frames: medido, 10,04 ms de sim
@@ -359,7 +404,8 @@ def asignar_objetivos(ctx) -> None:
         global _pedidos, _sin_candidato
         _pedidos += len(filas)
         encontrados = elegidos >= 0
-        _sin_candidato += len(filas) - int(np.count_nonzero(encontrados))
+        fallidos = filas[~encontrados]
+        _sin_candidato += len(fallidos)
         if encontrados.any():
             cand_filas = filas[encontrados]
             cand_rec = elegidos[encontrados]
@@ -372,12 +418,48 @@ def asignar_objetivos(ctx) -> None:
             ag.objetivo[ganadores] = premios.astype(np.uint32)
             rec.plazas[premios] -= 1
             _destinos[ganadores] = pos_rec.xyz[premios]
+        if len(fallidos):
+            _vagar(pos_ag.xyz, fallidos, int(ctx.frame))
 
     # Los que van a depositar tienen el almacén por destino.
     depositando = ag.accion == DEPOSITAR
     if depositando.any():
         _destinos[: len(ag.accion)][depositando] = ALMACEN
+        # La plaza se devuelve al soltar el montón. Sin esto, cada agente que
+        # decidía depositar con una reserva viva se llevaba una plaza a la
+        # tumba: 153 fugas naturales en 800 frames, y al final 166 montones con
+        # comida y **cero plazas libres** — capacidad perdida en silencio.
+        con_reserva = depositando & (ag.objetivo != SIN_OBJETIVO)
+        if con_reserva.any():
+            sueltan = ag.objetivo[con_reserva].astype(np.int64)
+            np.add.at(rec.plazas, sueltan, 1)
         ag.objetivo[depositando] = SIN_OBJETIVO
+
+
+def _vagar(pos: np.ndarray, filas: np.ndarray, frame: int) -> None:
+    """Da destino a los agentes que no encontraron candidato. **Los desatasca.**
+
+    Sin esto, el fallback es un estado ABSORBENTE y la colonia se muere: los
+    agentes convergen al almacén, agotan los montones de su ventana de celdas,
+    la consulta falla, **la celda no cambia**, y vuelve a fallar para siempre.
+    Medido a 2.500 frames: última recolección en el 1213, el 36 % de la comida
+    sin tocar, 561 montones con plaza libre y ninguno al alcance — y la
+    conservación perfecta, así que el invariante daba verde sobre un cadáver.
+
+    El paso es **local**: unas pocas celdas desde donde está, en una dirección
+    determinista por (fila, frame). Mandarlo al borde del mundo también rompe el
+    bloqueo, pero lo aleja de los montones y las recolecciones caen a la mitad
+    (medido: 8.809 → 3.807 en la misma escena). Lo que hace falta es cambiar de
+    celda, no cruzar el mapa.
+
+    Determinista a propósito: sin `rng` dentro del frame y sin asignar nada que
+    no sea el destino (Constitución §5).
+    """
+    angulo = ((filas * 2654435761 + frame * 40503) % 62831).astype(np.float32) * 1e-4
+    salto = np.float32(_grid.cell_size * (2 * RINGS + 1))
+    _destinos[filas, 0] = np.clip(pos[filas, 0] + np.cos(angulo) * salto, -MUNDO_VAGAR, MUNDO_VAGAR)
+    _destinos[filas, 1] = 0.0
+    _destinos[filas, 2] = np.clip(pos[filas, 2] + np.sin(angulo) * salto, -MUNDO_VAGAR, MUNDO_VAGAR)
 
 
 @system(
@@ -411,6 +493,24 @@ def recolectar(ctx) -> None:
     d = _destinos[:n] - pos_ag.xyz
     dist2 = np.einsum("ij,ij->i", d, d)
     llego = dist2 <= (RADIO_LLEGADA * RADIO_LLEGADA)
+
+    # **Soltar el montón agotado, ANTES de nada.** Este era el peor defecto de
+    # la fase: los agentes cuyo objetivo se quedaba a cero se filtraban con un
+    # `cantidad > 0` y **nunca llegaban a la rama que suelta el objetivo**. Con
+    # la reserva puesta, `asignar_objetivos` no los miraba, `mover` no los movía
+    # y `decidir` les daba RECOLECTAR eternamente: muertos para siempre, sin
+    # excepción, sin log y con la conservación de comida intacta. Peor aún, el
+    # instrumento del criterio 3 los contaba como «agentes con destino» — 603 de
+    # ellos — y era lo único que hacía pasar el suelo del 80 %.
+    reservado = ag.objetivo != SIN_OBJETIVO
+    if reservado.any():
+        filas_res = np.flatnonzero(reservado)
+        obj_res = ag.objetivo[filas_res].astype(np.int64)
+        agotado = rec.cantidad[obj_res] <= 0
+        if agotado.any():
+            muertos = filas_res[agotado]
+            rec.plazas[obj_res[agotado]] = 0  # agotado no vuelve a repartir
+            ag.objetivo[muertos] = SIN_OBJETIVO
 
     # Recolectar: llegó a su recurso reservado y le cabe más carga.
     cogiendo = llego & (ag.objetivo != SIN_OBJETIVO) & (ag.carga < CARGA_MAXIMA)

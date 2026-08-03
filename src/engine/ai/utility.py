@@ -137,15 +137,42 @@ class UtilityBrain:
         m = politica.n_considerations
         if len(features) != m:
             raise ValueError(f"{len(features)} columnas para {m} consideraciones")
+        # El dtype de salida tiene que poder representar la acción ganadora. Sin
+        # esta comprobación, con K=300 y un `uint8` la acción 299 salía como 43
+        # —truncada por `& 0xFF`— **sin excepción ni warning**. `decide` validaba
+        # las dos cosas que habrían lanzado igual y no la única que corrompe.
+        limite = np.iinfo(actions_out.dtype).max if actions_out.dtype.kind in "iu" else None
+        if limite is not None and politica.n_actions - 1 > limite:
+            raise ValueError(
+                f"{politica.n_actions} acciones no caben en {actions_out.dtype}: el indice "
+                f"maximo seria {politica.n_actions - 1} y el dtype llega a {limite}"
+            )
 
         feats = self._features[:n]
         for j, (columna, consideracion) in enumerate(
             zip(features, politica.considerations, strict=True)
         ):
+            # Una columna de longitud 1 se DIFUNDE en silencio y los n agentes
+            # salen con la misma acción; una de longitud n+k lanza. Se exige la
+            # longitud exacta para que los dos casos fallen igual de fuerte.
+            if len(columna) != n:
+                raise ValueError(
+                    f"la columna {j} ({consideracion.name!r}) tiene {len(columna)} valores "
+                    f"para {n} agentes"
+                )
             _aplicar_curva(columna, consideracion.curve, feats[:, j])
 
         scores = self._scores[:n]
         np.matmul(feats, politica.weights, out=scores)
+
+        # Un NaN en cualquier columna se propaga por el `matmul` a las K
+        # puntuaciones, sobrevive a la penalización y hace que `argmax` devuelva
+        # el índice 0 — o sea, el agente elige la acción 0 **aunque esté
+        # prohibida**, sin excepción y sin warning. Sanearlo cuesta una pasada y
+        # cierra el agujero: un NaN pasa a ser «la peor acción posible».
+        np.nan_to_num(
+            scores, copy=False, nan=float(_PENALIZACION), posinf=0.0, neginf=float(_PENALIZACION)
+        )
 
         if unavailable is not None:
             penal = self._penal[:n]

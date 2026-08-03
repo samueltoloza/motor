@@ -90,7 +90,14 @@ def caer(ctx) -> None:
         np.multiply(tmp, np.float32(ctx.dt), out=tmp)
         xyz[:, 0] += tmp
         # Un poco de vaivén en z también, desfasado, o la nevada se ve plana.
-        np.cos(seno, out=tmp)
+        # El coseno se calcula sobre el ÁNGULO, no sobre `seno`: la versión
+        # anterior reutilizaba el buffer que ya contenía `sin(ángulo)` y salía
+        # `cos(sin(x))`, que vive en [0,54, 1] y **nunca cambia de signo** —
+        # medido, 0 de 7.198.002 deltas negativos. La nevada entera se
+        # trasladaba en vez de oscilar.
+        np.multiply(copo.giro, t, out=tmp)
+        np.add(tmp, copo.fase, out=tmp)
+        np.cos(tmp, out=tmp)
         np.multiply(tmp, copo.vaiven, out=tmp)
         np.multiply(tmp, np.float32(ctx.dt * 0.6), out=tmp)
         xyz[:, 2] += tmp

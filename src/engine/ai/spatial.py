@@ -26,6 +26,10 @@ trabajo de un agente que ya iba a algún sitio.
 import numpy as np
 
 
+class RhiGridDesincronizada(RuntimeError):
+    """La rejilla se consulta con un numero de objetivos distinto al indexado."""
+
+
 class SpatialGrid:
     """Rejilla uniforme sobre el plano XZ para «lo más cercano».
 
@@ -43,6 +47,7 @@ class SpatialGrid:
         "cells_x",
         "cells_z",
         "generation",
+        "n_indexados",
         "origin",
     )
 
@@ -65,6 +70,7 @@ class SpatialGrid:
         self._inicio = np.zeros(n_celdas + 1, dtype=np.int32)
         self._orden = np.zeros(0, dtype=np.int32)
         self.generation = 0
+        self.n_indexados = 0
 
     @property
     def n_cells(self) -> int:
@@ -88,6 +94,7 @@ class SpatialGrid:
         self._inicio[0] = 0
         # `argsort` estable agrupa los índices por celda en un solo array.
         self._orden = np.argsort(celdas, kind="stable").astype(np.int32)
+        self.n_indexados = len(xz)
         self.generation += 1
 
     def nearest(
@@ -113,6 +120,15 @@ class SpatialGrid:
         salida[:] = -1
         if n == 0 or len(objetivos_xz) == 0:
             return salida
+        # El indice guarda posiciones de OTRO array: si el numero de objetivos
+        # cambio desde el ultimo `rebuild`, los indices ya no significan lo
+        # mismo. Al menguar lanza un IndexError incomprensible y **al crecer
+        # devuelve el objetivo equivocado en silencio**, que es peor.
+        if len(objetivos_xz) != self.n_indexados:
+            raise RhiGridDesincronizada(
+                f"la rejilla indexo {self.n_indexados} objetivos y la consulta trae "
+                f"{len(objetivos_xz)}: llama a `rebuild` antes de consultar"
+            )
 
         mejor = np.full(n, np.inf, dtype=np.float32)
         cx = ((consultas_xz[:, 0] - self.origin[0]) / self.cell_size).astype(np.int32)

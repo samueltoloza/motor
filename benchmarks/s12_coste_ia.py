@@ -35,8 +35,13 @@ FRAMES = 120
 DT = 1.0 / 60.0
 MUNDO = 110.0
 
-CON_IA = (g.necesidades, g.decidir, g.asignar_objetivos, g.mover, g.recolectar)
-SIN_IA = (g.necesidades, g.asignar_objetivos, g.mover, g.recolectar)
+# `colorear` va en los DOS brazos porque es quien llama a `_turnos.advance()`.
+# Sin él, el turno se queda clavado en 0: `decidir` re-decide siempre la misma
+# rebanada `0::8` y **el 87,5 % de la colonia no decide nunca**, así que el
+# cociente se medía sobre un mundo inerte y sobre las mismas 250 filas calientes
+# en caché — sesgado hacia abajo justo en la dirección de la conclusión.
+CON_IA = (g.necesidades, g.decidir, g.asignar_objetivos, g.mover, g.recolectar, g.colorear)
+SIN_IA = (g.necesidades, g.asignar_objetivos, g.mover, g.recolectar, g.colorear)
 
 
 def escena(world) -> None:
@@ -151,6 +156,9 @@ def main() -> dict:
         ),
         "costura": "los dos brazos tienen distinto numero de etapas: el delta "
         "incluye una frontera de etapa",
+        # Sin esto no se sabe si el mundo estaba vivo mientras se medía.
+        "agentes_que_nunca_decidieron": g.turnos().never_decided(AGENTES),
+        "turno_final": g.turnos().turn,
         "estado_termico": "no controlado; portatil pasivo",
     }
 

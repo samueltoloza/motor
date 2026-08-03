@@ -103,6 +103,12 @@ def _con_destino(world: World) -> float:
     return con / max(quieren, 1)
 
 
+def _activos(world: World) -> int:
+    """El denominador de `fraccion_con_destino`. Publicarlo importa: con un solo
+    agente activo, la fracción vale 1,000 y el criterio pasa."""
+    return sum(int(np.count_nonzero(ag.accion != g.DESCANSAR)) for (ag,) in world.query(g.Agente))
+
+
 def _cargando(world: World) -> float:
     llevado = 0.0
     for (ag,) in world.query(g.Agente):
@@ -160,6 +166,13 @@ def main() -> dict:
     sim, total, extract, render = [], [], [], []
     picos = []
     conservacion_rota = 0
+    # El criterio 2 se mide SOBRE LA CORRIDA, no al final. `_ultimo` solo guarda
+    # la última marca por fila, así que una hambruna transitoria se borra en
+    # cuanto el troceado se recupera: medido, una corrida sana y otra con 570 de
+    # 630 frames congelados publicaban los MISMOS números.
+    peor_latencia = 0
+    peor_sin_decidir = 0
+    peor_destino = 1.0
     try:
         for i in range(FRAMES + WARMUP):
             if engine.window is not None and engine.window.should_close:
@@ -178,6 +191,10 @@ def main() -> dict:
             total_ahora = _en_el_mundo(engine.world) + almacenado + _cargando(engine.world)
             if abs(total_ahora - inicial) > 0.5:
                 conservacion_rota += 1
+            frame_actual = engine.app.clock.frame_index
+            peor_latencia = max(peor_latencia, g.turnos().max_latency(frame_actual, AGENTES))
+            peor_sin_decidir = max(peor_sin_decidir, g.turnos().never_decided(AGENTES))
+            peor_destino = min(peor_destino, _con_destino(engine.world))
 
         almacenado, recolecciones = _colonia(engine.world)
         turnos = g.turnos()
@@ -215,13 +232,17 @@ def main() -> dict:
             else (statistics.median(extract) + statistics.median(render)) <= 1.5,
             "python_total_6ms": statistics.median(total) <= 6.0,
             # -- criterio 2
-            "latencia_max_decision": turnos.max_latency(frame_final, n_ag),
-            "agentes_que_nunca_decidieron": turnos.never_decided(n_ag),
+            "latencia_max_decision": peor_latencia,
+            "agentes_que_nunca_decidieron": peor_sin_decidir,
+            "latencia_final": turnos.max_latency(frame_final, n_ag),
+            "sin_decidir_final": turnos.never_decided(n_ag),
             "frame_index_final": frame_final,
             # -- criterio 3
             "recolecciones": recolecciones,
             "almacenado": round(almacenado, 1),
-            "fraccion_con_destino": round(_con_destino(engine.world), 3),
+            "fraccion_con_destino": round(peor_destino, 3),
+            "fraccion_con_destino_final": round(_con_destino(engine.world), 3),
+            "agentes_activos_final": _activos(engine.world),
             "consultas_de_objetivo": g.fallback()[0],
             "sin_candidato": g.fallback()[1],
             "tasa_de_fallback": round(g.fallback()[1] / max(g.fallback()[0], 1), 4),

@@ -218,7 +218,16 @@ def reload_modules(
             None,
         )
 
-    en_schedule = {qual for _, qual in schedule.system_targets()}
+    # Se comparan pares (módulo, qualname), no solo el qualname, y **solo contra
+    # los módulos recargados**. Comparar un subconjunto contra el total tenía las
+    # dos caras del error: recargar lo que devuelve `GameplayWatcher.changed()`
+    # —el consumo natural de la API— reportaba como borrados todos los sistemas
+    # de los módulos que no se recargaron; y dos sistemas homónimos en módulos
+    # distintos colapsaban en una sola entrada, así que borrar uno no se
+    # detectaba y **seguía corriendo** con `ok=True`. `system_targets()` ya
+    # devuelve el par: la información estaba ahí sin usar.
+    recargados = set(names)
+    en_schedule = {(mod, qual) for mod, qual in schedule.system_targets() if mod in recargados}
     declarados = declared_systems(modules, snapshot)
     report = ReloadReport(
         modules=names,
@@ -227,8 +236,8 @@ def reload_modules(
         reload_ms=reload_ms,
         rebuild_ms=rebuild_ms,
         total_ms=(time.perf_counter() - t0) * 1e3,
-        systems_added=tuple(sorted(declarados - en_schedule)),
-        systems_removed=tuple(sorted(en_schedule - declarados)),
+        systems_added=tuple(f"{m}.{q}" for m, q in sorted(declarados - en_schedule)),
+        systems_removed=tuple(f"{m}.{q}" for m, q in sorted(en_schedule - declarados)),
     )
     if report.orphan_components:
         _log.warning(
@@ -253,7 +262,7 @@ def reload_modules(
 
 def declared_systems(
     modules: tuple[ModuleType, ...], snapshot: dict[str, dict] | None = None
-) -> set[str]:
+) -> set[tuple[str, str]]:
     """Los ``@system`` que estos módulos declaran **en su fuente actual**.
 
     Se mira el atributo que cuelga el decorador, no el nombre: una función
@@ -273,7 +282,7 @@ def declared_systems(
     objeto **idéntico** al de antes. Medido: `mover is antes_mover` → False,
     `frenar is antes_frenar` → True.
     """
-    declarados: set[str] = set()
+    declarados: set[tuple[str, str]] = set()
     for module in modules:
         previo = (snapshot or {}).get(module.__name__, {})
         for nombre, obj in vars(module).items():
@@ -283,7 +292,7 @@ def declared_systems(
                 continue
             if previo.get(nombre) is obj:
                 continue  # fantasma: el fuente nuevo ya no lo define
-            declarados.add(getattr(obj, "__qualname__", nombre))
+            declarados.add((module.__name__, getattr(obj, "__qualname__", nombre)))
     return declarados
 
 

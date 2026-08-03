@@ -68,11 +68,43 @@ def auditar(fuente: Path) -> list[str]:
                     f"{fuente.name}:{nodo.lineno}: importa el submódulo {modulo}, no el paquete"
                 )
         elif isinstance(nodo, ast.Import):
-            violaciones.extend(
-                f"{fuente.name}:{nodo.lineno}: importa {a.name}"
-                for a in nodo.names
-                if a.name.startswith("engine") and any(p.startswith("_") for p in a.name.split("."))
-            )
+            # `import X as Y` era el agujero grande: la MISMA violacion que el
+            # test siembra (`from engine.render.instanced import MeshData`) se
+            # volvia invisible escribiendola `import engine.render.instanced as
+            # ri`, y el simbolo privado quedaba igual de accesible. Ahora se
+            # marca todo submodulo de engine, con alias o sin el.
+            for a in nodo.names:
+                if not a.name.startswith("engine"):
+                    continue
+                partes = a.name.split(".")
+                if any(p.startswith("_") for p in partes):
+                    violaciones.append(f"{fuente.name}:{nodo.lineno}: importa {a.name}")
+                elif len(partes) > 2:
+                    violaciones.append(
+                        f"{fuente.name}:{nodo.lineno}: importa el submodulo {a.name}, no el paquete"
+                    )
+        # (c) acceso privado por la puerta de atras: getattr/vars/__dict__ y
+        # `importlib.import_module`. Sin esta rama, quien quisiera saltarse la
+        # frontera solo tenia que escribirlo en una linea distinta.
+        elif isinstance(nodo, ast.Call):
+            fn = nodo.func
+            nombre = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+            if nombre in ("getattr", "setattr", "hasattr", "delattr"):
+                arg = nodo.args[1] if len(nodo.args) > 1 else None
+                if isinstance(arg, ast.Constant) and str(arg.value).startswith("_"):
+                    violaciones.append(
+                        f"{fuente.name}:{nodo.lineno}: {nombre} sobre el privado {arg.value!r}"
+                    )
+            elif nombre in ("vars", "import_module"):
+                violaciones.append(
+                    f"{fuente.name}:{nodo.lineno}: {nombre}() esquiva la frontera estatica"
+                )
+        elif isinstance(nodo, ast.Subscript):
+            base = nodo.value
+            if isinstance(base, ast.Attribute) and base.attr == "__dict__":
+                violaciones.append(
+                    f"{fuente.name}:{nodo.lineno}: accede por __dict__, que esquiva la frontera"
+                )
         # (b) acceso a atributos privados en tiempo de ejecución
         elif isinstance(nodo, ast.Attribute) and nodo.attr.startswith("_"):
             if not nodo.attr.startswith("__"):
@@ -125,6 +157,19 @@ class TestSeparacionMotorJuego:
 
 
 # --------------------------------------------- criterio 3: progreso
+
+
+@pytest.fixture(autouse=True)
+def _turnos_limpios():
+    """`_turnos` es un global de modulo y ningun test lo reseteaba: el segundo
+    arrancaba con las filas ya marcadas por el primero, asi que `never_decided`
+    salia 0 aunque el troceado no hubiera decidido a nadie. Un oraculo que
+    depende del orden de ejecucion no es un oraculo."""
+    from games.colonia import gameplay as g
+
+    g.turnos().reset()
+    yield
+    g.turnos().reset()
 
 
 class TestElMundoCambia:
@@ -220,6 +265,47 @@ class TestElMundoCambia:
         en_mundo, cargando, almacenado, recolecciones = self._totales(world, g)
         assert abs((en_mundo + cargando + almacenado) - inicial) < 0.5
         assert recolecciones == 0, "sin este segundo instrumento, lo de arriba bastaría"
+
+    def test_sobrevive_a_una_recarga_en_caliente_en_medio(self, tmp_path) -> None:
+        """**Criterio 3**, la mitad que el diseño exige y que no existía.
+
+        `slice-v1.md:249` pide «≥1.000 frames con una recarga en caliente en
+        medio», y la revisión adversarial encontró que ese test tenía cero
+        coincidencias de `reload` en el fichero. Era el que habría cazado que
+        `_destinos` y `_grid` son estado de módulo: `importlib.reload` los
+        re-ejecuta mientras `ag.objetivo` sobrevive en el mundo, así que los
+        agentes con reserva viva salían disparados al almacén con el destino a
+        (0,0,0) — y el informe de recarga decía `ok=True`.
+        """
+        import importlib
+
+        from games.colonia import gameplay as g
+
+        world, _ = self._mundo(n_agentes=400)
+        self._correr(world, g, 300)
+        antes = self._totales(world, g)
+        con_reserva_antes = sum(
+            int(np.count_nonzero(ag.objetivo != g.SIN_OBJETIVO)) for (ag,) in world.query(g.Agente)
+        )
+        assert con_reserva_antes > 0, "sin reservas vivas el test no probaría nada"
+
+        # La recarga real del módulo de gameplay, que es lo que hace el motor.
+        importlib.reload(g)
+        g.turnos().reset()
+
+        self._correr(world, g, 700)
+        despues = self._totales(world, g)
+        en_mundo, cargando, almacenado, recolecciones = despues
+
+        assert abs((en_mundo + cargando + almacenado) - antes[0] - antes[1] - antes[2]) < 0.5, (
+            "la recarga rompió la conservación"
+        )
+        assert recolecciones > antes[3], (
+            f"la colonia dejó de trabajar tras recargar: {antes[3]} → {recolecciones}"
+        )
+        # Y la cota de candidatos se recupera sola: la rejilla vuelve a nacer sin
+        # construir y `asignar_objetivos` lo detecta por `generation == 0`.
+        assert g.grid().generation > 0, "la rejilla no se reconstruyó tras la recarga"
 
     def test_ningun_agente_se_queda_sin_decidir(self) -> None:
         """**Criterio 2**, sobre el juego real y no sobre el programador aislado."""
