@@ -100,6 +100,18 @@ El juego-prueba que tensiona exactamente el punto débil demostrado: colony sim 
 
 **Criterios de salida:** slice jugable con presupuesto completo en p99 publicado; separación motor/juego auditada (el juego solo usa API pública); primer release público instalable (`pip install`).
 
+### Fase 6b — cierre del slice ([informe](fase6b-informe.md) · [diseño](design/cierre-v1.md) · [panel](design/cierre-v1-panel.md))
+
+Cuatro criterios de siete. Lo que entrega: la RHI deja de perder muestras de GPU (`drain_gpu_timings`), el arnés publica p99, GC, warmup y suelo de plataforma, y el criterio 6 gana un quinto ataque —el camino de GPU desde el wheel, que nunca se había ejercido—.
+
+**El veredicto que la fase existía para dar: manda la CPU.** Cociente `GPU p99 / python_total p99` = 0,056–0,069 en tres corridas: la CPU domina por ~16×. Seis fases presupuestando solo CPU estaban justificadas a esta escala.
+
+### Enmienda: «en p99» contradice a la Constitución §4.1, y manda la Constitución
+
+Este criterio se escribió antes de la enmienda 1 del §4. Medido en la Fase 6b: en esta máquina **ninguna corrida cumple un p99 absoluto a ninguna escala**, incluida carga nula sin motor y un solo agente. Un p99 absoluto mide el suelo de ruido de la plataforma. **Los presupuestos absolutos se evalúan sobre la mediana**, con máquina fría y estado térmico declarado; el p99 se publica siempre, como dispersión y nunca como umbral.
+
+**La fase 6 sigue abierta.** El número de agentes es un **rango de 2.000 a 5.000**, no un número: el barrido sale no monótono y los saltos entre escalas caen por debajo del ruido del control nulo (1,39 ms). Y el release está bloqueado: **`motor` está ocupado en PyPI** (driver de MongoDB, 57 versiones), y la publicación está parada por decisión del usuario.
+
 ## Fase 7+ — Expansión por plugins (orden según lo que el slice demande)
 
 Física 2D/3D propia (broad/narrow phase vectorizados), audio espacial, animación + graph, partículas GPU-driven, UI, render avanzado (Forward+/clustered, sombras, PBR/IBL, post-proceso), networking, editor (el editor llega **después** de que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar es el modo de muerte clásico), visual scripting, terrain.

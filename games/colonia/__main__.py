@@ -20,6 +20,7 @@ import json
 import math
 import statistics
 import sys
+import time
 
 import numpy as np
 
@@ -116,6 +117,40 @@ def _cargando(world: World) -> float:
     return llevado
 
 
+def _pct(muestras, q: float) -> float:
+    return float(np.percentile(np.asarray(muestras, dtype=np.float64), q))
+
+
+def _suelo_de_plataforma(n: int) -> dict:
+    """Cola de la plataforma con carga de coste CONSTANTE y sin motor.
+
+    Existe porque el panel de la Fase 6b midió que **el p99 absoluto de esta
+    máquina no mide el motor**: con carga nula el p50 es 0,71 ms y el p99 sube
+    a 4,49; con un solo agente el p99 ya vale 1,75–2,15 ms, el 58–72 % del
+    presupuesto de 3,0. Sin este número al lado, un p99 del motor es
+    indistinguible del ruido del sistema operativo (Constitución §4.1).
+
+    El bloque hace siempre exactamente el mismo trabajo, así que toda su
+    dispersión es plataforma: planificador, interrupciones, térmica.
+    """
+    a = np.ones(30_000, dtype=np.float32)
+    b = np.empty_like(a)
+    muestras = []
+    for _ in range(n):
+        t0 = time.perf_counter()
+        for _ in range(12):
+            np.multiply(a, np.float32(1.000001), out=b)
+            np.add(b, np.float32(1.0), out=a)
+        muestras.append((time.perf_counter() - t0) * 1e3)
+    p50 = statistics.median(muestras)
+    return {
+        "suelo_p50_ms": round(p50, 4),
+        "suelo_p99_ms": round(_pct(muestras, 99), 4),
+        "suelo_p99_sobre_p50": round(_pct(muestras, 99) / max(p50, 1e-9), 2),
+        "suelo_frames": n,
+    }
+
+
 def main() -> dict:
     configure_logging()
     if not HEADLESS:
@@ -163,9 +198,18 @@ def main() -> dict:
     engine.start(scene=escena)
     inicial = _en_el_mundo(engine.world)
 
-    sim, total, extract, render = [], [], [], []
+    sim, total, extract, render, gc = [], [], [], [], []
     picos = []
     conservacion_rota = 0
+    # -- instrumento de GPU (§2 del diseño de Fase 6b) ----------------------
+    # Se DRENA, no se lee la foto. `gpu_timings` es una sola ranura que puede
+    # sobrescribirse varias veces dentro de una misma llamada; medido offscreen
+    # y sin vsync —el caso más favorable— la foto pierde el 9,2 % de las
+    # muestras, y el máximo publicado salía 7,82× corto en el panel.
+    gpu_por_label: dict[str, list[float]] = {}
+    gpu_vistos: set[int] = set()
+    gpu_duplicadas = 0
+    ts_overflow = 0
     # El criterio 2 se mide SOBRE LA CORRIDA, no al final. `_ultimo` solo guarda
     # la última marca por fila, así que una hambruna transitoria se borra en
     # cuanto el troceado se recupera: medido, una corrida sana y otra con 570 de
@@ -180,12 +224,26 @@ def main() -> dict:
             if feature is not None:
                 _camara(engine, feature, i * DT)
             stats = engine.step(DT, tick=True)
+            # Se drena SIEMPRE, también en el warmup: si no, las muestras del
+            # arranque se quedan en la cola y contaminan la primera medida.
+            if not HEADLESS:
+                lote = engine.gfx.drain_gpu_timings()
+                ts_overflow = max(ts_overflow, engine.gfx.last_frame_stats.timestamp_overflow)
+                if i >= WARMUP:
+                    for muestra in lote:
+                        if muestra.frame_index in gpu_vistos:
+                            gpu_duplicadas += 1
+                            continue
+                        gpu_vistos.add(muestra.frame_index)
+                        for etiqueta, ms in muestra.ms.items():
+                            gpu_por_label.setdefault(etiqueta, []).append(ms)
             if i < WARMUP:
                 continue
             sim.append(stats.sim_ms)
             extract.append(stats.extract_ms)
             render.append(stats.render_cpu_ms)
             total.append(stats.python_total_ms)
+            gc.append(stats.gc_ms)
             picos.append(stats.python_total_ms)
             almacenado, _ = _colonia(engine.world)
             total_ahora = _en_el_mundo(engine.world) + almacenado + _cargando(engine.world)
@@ -200,6 +258,7 @@ def main() -> dict:
         turnos = g.turnos()
         n_ag = AGENTES
         frame_final = engine.app.clock.frame_index
+        gpu = _resumen_gpu(engine, gpu_por_label, gpu_vistos, gpu_duplicadas, ts_overflow, total)
         resultado = {
             "demo": "colonia",
             "modo": "headless" if HEADLESS else "gpu",
@@ -216,13 +275,25 @@ def main() -> dict:
             "rings": g.RINGS,
             "arquetipos": engine.world.stats()["archetypes"],
             "frames": len(sim),
+            # El warmup se PUBLICA. Antes decía `frames: 600` y callaba que
+            # hubo 630: descartar el arranque es legítimo, descartarlo sin
+            # decirlo convierte un p99 en otra cosa, porque los frames caros del
+            # arranque son justo la cola.
+            "warmup_frames": WARMUP,
             "dt_fijo_ms": DT * 1e3,
             "adaptador": "headless" if HEADLESS else engine.gfx.adapter.name,
-            # -- criterio 1
+            # -- criterio 1: los presupuestos ABSOLUTOS se evalúan sobre la
+            # MEDIANA (Constitución §4.1). El p99 va al lado como dispersión,
+            # nunca como umbral: el panel de Fase 6b midió 0 de 77 corridas
+            # cumpliendo p99 <= 3,0 ms a ninguna escala, incluida carga nula.
             "sim_p50_ms": round(statistics.median(sim), 4),
             "extract_p50_ms": round(statistics.median(extract), 4),
             "render_cpu_p50_ms": round(statistics.median(render), 4),
             "python_total_p50_ms": round(statistics.median(total), 4),
+            "sim_p99_ms": round(_pct(sim, 99), 4),
+            "extract_p99_ms": round(_pct(extract, 99), 4),
+            "render_cpu_p99_ms": round(_pct(render, 99), 4),
+            "python_total_p99_ms": round(_pct(total, 99), 4),
             "python_total_max_ms": round(max(picos), 4),
             "pico_sobre_mediana": round(max(picos) / max(statistics.median(total), 1e-9), 2),
             "dispersion_total": round(max(total) / max(min(total), 1e-9), 2),
@@ -231,6 +302,18 @@ def main() -> dict:
             if HEADLESS
             else (statistics.median(extract) + statistics.median(render)) <= 1.5,
             "python_total_6ms": statistics.median(total) <= 6.0,
+            # -- el GC: el p99 es donde se ve (Constitución §6), y una escalera
+            # bien afinada puede estar simplemente no habiendo disparado en esta
+            # corrida. Sin el contador, un p99 bueno es indistinguible de uno con
+            # suerte.
+            "gc_p50_ms": round(statistics.median(gc), 4),
+            "gc_p99_ms": round(_pct(gc, 99), 4),
+            "gc_max_ms": round(max(gc), 4),
+            "frames_con_gc": int(sum(1 for x in gc if x > 0.0)),
+            # -- suelo de ruido de la plataforma, misma sesión, sin motor
+            **_suelo_de_plataforma(len(sim)),
+            # -- criterios A/B/C: el instrumento de GPU y el veredicto
+            **gpu,
             # -- criterio 2
             "latencia_max_decision": peor_latencia,
             "agentes_que_nunca_decidieron": peor_sin_decidir,
@@ -253,6 +336,53 @@ def main() -> dict:
     finally:
         engine.close()
     return resultado
+
+
+def _resumen_gpu(engine, por_label, vistos, duplicadas, overflow, total_cpu) -> dict:
+    """Tiempo de GPU por label, y el veredicto de quién manda.
+
+    La cobertura se publica como **diagnóstico, no como umbral**: el panel de
+    Fase 6b midió cobertura del 87–98 % —que aprueba cualquier umbral
+    razonable— mientras el máximo publicado salía 7,82× corto. Lo que sí es
+    criterio es `descartadas == 0`: muestras que la RHI resolvió y nadie vio.
+    """
+    if HEADLESS:
+        return {"gpu": "no medida (headless)"}
+    resumen: dict = {
+        "gpu_muestras": len(vistos),
+        "gpu_duplicadas": duplicadas,
+        "gpu_descartadas": engine.gfx.gpu_timings_dropped,
+        "gpu_timestamp_overflow": overflow,
+        "gpu_periodo_ns": round(engine.gfx.gpu_timestamp_period_ns, 6),
+    }
+    suma_p50 = 0.0
+    suma_p99 = 0.0
+    etiquetas = {}
+    for etiqueta, ms in sorted(por_label.items()):
+        p50, p99 = statistics.median(ms), _pct(ms, 99)
+        etiquetas[etiqueta] = {
+            "p50_ms": round(p50, 4),
+            "p99_ms": round(p99, 4),
+            "max_ms": round(max(ms), 4),
+            "min_ms": round(min(ms), 4),
+            "n": len(ms),
+        }
+        suma_p50 += p50
+        suma_p99 += p99
+    resumen["gpu_por_pass"] = etiquetas
+    resumen["gpu_total_p50_ms"] = round(suma_p50, 4)
+    resumen["gpu_total_p99_ms"] = round(suma_p99, 4)
+    # Cota de cordura (a): un cero exacto delata un periodo perdido. La cota
+    # per-frame contra la pared de CPU NO se evalúa: la GPU es asíncrona y
+    # encolada, y un pass puede abarcar más pared que el frame que lo encoló.
+    resumen["gpu_ceros_exactos"] = sum(1 for ms in por_label.values() for x in ms if x <= 0.0)
+    if total_cpu:
+        cpu_p50 = statistics.median(total_cpu)
+        cpu_p99 = _pct(total_cpu, 99)
+        resumen["cociente_gpu_cpu_p50"] = round(suma_p50 / max(cpu_p50, 1e-9), 3)
+        resumen["cociente_gpu_cpu_p99"] = round(suma_p99 / max(cpu_p99, 1e-9), 3)
+        resumen["manda"] = "gpu" if suma_p99 > cpu_p99 else "cpu"
+    return resumen
 
 
 def _material_liso(color):
@@ -283,10 +413,29 @@ if __name__ == "__main__":
     r = main()
     print(
         f"colonia · {r['agentes']:,} agentes · {r['modo']} · "
-        f"sim {r['sim_p50_ms']} + extract {r['extract_p50_ms']} + "
-        f"render {r['render_cpu_p50_ms']} = {r['python_total_p50_ms']} ms p50 "
-        f"(max {r['python_total_max_ms']}, pico/p50 {r['pico_sobre_mediana']}×)"
+        f"{r['frames']} frames (+{r['warmup_frames']} de warmup)"
     )
+    print(
+        f"  p50  sim {r['sim_p50_ms']} + extract {r['extract_p50_ms']} + "
+        f"render {r['render_cpu_p50_ms']} = {r['python_total_p50_ms']} ms   "
+        f"<- el presupuesto se evalúa AQUÍ (Constitución §4.1)"
+    )
+    print(
+        f"  p99  sim {r['sim_p99_ms']} + extract {r['extract_p99_ms']} + "
+        f"render {r['render_cpu_p99_ms']} = {r['python_total_p99_ms']} ms   "
+        f"<- dispersión, NO umbral"
+    )
+    print(
+        f"  suelo de plataforma (sin motor): p50 {r['suelo_p50_ms']} · "
+        f"p99 {r['suelo_p99_ms']} ({r['suelo_p99_sobre_p50']}× la mediana) · "
+        f"GC en {r['frames_con_gc']} frames, p99 {r['gc_p99_ms']} ms"
+    )
+    if r["modo"] != "headless":
+        print(
+            f"  GPU: {r['gpu_muestras']} muestras · descartadas {r['gpu_descartadas']} · "
+            f"total p50 {r['gpu_total_p50_ms']} / p99 {r['gpu_total_p99_ms']} ms · "
+            f"MANDA LA {r['manda'].upper()} (cociente p99 {r['cociente_gpu_cpu_p99']})"
+        )
     print(
         f"  criterio 2: latencia max {r['latencia_max_decision']} frames (S={r['slices']}) · "
         f"nunca decidieron: {r['agentes_que_nunca_decidieron']} · "

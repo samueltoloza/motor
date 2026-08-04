@@ -327,6 +327,13 @@ def test_el_slice_corre_headless_y_cumple_sus_presupuestos() -> None:
         check=True,
         capture_output=True,
         text=True,
+        # El hijo escribe UTF-8; sin decirlo aquí, `text=True` decodifica con la
+        # página de códigos del sistema (cp1252 en Windows), el hilo lector muere
+        # con UnicodeDecodeError en la primera tilde y `stdout` queda a None **con
+        # código de salida 0**. El test fallaba por la codificación de los
+        # mensajes del arnés, no por el arnés.
+        encoding="utf-8",
+        errors="replace",
         cwd=RAIZ,
         env={
             **dict(__import__("os").environ),
@@ -339,5 +346,12 @@ def test_el_slice_corre_headless_y_cumple_sus_presupuestos() -> None:
     datos = json.loads(salida.stdout.strip().splitlines()[-1])
     assert datos["agentes_que_nunca_decidieron"] == 0
     assert datos["frames_con_conservacion_rota"] == 0
+    # El warmup se publica: un p99 sobre una ventana no declarada no es un p99.
+    assert datos["warmup_frames"] > 0
+    assert datos["frames"] > 0
+    assert datos["sim_p99_ms"] >= datos["sim_p50_ms"]
+    # El suelo de la plataforma va en la misma corrida, o el p99 no es
+    # interpretable (Constitución §4.1).
+    assert datos["suelo_p50_ms"] > 0.0
     assert datos["recolecciones"] > 0
     assert datos["frame_index_final"] > 0, "el reloj de frames no avanzó"

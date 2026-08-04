@@ -9,6 +9,7 @@ validación y traducción de descriptores ocurre en la creación de recursos.
 """
 
 import time
+from collections import deque
 
 import wgpu
 from wgpu.backends.wgpu_native import GPUCanvasContext
@@ -96,6 +97,11 @@ MAX_TIMESTAMP_PASSES = 8
 _TS_QUERIES = MAX_TIMESTAMP_PASSES * 2
 _TS_BUFFER_SIZE = _TS_QUERIES * 8
 _TS_STAGING_RING = 3
+# Cota de la cola de muestras sin drenar. El consumidor drena cada frame, así
+# que 256 son ~4 s a 60 Hz: suficiente para que un parón no pierda nada, y lo
+# bastante acotado para que un consumidor que NO drena se note en el contador
+# en vez de crecer sin límite.
+_TS_PENDING_MAX = 256
 
 
 def map_features(wgpu_features: set[str]) -> FeatureBit:
@@ -522,6 +528,8 @@ class WgpuGraphicsContext(GraphicsContext):
         "_size",
         "_surface_format",
         "_timings",
+        "_timings_dropped",
+        "_timings_pending",
         "_ts_period",
         "_ts_query_set",
         "_ts_resolve_buffer",
@@ -563,6 +571,8 @@ class WgpuGraphicsContext(GraphicsContext):
         self._frame_index = 0
         self._last_stats = RhiFrameStats()
         self._timings = GpuTimings()
+        self._timings_pending: deque[GpuTimings] = deque()
+        self._timings_dropped = 0
 
         if FeatureBit.TIMESTAMP_QUERY in self._adapter_desc.features:
             self._ts_query_set = self._device.create_query_set(type="timestamp", count=_TS_QUERIES)
@@ -616,7 +626,46 @@ class WgpuGraphicsContext(GraphicsContext):
 
     @property
     def gpu_timings(self) -> GpuTimings:
+        """La muestra resuelta más reciente. **Foto, no serie.**
+
+        Para medir hay que usar ``drain_gpu_timings()``: leer esta propiedad
+        una vez por frame pierde muestras en silencio, porque varias resuelven
+        juntas dentro de una misma llamada a ``_collect_timings``.
+        """
         return self._timings
+
+    def drain_gpu_timings(self) -> tuple[GpuTimings, ...]:
+        """Todas las muestras resueltas desde la llamada anterior, y las vacía.
+
+        Es el canal de medición. Puede devolver 0, 1 o varias muestras por
+        frame —la resolución es asíncrona con latencia de 1–3 frames— y puede
+        devolverlas fuera de orden; cada una trae su ``frame_index``.
+        """
+        muestras = tuple(self._timings_pending)
+        self._timings_pending.clear()
+        return muestras
+
+    @property
+    def gpu_timestamp_period_ns(self) -> float:
+        """Nanosegundos por tick del reloj de la GPU.
+
+        Es pública porque es una **cota de cordura publicable**: un valor
+        implausible delata que los `ms` de `GpuTimings` están escalados mal, y
+        quien mide tiene que poder pegarlo al informe sin tocar `_ts_period`.
+        """
+        return self._ts_period
+
+    @property
+    def gpu_timings_dropped(self) -> int:
+        """Muestras resueltas que nadie llegó a ver.
+
+        Sube por dos motivos: una excepción al resolver el mapeo, o un
+        consumidor que no drena y desborda la cota de ``_TS_PENDING_MAX``.
+        Publicarlo es lo que permite distinguir «la GPU iba adelantada» de «el
+        instrumento perdió la muestra», que es la confusión que hundió al
+        criterio B en el diseño original.
+        """
+        return self._timings_dropped
 
     # -- recursos ----------------------------------------------------------
 
@@ -1027,9 +1076,22 @@ class WgpuGraphicsContext(GraphicsContext):
                 buf.unmap()
             except Exception:
                 _log.exception("fallo resolviendo timestamps de GPU; se descarta la muestra")
+                self._timings_dropped += 1
             else:
+                muestra = GpuTimings(frame_index=entry["frame"], ms=ms)
+                # La cola se queda con TODAS las muestras resueltas, incluidas
+                # las que llegan fuera de orden. `_timings` conserva la
+                # semántica antigua (la más reciente) para quien solo quiera
+                # una foto, pero **no es el canal de medición**: el panel de la
+                # Fase 6b midió que 196 de 209 muestras perdidas se perdían
+                # justo aquí, sobrescritas dentro de una misma llamada, y que
+                # con eso el máximo publicado salía 7,82× corto.
+                self._timings_pending.append(muestra)
+                if len(self._timings_pending) > _TS_PENDING_MAX:
+                    self._timings_pending.popleft()
+                    self._timings_dropped += 1
                 if entry["frame"] > self._timings.frame_index:
-                    self._timings = GpuTimings(frame_index=entry["frame"], ms=ms)
+                    self._timings = muestra
             entry["state"] = "free"
             entry["promise"] = None
             entry["labels"] = ()

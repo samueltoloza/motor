@@ -1,0 +1,43 @@
+# Changelog
+
+Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
+Versionado: [SemVer](https://semver.org/lang/es/).
+
+## [No publicado] — 0.1.0.dev0
+
+**Este paquete no se ha publicado en ningún índice.** El nombre de distribución
+está sin decidir: `motor` está ocupado en PyPI (driver asíncrono de MongoDB, 57
+versiones, la última la 3.7.1), así que `pip install motor` **no** instala esto.
+
+### Añadido
+
+- **Motor** (`engine`): RHI sobre wgpu (L0), núcleo y reloj (L1), ECS con
+  columnas de numpy y arquetipos, sistema de trabajos y assets con recarga en
+  caliente (L2), renderer instanciado, tabla de materiales con arrays de textura
+  por clase de tamaño, y utility AI vectorizada con troceado temporal y consulta
+  espacial (L3).
+- **Vertical slice** (`games.colonia`): colonia con agentes que deciden, eligen
+  montón, caminan, recolectan y depositan. Va **dentro del wheel**.
+- `LICENSE` (MIT) y `py.typed` (PEP 561).
+
+### Deuda declarada
+
+Se dice aquí porque un release que la esconde miente:
+
+- **El número de agentes sostenible no está resuelto.** El barrido de la Fase 6b
+  (`benchmarks/s13_cierre.py`, 3 rondas round-robin con enfriado) sale **no
+  monótono** —5.000 agentes midieron menos que 4.000— y los tres saltos entre
+  escalas caen **por debajo del ruido propio del control nulo (1,39 ms)**. Lo
+  publicable es un **rango de 2.000 a 5.000 agentes** en la máquina de
+  referencia, no un número. El «~4.000» del informe de Fase 6 **no se reproduce**.
+- **Los presupuestos absolutos no son normativos**: portátil de refrigeración
+  pasiva sin control térmico. Lo que viaja son los cocientes pareados.
+- **El criterio 5 de la Fase 6 (coste de la IA) sigue sin resolverse**: 1,175 con
+  control nulo 1,147.
+- Los cocientes del kernel de IA (1,50–2,26× del layout, 0,93× de las curvas)
+  **siguen sin verificación independiente**.
+- Spawn/despawn de recursos en caliente con objetivos apuntando a índices
+  reindexados: sin cubrir, declarado como el escenario más probable de
+  corrupción restante.
+- Solo Windows 10 + CPython 3.14.6. El wheel es `py3-none-any`, pero `wgpu` y
+  `glfw` traen binarios por plataforma: **ninguna otra se ha probado**.

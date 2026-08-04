@@ -265,6 +265,25 @@ class GraphicsContext(ABC):
     @abstractmethod
     def gpu_timings(self) -> GpuTimings: ...
 
+    @abstractmethod
+    def drain_gpu_timings(self) -> tuple[GpuTimings, ...]:
+        """Todas las muestras de GPU resueltas desde la llamada anterior.
+
+        ``gpu_timings`` es una foto —la muestra más reciente— y leerla una vez
+        por frame **pierde muestras en silencio**: varias resuelven juntas y se
+        sobrescriben entre sí. Quien mida usa esto.
+        """
+
+    @property
+    @abstractmethod
+    def gpu_timings_dropped(self) -> int:
+        """Muestras resueltas que nadie llegó a ver. Se publica siempre."""
+
+    @property
+    @abstractmethod
+    def gpu_timestamp_period_ns(self) -> float:
+        """Nanosegundos por tick del reloj de GPU. Cota de cordura publicable."""
+
     # -- recursos --
     @abstractmethod
     def create_buffer(

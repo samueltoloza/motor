@@ -417,6 +417,90 @@ class TestRenderOffscreen:
         )
         assert timings.frame_index >= 0
 
+    def test_drenar_timings_no_pierde_ninguna_muestra_resuelta(self, gfx) -> None:
+        """Regresión del hallazgo crítico del panel de Fase 6b.
+
+        `gpu_timings` es UNA ranura que `_collect_timings` puede sobrescribir
+        varias veces dentro de la misma llamada: con latencia de 1–3 frames,
+        varias muestras resuelven juntas y las anteriores se pierden aunque se
+        hayan publicado. Medido en el panel: 196 de 209 muestras perdidas eran
+        eso, y con ellas el máximo publicado salía 7,82× corto.
+
+        El test compara las dos vías sobre la MISMA corrida: leer la foto una
+        vez por frame contra drenar. Reproducido aquí, offscreen 8×8 y sin
+        vsync —o sea, en el caso MÁS favorable a la foto—: 240 frames, 239
+        muestras resueltas, **la foto solo ve 217 (pierde el 9,2 %)**, y 22 de
+        las llamadas a `drain` devuelven dos muestras de golpe. El umbral
+        `frames - 3` de abajo es lo que caza una regresión al camino de foto.
+        """
+        from engine.rhi import FeatureBit
+
+        if not gfx.adapter.supports(FeatureBit.TIMESTAMP_QUERY):
+            pytest.skip("sin TIMESTAMP_QUERY en este adaptador")
+        target = gfx.create_texture(
+            width=8,
+            height=8,
+            format=TextureFormat.RGBA8_UNORM,
+            usage=TextureUsage.RENDER_TARGET,
+        )
+        gfx.drain_gpu_timings()  # descarta lo que dejaran los tests anteriores
+        frames = 60
+        drenadas: list[int] = []
+        foto: set[int] = set()
+        for _ in range(frames):
+            frame = gfx.begin_frame()
+            frame.render_pass(colors=(ColorAttachment(target=target),), label="medido").end()
+            frame.finish()
+            drenadas.extend(t.frame_index for t in gfx.drain_gpu_timings())
+            foto.add(gfx.gpu_timings.frame_index)
+        # Drenar no puede duplicar: cada muestra sale una sola vez.
+        assert len(drenadas) == len(set(drenadas)), (
+            f"drain devolvió {len(drenadas)} muestras con solo "
+            f"{len(set(drenadas))} frame_index distintos"
+        )
+        assert len(drenadas) >= frames - 3, (
+            f"se resolvieron {len(drenadas)} muestras de {frames} frames; "
+            f"descartes declarados: {gfx.gpu_timings_dropped}"
+        )
+        # La foto, leída una vez por frame, ve menos: eso es el defecto.
+        foto.discard(-1)
+        assert len(foto) <= len(drenadas), "la foto no puede ver más que el drenaje"
+        assert gfx.gpu_timings_dropped == 0, (
+            f"{gfx.gpu_timings_dropped} muestras resueltas se perdieron; "
+            "el consumidor drena cada frame, así que no debería perderse ninguna"
+        )
+
+    def test_no_drenar_no_crece_sin_limite_y_lo_declara(self, gfx) -> None:
+        """La cota de la cola es un contador, no una fuga.
+
+        Un consumidor que no drena no puede hacer crecer la memoria sin
+        límite; lo que tiene que pasar es que el contador de descartes suba,
+        que es justo lo que permite distinguir «la GPU iba adelantada» de «el
+        instrumento perdió la muestra».
+        """
+        from engine.rhi import FeatureBit
+        from engine.rhi._wgpu import _TS_PENDING_MAX
+
+        if not gfx.adapter.supports(FeatureBit.TIMESTAMP_QUERY):
+            pytest.skip("sin TIMESTAMP_QUERY en este adaptador")
+        target = gfx.create_texture(
+            width=8,
+            height=8,
+            format=TextureFormat.RGBA8_UNORM,
+            usage=TextureUsage.RENDER_TARGET,
+        )
+        gfx.drain_gpu_timings()
+        base = gfx.gpu_timings_dropped
+        for _ in range(_TS_PENDING_MAX + 40):
+            frame = gfx.begin_frame()
+            frame.render_pass(colors=(ColorAttachment(target=target),), label="medido").end()
+            frame.finish()
+        assert len(gfx._timings_pending) <= _TS_PENDING_MAX
+        assert gfx.gpu_timings_dropped > base, (
+            "se desbordó la cola sin que subiera el contador de descartes"
+        )
+        gfx.drain_gpu_timings()
+
     def test_render_clear_v0_sigue_funcionando(self, gfx) -> None:
         gfx.render_clear((0.1, 0.2, 0.3, 1.0))
         assert gfx.last_frame_stats.passes == 1
