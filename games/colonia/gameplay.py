@@ -19,6 +19,7 @@ Dos decisiones que vienen medidas del panel de diseño y **no son negociables**:
 """
 
 import math
+import time
 
 import numpy as np
 
@@ -26,11 +27,12 @@ from engine.ai import (
     Consideration,
     Curve,
     SliceScheduler,
-    SpatialGrid,
     UtilityBrain,
     UtilityPolicy,
 )
 from engine.ecs import component, f32, system, u8, u32
+from engine.physics import CollisionWorld
+from engine.spatial import SpatialGrid
 
 # --- parámetros de la colonia ------------------------------------------------
 
@@ -558,6 +560,136 @@ def recolectar(ctx) -> None:
         ag.fatiga[descansando] = np.maximum(ag.fatiga[descansando] - 0.25 * ctx.dt, 0.0)
 
     col.frame[0] = int(ctx.frame)
+
+
+# --- física (Fase 7) ---------------------------------------------------------
+
+# El radio NO es un número elegido: es el semilado del cubo que el shader dibuja
+# —`in.pos * 0.5` en `instanced.py:94` sobre un cubo de ±1— así que el agente
+# ocupa exactamente lo que se ve. Un radio físico distinto del dibujado hace que
+# el criterio H («el slice lo usa y se ve») mida dos cosas distintas.
+RADIO_AGENTE = 0.5
+# El montón se dibuja con **la misma malla y la misma escala** que el agente
+# —los dos son entidades con `Pos` en la misma feature instanciada— así que su
+# radio es el mismo. No es un número libre.
+#
+# Y hay una segunda razón, que costó una colonia: el radio del montón está
+# **acoplado a `RADIO_LLEGADA`**. La física separa al agente a
+# `RADIO_AGENTE + RADIO_MONTON` del centro, y `recolectar` exige estar dentro de
+# `RADIO_LLEGADA`. Si la suma supera la llegada, recolectar es geométricamente
+# imposible y la colonia se muere con la conservación intacta: medido con
+# RADIO_MONTON=1,2 (suma 1,7 contra llegada 1,5), las recolecciones cayeron de
+# **6.290 a 4**. El invariante de conservación no lo habría visto; lo vio el
+# contador de progreso, que es justo para lo que existe.
+RADIO_MONTON = 0.5
+assert RADIO_AGENTE + RADIO_MONTON < RADIO_LLEGADA, (
+    "la física separaría al agente más allá del radio de recolección: "
+    "la colonia se moriría con la conservación intacta"
+)
+# Cota de pares: se dimensiona contra la carga p90 medida, no contra un número
+# redondo. El arnés la ajusta con `configurar_fisica`; este valor es el de una
+# escena de 2.000 agentes en régimen permanente y sirve de defecto declarado.
+COTA_PARES = 65_536
+
+_fisica: CollisionWorld | None = None
+# Una muestra por frame. El arnés descarta el warmup y publica p50/p99: la
+# mediana es lo que el presupuesto de la Constitución §4.1 evalúa, y la cola es
+# lo que el apelotonamiento mueve.
+_muestras_ms: list[float] = []
+_stats_fisica = {
+    "pares_candidatos_total": 0,
+    "pares_resueltos_total": 0,
+    "estaticos_resueltos_total": 0,
+    "penetracion_max_frame": 0.0,
+    "frames_con_cota_alcanzada": 0,
+    "racha_max_frames": 0,
+    "frames": 0,
+}
+
+
+def configurar_fisica(n_agentes: int, lado: float, *, cota: int = COTA_PARES) -> CollisionWorld:
+    """Declara la física con la escena, igual que la rejilla de objetivos.
+
+    Se reconstruye entera —incluidos los contadores— porque el arnés monta
+    varias escenas en el mismo proceso y un contador que sobrevive convierte
+    dos corridas en una sola con el doble de frames.
+    """
+    global _fisica
+    _muestras_ms.clear()
+    _fisica = CollisionWorld(
+        origin=(-lado - 10.0, -lado - 10.0),
+        extent=(2.0 * (lado + 10.0), 2.0 * (lado + 10.0)),
+        radio=RADIO_AGENTE,
+        capacidad=max(n_agentes, 1),
+        cota_pares=cota,
+        pasadas=3,
+    )
+    for k in _stats_fisica:
+        _stats_fisica[k] = 0 if k != "penetracion_max_frame" else 0.0
+    return _fisica
+
+
+def stats_fisica(*, descartar: int = 0) -> dict:
+    """Los contadores del criterio H. **Sin esto, una física no-op lo pasa.**
+
+    `descartar` salta las primeras muestras de tiempo: el warmup incluye el
+    crecimiento de los buffers, que ocurre una vez y no es coste de frame.
+    """
+    salida = dict(_stats_fisica)
+    muestras = _muestras_ms[descartar:]
+    if muestras:
+        a = np.asarray(muestras, dtype=np.float64)
+        salida["ms_p50"] = round(float(np.percentile(a, 50)), 4)
+        salida["ms_p90"] = round(float(np.percentile(a, 90)), 4)
+        salida["ms_p99"] = round(float(np.percentile(a, 99)), 4)
+        salida["ms_max"] = round(float(a.max()), 4)
+        salida["ms_muestras"] = len(muestras)
+    return salida
+
+
+@system(
+    queries=[
+        dict(comps=(Pos, Agente), write=(Pos,)),
+        dict(comps=(Pos, Recurso), write=()),
+    ],
+    reads=(Pos, Agente, Recurso),
+    writes=(Pos,),
+)
+def colisionar(ctx) -> None:
+    """Los agentes dejan de atravesarse entre sí y de atravesar los montones.
+
+    Corre **después de `mover`**: `mover` propone la trayectoria y esto la
+    corrige. Al revés, la corrección se pisaría el mismo frame y el agente
+    volvería a solaparse antes de que nadie lo viera.
+    """
+    if _fisica is None:
+        return
+    agentes = list(ctx.queries[0])
+    if not agentes:
+        return
+    pos = agentes[0][0]
+    recursos = list(ctx.queries[1])
+    if recursos and not _fisica.tiene_estaticos:
+        # Los montones no se mueven: el índice se declara UNA vez. Si algún día
+        # el juego los mueve o los destruye, vuelve a llamar a `set_estaticos`;
+        # detectarlo desde dentro no funciona (ver el docstring de ese método).
+        _fisica.set_estaticos(recursos[0][0].xyz[:, ::2], RADIO_MONTON)
+    # El coste de la física se mide DENTRO del frame real y en el mismo
+    # proceso. Es una descomposición, no una diferencia entre dos corridas: dos
+    # totales ruidosos restados dan un residuo que es casi todo ruido, y eso es
+    # justo lo que le pasó a la tabla de la que salía «quedan 0,6–1,2 ms».
+    _t0 = time.perf_counter()
+    s = _fisica.step(pos.xyz, radio_estatico=RADIO_MONTON if recursos else None)
+    _muestras_ms.append((time.perf_counter() - _t0) * 1e3)
+    _stats_fisica["pares_candidatos_total"] += s.pares_candidatos
+    _stats_fisica["pares_resueltos_total"] += s.pares_resueltos
+    _stats_fisica["estaticos_resueltos_total"] += s.estaticos_resueltos
+    _stats_fisica["penetracion_max_frame"] = max(
+        _stats_fisica["penetracion_max_frame"], s.penetracion_max
+    )
+    _stats_fisica["frames_con_cota_alcanzada"] += int(s.cota_alcanzada)
+    _stats_fisica["racha_max_frames"] = max(_stats_fisica["racha_max_frames"], s.racha_max)
+    _stats_fisica["frames"] += 1
 
 
 @system(

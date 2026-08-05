@@ -35,6 +35,20 @@ _CHECK_AI = (
 )
 
 
+# `engine.spatial` es **L2**, y ahí la lista de prohibidos es más larga que en
+# L3: además de L0 no puede arrastrar L3. La rejilla bajó de `engine.ai` en la
+# Fase 7 precisamente para que `engine.physics` pudiera usarla sin que dos
+# módulos de L3 dependieran entre sí; si al bajar se hubiera traído a la IA
+# consigo, la mudanza no habría servido de nada y el test no lo diría.
+_CHECK_SPATIAL = (
+    "import sys; import engine.spatial; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform', "
+    "'engine.ai', 'engine.physics', 'engine.render', 'engine.runtime') "
+    "if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
 def _run(code: str) -> int:
     return subprocess.run([sys.executable, "-c", code], check=False).returncode
 
@@ -61,6 +75,18 @@ class TestLayering:
         simulación sin GPU compitiendo dejaría de ser posible.
         """
         assert _run(_CHECK_AI) == 0, "engine.ai importó L0: la IA dejaría de medirse headless"
+
+    def test_spatial_no_importa_l0_ni_l3(self) -> None:
+        """`engine.spatial` es L2: ni frontera, ni dominio.
+
+        La razón de que exista este paquete es que `engine.ai` y
+        `engine.physics` son los dos L3 y necesitan la misma estructura. Si al
+        bajarla se hubiera arrastrado `engine.ai`, la dependencia entre iguales
+        seguiría ahí, solo que escondida detrás de un import indirecto.
+        """
+        assert _run(_CHECK_SPATIAL) == 0, (
+            "engine.spatial (L2) importó L0 o L3: la mudanza de la Fase 7 no sirvió"
+        )
 
     def test_l0_solo_importa_core_log(self) -> None:
         """L0 no importa L1, con la única excepción transversal declarada en

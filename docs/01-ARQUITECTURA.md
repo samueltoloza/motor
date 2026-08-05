@@ -35,7 +35,7 @@ graph TD
         Scene["Scene / Prefab"] --- Renderer --- Physics["Física"] --- Audio --- AI["IA / Navegación"] --- Anim["Animación"] --- UI --- Net["Networking"] --- Particles["Partículas"] --- Terrain["Terreno/Foliage"]
     end
     subgraph L2["L2 · Runtime"]
-        ECS --- Jobs["Job System"] --- Assets["Asset System / Streaming"] --- RenderGraph["Render Graph"] --- Materials["Material/Shader System"] --- Scripting --- HotReload["Hot Reload"] --- Serial["Reflection / Serialization"]
+        ECS --- Jobs["Job System"] --- Assets["Asset System / Streaming"] --- Spatial["Estructuras espaciales"] --- RenderGraph["Render Graph"] --- Materials["Material/Shader System"] --- Scripting --- HotReload["Hot Reload"] --- Serial["Reflection / Serialization"]
     end
     subgraph L1["L1 · Core"]
         Kernel["App Lifecycle"] --- Events["Event Bus"] --- Config --- Log["Logging"] --- Time --- Math["Math (SoA)"] --- Plugin["Plugin Registry"] --- Memory["Buffer/Pool Manager"]
@@ -51,7 +51,8 @@ Notas de capas:
 - **L0** es el único lugar donde viven los bindings de la lista blanca (Constitución §2). Ningún tipo de `wgpu`, `glfw` o del backend de audio escapa de L0: la RHI y Platform exponen tipos propios. Es el seguro existencial contra dependencias pre-1.0.
 - **Excepción transversal única:** `engine.core.log` es infraestructura sin dependencias (capa fina sobre la stdlib) y puede importarse desde L0. Ningún otro módulo de L1 goza de esta excepción; el test de capas lo verifica módulo a módulo.
 - **L1 Core** no conoce juegos ni render: es infraestructura pura (lifecycle, eventos, config, logging, tiempo, math, pools, plugins).
-- **L2 Runtime** es el corazón data-oriented: ECS, jobs, assets, render graph, materiales, scripting, hot reload, serialización/reflexión.
+- **L2 Runtime** es el corazón data-oriented: ECS, jobs, assets, estructuras espaciales, render graph, materiales, scripting, hot reload, serialización/reflexión.
+- **Las estructuras espaciales son L2 y no L3** (`engine.spatial`, Fase 7). La regla que lo decide: una rejilla uniforme **no sabe qué indexa** —recursos para la IA, agentes para la física— así que es un dato, no una política, y quien la usa declara sus propios radios, cotas y cadencias. Bajó desde `engine.ai` porque `engine.ai` y `engine.physics` son **ambos L3**, y dos módulos de la misma capa no pueden depender entre sí. El caso general: **si dos módulos de L3 necesitan la misma estructura y ninguno de los dos es dueño natural de ella, la estructura es de L2.**
 - **L3** son los sistemas de dominio, todos implementados **como plugins** sobre L2.
 - **L4/L5** herramientas y productos; el Editor es un cliente privilegiado del Runtime, nunca una dependencia de él.
 
@@ -92,7 +93,7 @@ Asignación de los módulos objetivo del proyecto a capas (los no listados deriv
 |---|---|
 | L0 | RHI, Window System, Input (raw), Audio Device, Filesystem |
 | L1 | Core, Memory (pools/buffers), Math, Plugin System, Console (backend), Telemetry (backend), Crash Reporter |
-| L2 | ECS, Job System/Task Scheduler, Asset System/Database/Pipeline, Resource Manager, Streaming, Render Graph, Material/Shader System, Reflection, Serialization, Scripting API, Hot Reload, Testing Framework |
+| L2 | ECS, Job System/Task Scheduler, Asset System/Database/Pipeline, Resource Manager, Streaming, **Estructuras espaciales** (`engine.spatial`), Render Graph, Material/Shader System, Reflection, Serialization, Scripting API, Hot Reload, Testing Framework |
 | L3 | Renderer (Forward+/Clustered, HDR, PBR, IBL, sombras, SSAO/SSR, GI preparada), Lighting, Physics, Audio, Animation (+Graph), Particles, AI/Navigation, Networking, Terrain/Landscape/Foliage, UI, Scene/Prefab, Visual Scripting (runtime) |
 | L4 | Editor (Scene View, Inspector, Hierarchy, Content Browser, Material/Shader/Animation Editors, Sequencer, Graph Editor), Profilers (CPU/GPU/Memory/Frame Debugger), Debug Tools, Documentation Generator |
 | L5 | Launcher, Project System, Build System, Project Wizard, Template Generator |

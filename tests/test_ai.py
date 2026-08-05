@@ -13,11 +13,10 @@ from engine.ai import (
     Consideration,
     Curve,
     SliceScheduler,
-    SpatialGrid,
     UtilityBrain,
     UtilityPolicy,
-    sin_objetivo,
 )
+from engine.spatial import SpatialGrid, sin_objetivo
 
 ACCIONES = ("comer", "dormir", "socializar", "trabajar")
 PESOS = np.array(

@@ -1,7 +1,22 @@
-"""Consulta espacial de objetivo (L3).
+"""Rejilla uniforme sobre el plano XZ (L2).
 
-El patrón que el panel de diseño añadió: el slice necesita «el recurso libre más
-cercano» y el motor **no tenía ninguna estructura espacial**.
+Vivía en `engine.ai` (L3) y bajó aquí en la Fase 7, porque `engine.physics`
+también es L3 y **dos módulos de la misma capa no deben depender entre sí**. El
+panel de diseño ejecutó la mudanza antes de decidirla: 6 ficheros, +14/−8 líneas,
+cero tests rotos y coste de rendimiento cero medido pareado con salida
+bit-idéntica. La frase «bajarla rompe imports existentes» resultó falsa: solo
+tres sitios importaban `SpatialGrid`.
+
+**Dos instancias, nunca una.** La IA y la física no comparten rejilla, y esto no
+es higiene sino un modo de fallo medido: indexan cosas distintas (recursos contra
+agentes), con celda distinta (~9,8 contra el diámetro de contacto) y cadencia
+distinta (1 de cada 8 frames contra cada frame). Si se comparte la instancia y
+los conteos coinciden por casualidad, la guarda `RhiGridDesincronizada` **no
+dispara** y `nearest` devuelve el objetivo equivocado en el 91–97 % de las
+consultas, con `sin_objetivo()` reportando cero. Sin excepción, sin `-1`, sin log.
+
+El patrón que el panel de la Fase 6 añadió: el slice necesita «el recurso libre
+más cercano» y el motor **no tenía ninguna estructura espacial**.
 
 Cuatro cosas se declaran aquí porque el diseño obliga a declararlas, y las cuatro
 tienen su razón medida:
@@ -40,6 +55,8 @@ class SpatialGrid:
     """
 
     __slots__ = (
+        "_celda",
+        "_clave",
         "_conteo",
         "_inicio",
         "_orden",
@@ -69,6 +86,15 @@ class SpatialGrid:
         self._conteo = np.zeros(n_celdas, dtype=np.int32)
         self._inicio = np.zeros(n_celdas + 1, dtype=np.int32)
         self._orden = np.zeros(0, dtype=np.int32)
+        # Buffer de claves del rebuild in-place. Crece por demanda y se
+        # reutiliza: es lo que hace que el rebuild no asigne por frame en
+        # régimen permanente (Fase 7, criterio F).
+        self._clave = np.zeros(0, dtype=np.int64)
+        # Celda de cada punto, en el orden de entrada. Se calcula igualmente
+        # dentro de `rebuild`, así que guardarla es gratis — y evita que quien
+        # la necesite la reconstruya recorriendo las celdas, que es O(celdas) y
+        # no O(puntos).
+        self._celda = np.zeros(0, dtype=np.int64)
         self.generation = 0
         self.n_indexados = 0
 
@@ -85,17 +111,82 @@ class SpatialGrid:
         return cz * self.cells_x + cx
 
     def rebuild(self, xz: np.ndarray) -> None:
-        """Reconstruye el índice con las posiciones dadas. **Fuera del frame o
-        amortizado**: es O(celdas + puntos), no O(agentes)."""
+        """Reconstruye el índice con las posiciones dadas.
+
+        Para la IA es O(celdas + puntos) y va amortizado (1 de cada N frames).
+        Para la física va **cada frame**, porque los agentes se mueven, y ahí su
+        coste es 100 % aditivo: 0,33 ms a 2.000 agentes y 2,62 a 20.000, medido
+        pareado. Por eso el camino es el in-place y no el obvio.
+
+        **El agrupamiento por celda no se hace con `np.argsort(kind="stable")`.**
+        El argsort estable cuesta 1,86–2,65× el argsort por defecto y devuelve un
+        array nuevo por llamada. Se ordena en su lugar una clave combinada
+        ``celda*(n+1) + índice``, cuyo orden ascendente es exactamente el orden
+        estable por celda —dentro de una celda, el desempate es el índice— y del
+        que el índice se recupera con un módulo. Medido: 1,3–2,2× más rápido y
+        3,7–7,2× menos pico de asignación (153.624 → 21.309 B a n=2.000;
+        374.088 → 70.813 B a n=20.000), con `_orden`, `_inicio` y `_conteo`
+        **bit a bit idénticos** al camino anterior. No cambia el algoritmo:
+        cambia quién reserva la memoria.
+        """
+        n = len(xz)
         celdas = self.cell_of(xz)
-        conteo = np.bincount(celdas, minlength=self.n_cells).astype(np.int32)
+        conteo = np.bincount(celdas, minlength=self.n_cells)
         self._conteo[:] = conteo
-        np.cumsum(conteo, out=self._inicio[1:])
+        np.cumsum(self._conteo, out=self._inicio[1:])
         self._inicio[0] = 0
-        # `argsort` estable agrupa los índices por celda en un solo array.
-        self._orden = np.argsort(celdas, kind="stable").astype(np.int32)
-        self.n_indexados = len(xz)
+        if len(self._clave) < n:
+            # Crece por demanda, nunca mengua: el objetivo es que en régimen
+            # permanente esta rama no se tome ni una vez.
+            self._clave = np.empty(n, dtype=np.int64)
+            self._orden = np.empty(n, dtype=np.int32)
+        clave = self._clave[:n]
+        # `n+1` y no `n`: el índice máximo es n-1, así que el factor debe ser
+        # estrictamente mayor que cualquier índice para que dos celdas distintas
+        # nunca solapen sus rangos de clave.
+        np.multiply(celdas, n + 1, out=clave, casting="unsafe")
+        clave += np.arange(n, dtype=np.int64)
+        clave.sort()  # in-place: no asigna
+        np.mod(clave, n + 1, out=clave)
+        self._orden[:n] = clave
+        if len(self._celda) < n:
+            self._celda = np.empty(n, dtype=np.int64)
+        self._celda[:n] = celdas
+        self.n_indexados = n
         self.generation += 1
+
+    @property
+    def orden(self) -> np.ndarray:
+        """Índices agrupados por celda. Vista, no copia: **no se escribe.**
+
+        Es lo que `engine.physics` necesita para generar pares sin reconstruir
+        nada, y por eso es público. La alternativa —que la física alcance
+        `_orden`— convierte un detalle en contrato sin decirlo.
+        """
+        return self._orden[: self.n_indexados]
+
+    @property
+    def inicio(self) -> np.ndarray:
+        """Desplazamiento de cada celda dentro de `orden`, con centinela final."""
+        return self._inicio
+
+    @property
+    def conteo(self) -> np.ndarray:
+        """Cuántos puntos hay en cada celda."""
+        return self._conteo
+
+    @property
+    def celda_de_punto(self) -> np.ndarray:
+        """Celda de cada punto, en el orden de entrada.
+
+        Existe para que nadie tenga que reconstruirla con
+        ``np.repeat(arange(n_cells), conteo)``, que es O(celdas) y por tanto
+        **independiente del número de puntos**: con celda del tamaño del
+        diámetro de contacto, un mundo de 240×240 tiene 57.600 celdas contra
+        2.000 agentes, y ese suelo llegó a ser la partida dominante del frame de
+        física — 3,68 ms de los que la mayor parte no eran pares.
+        """
+        return self._celda[: self.n_indexados]
 
     def nearest(
         self,

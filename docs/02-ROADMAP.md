@@ -112,7 +112,7 @@ Este criterio se escribió antes de la enmienda 1 del §4. Medido en la Fase 6b:
 
 **La fase 6 sigue abierta.** El número de agentes es un **rango de 2.000 a 5.000**, no un número: el barrido sale no monótono y los saltos entre escalas caen por debajo del ruido del control nulo (1,39 ms). Y el release está bloqueado: **`motor` está ocupado en PyPI** (driver de MongoDB, 57 versiones), y la publicación está parada por decisión del usuario.
 
-## Fase 7 — Física de colisión vectorizada (abierta · [diseño](design/fisica-v1.md) · [panel](design/fisica-v1-panel.md))
+## Fase 7 — Física de colisión vectorizada (cerrada · [diseño](design/fisica-v1.md) · [panel](design/fisica-v1-panel.md) · [informe](fase7-informe.md))
 
 La elige el slice, que es lo que este apartado dice que debe pasar: en
 `games/colonia` los agentes **se atraviesan entre sí y atraviesan los montones**.
@@ -125,8 +125,17 @@ es el contrario: se vectoriza y aun así **la física completa no cabe por encim
 2.000 agentes, ni a ninguna escala en régimen de apelotonamiento**. El presupuesto
 no es función del número de agentes sino de la **carga de pares por frame**: a
 igual *n*, apelotonarse multiplica los pares por 22,8 y el coste por 4,8. **La
-escala soportada de v1 se declara en 2.000 agentes en régimen permanente**, que es
-lo que el diseño se obligaba a hacer: o cabe, o se dice a qué escala deja de caber.
+escala soportada de v1 es 1.000 agentes**, no 2.000: el slice real apelotona, y a
+igual número de agentes su carga de pares es el doble que la de la escena
+sintética con la que el panel estimó. A 1.000 la física cuesta 1,25 ms de los
+1,68 disponibles; a 1.500 se pasa por 2,4× y `sim` ya rompe el presupuesto de ECS
+por sí solo.
+
+Quedan **dos criterios sin cumplir y declarados**: el pareado rejilla contra
+sweep-and-prune no se rehizo (se heredó la decisión del panel, que dijo que no se
+heredara), y la línea base del reloj de pared no es normativa porque el guardián
+disparó — con la ventana sin foco, `begin_frame()` devuelve `None` en el 27,7 %
+de los frames. Ese contador no existía en las seis fases anteriores.
 
 Cierra dentro, como línea base y no como fase aparte, la deuda del **reloj de
 pared**: seis fases afirmando «cabe en el frame» sin medir nunca

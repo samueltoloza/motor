@@ -39,6 +39,11 @@ RECURSOS = max(int(AGENTES * 0.4), 32)
 PLAZAS_POR_MONTON = 4
 HEADLESS = "--headless" in sys.argv
 DEV = "--dev" in sys.argv
+# El brazo OFF del pareado del criterio B. No es un interruptor de comodidad: el
+# sobrecoste de la física se mide física-ON contra física-OFF, y sin este brazo
+# habría que restarlo de una tabla de otra fase, que es justo lo que el panel
+# prohibió.
+SIN_FISICA = "--sin-fisica" in sys.argv
 FRAMES = 600
 WARMUP = 30
 DT = 1.0 / 60.0  # FIJO: ver el docstring
@@ -198,14 +203,19 @@ def main() -> dict:
         else WindowConfig(title=f"Colonia — {AGENTES:,} agentes", width=1280, height=720),
         headless=HEADLESS,
     )
-    for sistema in (
+    sistemas = [
         g.necesidades,
         g.decidir,
         g.asignar_objetivos,
         g.mover,
         g.recolectar,
         g.colorear,
-    ):
+    ]
+    if not SIN_FISICA:
+        # Después de `mover`: `mover` propone y la física corrige. Al revés, la
+        # corrección se pisa el mismo frame.
+        sistemas.insert(sistemas.index(g.mover) + 1, g.colisionar)
+    for sistema in sistemas:
         engine.add_system(sistema)
 
     feature = None
@@ -226,6 +236,8 @@ def main() -> dict:
 
     # La cota de candidatos se declara con la escena, no se hereda.
     g.configurar_grid(RECURSOS, MUNDO)
+    if not SIN_FISICA:
+        g.configurar_fisica(AGENTES, MUNDO)
     engine.start(scene=escena)
     inicial = _en_el_mundo(engine.world)
 
@@ -307,6 +319,19 @@ def main() -> dict:
             "cell_size": round(g.grid().cell_size, 2),
             "celdas": g.grid().n_cells,
             "rings": g.RINGS,
+            # --- criterio H de la Fase 7 -------------------------------------
+            # Sin estos números, una física que se llama y no hace nada pasa el
+            # criterio H y el criterio B a la vez. Son el `draws_total` de esta
+            # fase, y el propio `__main__.py` ya lleva escrito más abajo el
+            # precedente: el ataque 5 de la instalación pasaba 3 de 3 con
+            # `render` convertido en no-op porque no existía ese número.
+            "fisica": "off" if SIN_FISICA else "on",
+            "fisica_radio_agente": None if SIN_FISICA else g.RADIO_AGENTE,
+            **(
+                {}
+                if SIN_FISICA
+                else {f"fisica_{k}": v for k, v in g.stats_fisica(descartar=WARMUP).items()}
+            ),
             "arquetipos": engine.world.stats()["archetypes"],
             "frames": len(sim),
             # El warmup se PUBLICA. Antes decía `frames: 600` y callaba que
