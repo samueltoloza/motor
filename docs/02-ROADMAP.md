@@ -112,9 +112,22 @@ Este criterio se escribió antes de la enmienda 1 del §4. Medido en la Fase 6b:
 
 **La fase 6 sigue abierta.** El número de agentes es un **rango de 2.000 a 5.000**, no un número: el barrido sale no monótono y los saltos entre escalas caen por debajo del ruido del control nulo (1,39 ms). Y el release está bloqueado: **`motor` está ocupado en PyPI** (driver de MongoDB, 57 versiones), y la publicación está parada por decisión del usuario.
 
-## Fase 7+ — Expansión por plugins (orden según lo que el slice demande)
+## Fase 7 — Física de colisión vectorizada (abierta · [diseño](design/fisica-v1.md))
 
-Física 2D/3D propia (broad/narrow phase vectorizados), audio espacial, animación + graph, partículas GPU-driven, UI, render avanzado (Forward+/clustered, sombras, PBR/IBL, post-proceso), networking, editor (el editor llega **después** de que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar es el modo de muerte clásico), visual scripting, terrain.
+La elige el slice, que es lo que este apartado dice que debe pasar: en
+`games/colonia` los agentes **se atraviesan entre sí y atraviesan los montones**.
+Broad phase sobre la rejilla uniforme que la Fase 6 ya construyó, narrow phase de
+círculos en XZ y resolución por separación posicional. El riesgo estructural es la
+generación de pares sin bucle por celda, y la restricción es que **no hay partida
+presupuestaria para física**: el slice ya consume 1,83–2,41 ms de los 3,0 de ECS.
+
+Cierra dentro, como línea base y no como fase aparte, la deuda del **reloj de
+pared**: seis fases afirmando «cabe en el frame» sin medir nunca
+*present-to-present*.
+
+## Fase 8+ — Expansión por plugins (orden según lo que el slice demande)
+
+Audio espacial, animación + graph, partículas GPU-driven, UI, render avanzado (Forward+/clustered, sombras, PBR/IBL, post-proceso), networking, editor (el editor llega **después** de que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar es el modo de muerte clásico), visual scripting, terrain.
 
 Cada subsistema abre con su propio ADR y cierra con benchmarks contra los presupuestos de la Constitución.
 
