@@ -355,3 +355,210 @@ def test_el_slice_corre_headless_y_cumple_sus_presupuestos() -> None:
     assert datos["suelo_p50_ms"] > 0.0
     assert datos["recolecciones"] > 0
     assert datos["frame_index_final"] > 0, "el reloj de frames no avanzó"
+
+
+# --------------------------------- el veredicto del criterio A (S14), sin GPU
+
+
+def _ronda(cociente: float, *, k_p50=0.03, k_max=0.05, ceros=0, perdidas=0, overflow=0) -> dict:
+    """Una ronda de S14 con los campos que el veredicto mira."""
+    return {
+        "cociente": cociente,
+        "ceros_exactos": ceros,
+        "perdidas": perdidas,
+        "overflow": overflow,
+        "K_p50": k_p50,
+        "K_max_diagnostico": k_max,
+    }
+
+
+class TestVeredictoDeS14:
+    """El criterio A tenía LOS DOS DEFECTOS OPUESTOS y nada podía cazarlo.
+
+    La lógica vivía enterrada en un script que exige ventana y GPU, así que no
+    había forma de comprobarla en CI. Ahora es una función pura y estos tests
+    le dan **números medidos de verdad** —los sanos y los de las dos
+    corrupciones ejecutadas— para fijar que discrimina.
+    """
+
+    def _v(self, escala, nulo, periodo=52.08333206176758):
+        sys.path.insert(0, str(RAIZ / "benchmarks"))
+        try:
+            import s14_gpu
+        finally:
+            sys.path.pop(0)
+        return s14_gpu.criterios(s14_gpu.veredicto(escala, nulo, periodo))
+
+    def test_pasa_con_datos_sanos(self) -> None:
+        """Medido: escala 3,278/3,428 · nulo 0,989/0,985 · K_p50 0,029."""
+        a, b = self._v(
+            [_ronda(3.278, k_p50=0.0288), _ronda(3.4283, k_p50=0.0259)],
+            [_ronda(0.9891, k_p50=0.0125), _ronda(0.9845, k_p50=0.0124)],
+        )
+        assert a and b
+
+    def test_caza_la_atribucion_desplazada(self) -> None:
+        """El off-by-one que deja al instrumento con el 12 % de la señal.
+
+        Medido moviendo la atribución antes de `frame.finish()`: el cociente
+        se derrumba a 1,082–1,526 mientras el control nulo sigue sano —es
+        ciego a esto por construcción, con `a == b` atribuir mal es inocuo— y
+        los rangos siguen disjuntos. **Con la versión anterior del criterio
+        esto imprimía PASA.**
+        """
+        a, _ = self._v(
+            [_ronda(1.5259, k_p50=0.0172), _ronda(1.0824, k_p50=0.0235)],
+            [_ronda(0.932, k_p50=0.0052), _ronda(0.9002, k_p50=0.005)],
+        )
+        assert not a, "el criterio A pasa con el instrumento perdiendo el 88 % de la señal"
+
+    def test_caza_el_control_nulo_con_carga_inyectada(self) -> None:
+        """Un control que fabrica señal donde no hay carga.
+
+        Medido con +50 % de instancias en la rama b del nulo: 1,289–1,436.
+        La rama de escala sigue sana y los rangos disjuntos, así que la
+        versión anterior también pasaba.
+        """
+        a, _ = self._v(
+            [_ronda(3.4, k_p50=0.0293), _ronda(3.5072, k_p50=0.0282)],
+            [_ronda(1.4364, k_p50=0.0065), _ronda(1.2888, k_p50=0.0064)],
+        )
+        assert not a, "el criterio A pasa con un control nulo que mide 1,44"
+
+    def test_caza_el_periodo_del_fallback(self) -> None:
+        """`_timestamp_period` devuelve 1,0 ns cuando no puede leer el reloj.
+
+        Con él los `ms` salen 52× pequeños y **ninguna cota superior lo nota**:
+        medido, cocientes y nulo salen sanos y solo el periodo delata.
+        """
+        sanas_e = [_ronda(3.5595, k_p50=0.0134), _ronda(3.4018, k_p50=0.0142)]
+        sanas_n = [_ronda(1.066, k_p50=0.0049), _ronda(0.9226, k_p50=0.0048)]
+        assert self._v(sanas_e, sanas_n)[0], "estos números son sanos con el periodo bueno"
+        a, _ = self._v(sanas_e, sanas_n, periodo=1.0)
+        assert not a, "el criterio A pasa con el periodo del fallback"
+
+    def test_el_maximo_extremo_ya_no_tumba_una_corrida_sana(self) -> None:
+        """La cota iba contra el máximo y fallaba en la MITAD de las corridas.
+
+        Medido en 18 corridas del script intacto: el máximo cruzaba el techo
+        de 4,0 en 9 de ellas, y en 3 de cada 4 fallos el máximo salía **del
+        propio control nulo** (115,7 ms contra su mediana de 1,75). Esa cola
+        es espera del swapchain, no el reloj.
+        """
+        a, _ = self._v(
+            [_ronda(3.278, k_p50=0.0288, k_max=7.181), _ronda(3.4283, k_p50=0.0259, k_max=5.808)],
+            [_ronda(0.9891, k_p50=0.0125, k_max=5.626), _ronda(0.9845, k_p50=0.0124, k_max=5.44)],
+        )
+        assert a, "un máximo de 7,18 tumba una corrida cuyas medianas son sanas"
+
+    def test_sigue_cazando_lo_que_ya_cazaba(self) -> None:
+        """Las cotas viejas no se han aflojado al añadir las nuevas."""
+        sano_n = [_ronda(0.9891), _ronda(0.9845)]
+        # rangos solapados: el instrumento no discrimina
+        assert not self._v([_ronda(1.02), _ronda(0.99)], sano_n)[0]
+        # un cero exacto
+        assert not self._v([_ronda(3.3, ceros=1), _ronda(3.4)], sano_n)[0]
+        # K_p50 por las nubes: un periodo mal aplicado sí mueve la mediana
+        assert not self._v([_ronda(3.3, k_p50=9.0), _ronda(3.4)], sano_n)[0]
+        # criterio B: muestras perdidas y overflow
+        assert not self._v([_ronda(3.3, perdidas=1), _ronda(3.4)], sano_n)[1]
+        assert not self._v([_ronda(3.3, overflow=2), _ronda(3.4)], sano_n)[1]
+
+
+# ------------------------------- el veredicto del barrido (S13), sin correrlo
+
+
+def _punto(p50: float, *, ancho=0.2, cumple=None) -> dict:
+    return {
+        "n": 3,
+        "p50_mediana": p50,
+        "p50_min": round(p50 - ancho / 2, 4),
+        "p50_max": round(p50 + ancho / 2, 4),
+        "p99_mediana": p50 * 2.5,
+        "suelo_p50_mediana": p50 * 0.9,
+        "cumple_mediana": (p50 <= 3.0) if cumple is None else cumple,
+    }
+
+
+class TestVeredictoDeS13:
+    """Los dos hallazgos CRÍTICOS que la revisión dejó sin refutar.
+
+    Los refuté ejecutando y los dos eran ciertos, así que aquí quedan fijados:
+    el rango se calcula y el instrumento tiene que demostrar que oye.
+    """
+
+    def _v(self, resumen):
+        sys.path.insert(0, str(RAIZ / "benchmarks"))
+        try:
+            import s13_cierre
+        finally:
+            sys.path.pop(0)
+        return s13_cierre.veredicto(resumen)
+
+    def _base(self, **cambios):
+        r = {
+            "2000": _punto(2.0),
+            "3000": _punto(2.3),
+            "4000": _punto(2.7),
+            "5000": _punto(3.4),
+            "nulo": _punto(2.0),
+            "positivo": _punto(9.0),
+        }
+        r.update(cambios)
+        return r
+
+    def test_publica_el_numero_cuando_el_barrido_resuelve(self) -> None:
+        v = self._v(self._base())
+        assert v["positivo_discrimina"] and v["nulo_sano"]
+        assert "4000 agentes" in v["veredicto"], v["veredicto"]
+
+    def test_el_rango_son_las_escalas_que_cumplen_no_los_extremos(self) -> None:
+        """El «RANGO 2.000–5.000» era `min(ESCALAS)`–`max(ESCALAS)`.
+
+        O sea, la constante del módulo. Se habría publicado igual con 5.000
+        midiendo 500 ms, que es justo el caso de abajo: serie no monótona
+        (3.000 baja) y 5.000 disparatado. El rango honesto es 2.000–4.000.
+        """
+        v = self._v(self._base(**{"3000": _punto(1.5), "5000": _punto(500.0)}))
+        assert not v["monotona"]
+        assert v["escalas_que_cumplen"] == [2000, 3000, 4000]
+        assert "[2000, 3000, 4000]" in v["veredicto"], v["veredicto"]
+        assert "5000" not in v["veredicto"], "sigue incluyendo una escala que mide 500 ms"
+
+    def test_distingue_un_motor_plano_de_un_barrido_que_no_resuelve(self) -> None:
+        """«No resuelve» salía IDÉNTICO con el motor sustituido por `pass`.
+
+        Con un motor plano, TODAS las escalas miden lo mismo —incluida la del
+        control positivo— y los saltos caen bajo el ruido. Antes eso producía
+        el mismo veredicto que un barrido con efecto real tapado por ruido.
+        Ahora el control positivo lo separa: no es que el barrido no resuelva,
+        es que la medición está sorda.
+        """
+        plano = {k: _punto(2.0) for k in ("2000", "3000", "4000", "5000", "nulo", "positivo")}
+        v = self._v(plano)
+        assert not v["positivo_discrimina"]
+        assert "NO DISCRIMINA" in v["veredicto"] and "sorda" in v["veredicto"]
+        # …y el caso legítimo NO se confunde con él: mismo empate entre escalas
+        # contiguas, pero el positivo sí se separa.
+        ruidoso = dict(plano, positivo=_punto(9.0))
+        w = self._v(ruidoso)
+        assert w["positivo_discrimina"]
+        assert "NO DISCRIMINA" not in w["veredicto"]
+        assert "NO RESUELVE" in w["veredicto"], w["veredicto"]
+
+    def test_el_control_nulo_roto_manda_sobre_todo_lo_demas(self) -> None:
+        v = self._v(self._base(nulo=_punto(7.0)))
+        assert not v["nulo_sano"]
+        assert "NINGÚN número" in v["veredicto"]
+
+    def test_no_coge_el_maximo_que_cumple_saltandose_un_fallo(self) -> None:
+        """El 5.000 falso de la Fase 6: cumple, pero 4.000 no."""
+        v = self._v(
+            self._base(**{"4000": _punto(3.5), "5000": _punto(2.9), "positivo": _punto(9.0)})
+        )
+        assert v["prefijo_monotono"] == [2000, 3000]
+        # 4.000 NO cumple y 5.000 sí: publicar «2000-5000» afirmaría de 4.000
+        # lo contrario de lo medido. Se publica la lista, con el hueco visible.
+        assert v["escalas_que_cumplen"] == [2000, 3000, 5000]
+        assert "[2000, 3000, 5000]" in v["veredicto"], v["veredicto"]
+        assert "sostenible" not in v["veredicto"], v["veredicto"]

@@ -61,6 +61,12 @@ class FramePhaseStats:
     bytes_extracted: int = 0
     instances: int = 0
     tables: int = 0
+    # `draws` viene de la RHI, no del motor: es lo ÚNICO que distingue «se
+    # dibujó» de «se abrió el pass y no se emitió nada». La revisión de la
+    # Fase 6b midió que el ataque de instalación pasaba con `render` convertido
+    # en no-op —0 draws, 0 instancias, pantalla en el color de limpieza— porque
+    # nadie miraba este número.
+    draws: int = 0
 
     @property
     def poll_ms(self) -> float:
@@ -307,6 +313,7 @@ class Engine:
         sim_ms = (time.perf_counter() - t0) * 1e3
 
         extract_ms = render_wall_ms = render_cpu_ms = 0.0
+        draws = 0
         written = instances = tables = 0
         if self.gfx is not None:
             frame = self.gfx.begin_frame()
@@ -334,6 +341,7 @@ class Engine:
                     feature.render(render_pass)
                 render_pass.end()
                 rhi_stats = frame.finish()
+                draws = rhi_stats.draws
                 render_wall_ms = (time.perf_counter() - t0) * 1e3
                 # La partida presupuestaria es el ENCODE, no el reloj de pared:
                 # este último incluye la espera de vsync (medido en Fase 2).
@@ -352,6 +360,7 @@ class Engine:
             bytes_extracted=written,
             instances=instances,
             tables=tables,
+            draws=draws,
         )
         self._last_phase = stats
         self.phase_stats.record(stats.python_total_ms / 1e3)

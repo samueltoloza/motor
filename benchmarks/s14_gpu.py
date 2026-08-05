@@ -59,13 +59,55 @@ from engine.rhi import (
 # script. Un benchmark que peta según a dónde escriba no mide nada.
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-BASE = int(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else 20_000
-FRAMES = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 240
-RONDAS = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 3
+
+def _arg(i: int, defecto: int) -> int:
+    """Argumento numérico `i`, o el valor por defecto.
+
+    Con `int(sys.argv[i])` a secas, **importar este módulo desde pytest
+    explota**: `sys.argv[1]` es la ruta del fichero de test. El veredicto de
+    los criterios A y B vive aquí y tiene que poder importarse desde un test.
+    """
+    return int(sys.argv[i]) if len(sys.argv) > i and sys.argv[i].isdigit() else defecto
+
+
+BASE = _arg(1, 20_000)
+FRAMES = _arg(2, 240)
+RONDAS = _arg(3, 3)
 FACTOR = 4
 WARMUP = 40
 ANCHO, ALTO = 1280, 720
-K_CORDURA = 4.0
+
+# -- las cotas del criterio A, y por qué cada una vale lo que vale ------------
+#
+# La revisión adversarial demostró que este criterio tenía LOS DOS DEFECTOS
+# OPUESTOS A LA VEZ: fallaba sobre datos sanos y pasaba sobre datos corruptos.
+#
+# 1. FALLABA SOBRE DATOS SANOS. La cota iba contra `max(todas)`, una sola
+#    muestra extrema. Medido en 18 corridas del script intacto en tres
+#    sesiones, el máximo cruzaba el techo de 4,0 en la MITAD de ellas
+#    (1,505 · 2,978 · 7,181 · 5,808 · 2,971 · 5,626 · 2,708 · 5,440 …), y en
+#    3 de cada 4 fallos el máximo salía DEL PROPIO CONTROL NULO: 115,7 ms
+#    contra su mediana de 1,75 (66× su mediana). Ese máximo no es un fallo del
+#    instrumento: es la espera de imagen del swapchain absorbida dentro del
+#    pass, que es exactamente lo que el diseño dice que NO hay que confundir
+#    con un periodo mal leído. La cota va ahora contra la MEDIANA.
+# 2. PASABA SOBRE DATOS CORRUPTOS. No había ninguna cota inferior: moviendo la
+#    atribución de la muestra antes de `frame.finish()` —el off-by-one que el
+#    comentario del bucle advierte— el instrumento se quedaba recuperando el
+#    12 % de la señal (cociente 1,166–1,716 contra 3,2–4,4 sano) y el script
+#    imprimía PASA en 3 de 3. El control nulo es CIEGO a eso por construcción:
+#    con `a == b`, atribuir mal es inocuo.
+#
+# Los umbrales de abajo se fijan sobre rango medido, no sobre criterio:
+COCIENTE_MIN = 2.5  # sano 3,14–4,41 en tres sesiones; atribución corrupta 1,17–1,72.
+COCIENTE_MAX = 6.0  # techo laxo: un cociente > 6 con FACTOR=4 huele a contaminación.
+NULO_TOLERANCIA = 0.10  # |nulo − 1|; sano 0,965–1,018, con carga inyectada 1,444–1,503.
+K_CORDURA = 4.0  # ahora sobre la MEDIANA, donde el margen medido es de un orden.
+# Un periodo de timestamp mal leído es multiplicativo sobre TODAS las muestras,
+# así que la mediana lo caza igual de bien y sin falsos positivos. Y el caso
+# concreto que se coló —el fallback devolviendo 1,0 ns— se caza mirando el
+# periodo directamente, que es determinista, en vez de infiriéndolo de la cola.
+PERIODO_NS_MIN, PERIODO_NS_MAX = 1.5, 1000.0
 
 SHADER = """
 struct Camera { view_proj: mat4x4f }
@@ -81,6 +123,49 @@ fn vs(in: VSIn) -> @builtin(position) vec4f {
 @fragment
 fn fs() -> @location(0) vec4f { return vec4f(0.6, 0.75, 0.95, 1.0); }
 """
+
+
+def veredicto(escala: list[dict], nulo: list[dict], periodo_ns: float) -> dict:
+    """Decide los criterios A y B a partir de las rondas medidas.
+
+    **Función pura, a propósito.** La revisión adversarial demostró que este
+    veredicto tenía los dos defectos opuestos (pasaba con datos corruptos y
+    fallaba con datos sanos) y que nada podía cazarlo, porque la lógica vivía
+    enterrada en un script que exige ventana y GPU. Separada así, se le pueden
+    dar números medidos —sanos y saboteados— desde un test que corre en CI sin
+    hardware. Ver `tests/test_slice.py::TestVeredictoDeS14`.
+    """
+    ce = [r["cociente"] for r in escala]
+    cn = [r["cociente"] for r in nulo]
+    return {
+        "cocientes_escala": ce,
+        "cocientes_nulo": cn,
+        "rangos_solapan": not (min(ce) > max(cn) or min(cn) > max(ce)),
+        "ceros_exactos": sum(r["ceros_exactos"] for r in escala + nulo),
+        "muestras_perdidas": sum(r["perdidas"] for r in escala + nulo),
+        "timestamp_overflow": max(r["overflow"] for r in escala + nulo),
+        "K_p50_max": max(r["K_p50"] for r in escala + nulo),
+        "K_max_diagnostico": max(r["K_max_diagnostico"] for r in escala + nulo),
+        # Las cotas INFERIORES, que es lo que faltaba: sin ellas el criterio
+        # pasa con el instrumento recuperando el 12 % de la señal.
+        "escala_en_banda": all(COCIENTE_MIN <= c <= COCIENTE_MAX for c in ce),
+        "nulo_centrado": all(abs(c - 1.0) <= NULO_TOLERANCIA for c in cn),
+        "periodo_ok": PERIODO_NS_MIN <= periodo_ns <= PERIODO_NS_MAX,
+    }
+
+
+def criterios(v: dict) -> tuple[bool, bool]:
+    """`(A, B)` a partir del veredicto. También pura."""
+    a = (
+        (not v["rangos_solapan"])
+        and v["ceros_exactos"] == 0
+        and v["K_p50_max"] <= K_CORDURA
+        and v["escala_en_banda"]
+        and v["nulo_centrado"]
+        and v["periodo_ok"]
+    )
+    b = v["muestras_perdidas"] == 0 and v["timestamp_overflow"] == 0
+    return a, b
 
 
 def _nube(n: int, rng) -> np.ndarray:
@@ -226,37 +311,58 @@ def main() -> None:
                 "min_ms": round(min(todas), 4),
                 "ceros_exactos": sum(1 for x in todas if x <= 0.0),
                 "periodo_presentacion_p50_ms": round(periodo_p50, 4),
-                "K_observado": round(max(todas) / max(periodo_p50, 1e-9), 3),
+                # K va contra la MEDIANA. El máximo se sigue publicando al lado
+                # como diagnóstico —y su dispersión es de 4,8×— pero NO decide:
+                # está dominado por la espera del swapchain, no por el reloj.
+                "K_p50": round(statistics.median(todas) / max(periodo_p50, 1e-9), 4),
+                "K_max_diagnostico": round(max(todas) / max(periodo_p50, 1e-9), 3),
                 "perdidas": gfx.gpu_timings_dropped - base_perdidas,
                 "overflow": gfx.last_frame_stats.timestamp_overflow,
             }
 
         escala = [corre(BASE, BASE * FACTOR, f"escala {FACTOR}x") for _ in range(RONDAS)]
         nulo = [corre(BASE, BASE, "control nulo") for _ in range(RONDAS)]
+        # El periodo se lee del contexto, no se infiere de la cola: el fallback
+        # de `_timestamp_period` devuelve 1,0 ns y con él los `ms` salen 52×
+        # pequeños sin que ninguna cota superior lo note.
+        periodo_ns = gfx.gpu_timestamp_period_ns
 
-    ce = [r["cociente"] for r in escala]
-    cn = [r["cociente"] for r in nulo]
-    solapa = not (min(ce) > max(cn) or min(cn) > max(ce))
-    ceros = sum(r["ceros_exactos"] for r in escala + nulo)
-    perdidas = sum(r["perdidas"] for r in escala + nulo)
-    overflow = max(r["overflow"] for r in escala + nulo)
-    k_max = max(r["K_observado"] for r in escala + nulo)
+    v = veredicto(escala, nulo, periodo_ns)
+    ce, cn = v["cocientes_escala"], v["cocientes_nulo"]
+    solapa, ceros = v["rangos_solapan"], v["ceros_exactos"]
+    perdidas, overflow = v["muestras_perdidas"], v["timestamp_overflow"]
+    k_p50, k_max_diag = v["K_p50_max"], v["K_max_diagnostico"]
+    escala_en_banda, nulo_centrado = v["escala_en_banda"], v["nulo_centrado"]
+    periodo_ok = v["periodo_ok"]
 
     print(f"\nS14 · {BASE:,} instancias base · {FRAMES} frames × {RONDAS} rondas")
     for r in escala + nulo:
         print(
             f"  {r['prueba']:<12s} p50 {r['p50_a_ms']:7.3f} → {r['p50_b_ms']:7.3f} ms · "
             f"cociente {r['cociente']:6.3f} · n {r['n_a']}/{r['n_b']} · "
-            f"perdidas {r['perdidas']} · K {r['K_observado']:.2f}"
+            f"perdidas {r['perdidas']} · K_p50 {r['K_p50']:.3f} "
+            f"(max {r['K_max_diagnostico']:.2f})"
         )
-    print(f"\ncociente {FACTOR}x : {min(ce):.3f}–{max(ce):.3f}")
-    print(f"control nulo: {min(cn):.3f}–{max(cn):.3f}")
+    print(
+        f"\ncociente {FACTOR}x : {min(ce):.3f}–{max(ce):.3f}  (banda exigida "
+        f"{COCIENTE_MIN}–{COCIENTE_MAX}: {'SÍ' if escala_en_banda else 'NO'})"
+    )
+    print(
+        f"control nulo: {min(cn):.3f}–{max(cn):.3f}  (|nulo−1| ≤ {NULO_TOLERANCIA}: "
+        f"{'SÍ' if nulo_centrado else 'NO'})"
+    )
     print(f"rangos {'SE SOLAPAN → el instrumento NO discrimina' if solapa else 'DISJUNTOS'}")
-    print(f"cotas: {ceros} ceros exactos · K máximo observado {k_max:.2f} (techo {K_CORDURA})")
+    print(
+        f"cotas: {ceros} ceros exactos · K_p50 máximo {k_p50:.3f} (techo {K_CORDURA}) · "
+        f"periodo {periodo_ns:.4f} ns ({'ok' if periodo_ok else 'FUERA DE RANGO'})"
+    )
+    print(
+        f"  diagnóstico, NO criterio: K sobre el máximo = {k_max_diag:.2f} "
+        f"(la cola es espera del swapchain, no el reloj)"
+    )
     print(f"criterio B: {perdidas} muestras resueltas perdidas · overflow {overflow}")
 
-    criterio_a = (not solapa) and ceros == 0 and k_max <= K_CORDURA
-    criterio_b = perdidas == 0 and overflow == 0
+    criterio_a, criterio_b = criterios(v)
     va, vb = "PASA" if criterio_a else "FALLA", "PASA" if criterio_b else "FALLA"
     print(f"CRITERIO A: {va} · CRITERIO B: {vb}")
     print(
@@ -271,8 +377,15 @@ def main() -> None:
                 "nulo": nulo,
                 "rangos_solapan": solapa,
                 "ceros_exactos": ceros,
-                "K_max_observado": k_max,
+                "K_p50_max": k_p50,
                 "K_techo": K_CORDURA,
+                "K_max_diagnostico": k_max_diag,
+                "cociente_banda": [COCIENTE_MIN, COCIENTE_MAX],
+                "escala_en_banda": escala_en_banda,
+                "nulo_centrado": nulo_centrado,
+                "nulo_tolerancia": NULO_TOLERANCIA,
+                "periodo_timestamp_ns": periodo_ns,
+                "periodo_ok": periodo_ok,
                 "muestras_perdidas": perdidas,
                 "timestamp_overflow": overflow,
                 "criterio_A": criterio_a,

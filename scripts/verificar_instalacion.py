@@ -81,27 +81,55 @@ def main() -> int:
         import zipfile
 
         dentro = zipfile.ZipFile(wheel).namelist()
-        faltan = [
-            que
-            for que, hay in (
-                ("games/colonia/__main__.py", "games/colonia/__main__.py" in dentro),
-                ("engine/py.typed", "engine/py.typed" in dentro),
-                ("LICENSE", any("LICENSE" in p for p in dentro)),
-            )
-            if not hay
-        ]
-        if faltan:
-            print(f"FALLO: el wheel no lleva {', '.join(faltan)}")
+        # El manifiesto se compara contra el ÁRBOL FUENTE, no contra tres
+        # nombres a mano. La revisión adversarial construyó un wheel al que le
+        # faltaba `engine/render` ENTERO —51 entradas— y esta comprobación lo
+        # aprobó: miraba 3 de 56 entradas, el 5,4 %, y su línea de salida se
+        # leía como inventario cuando era un muestreo.
+        esperados = {
+            f"{paquete}/{ruta.relative_to(RAIZ / origen).as_posix()}"
+            for origen, paquete in (("src/engine", "engine"), ("games", "games"))
+            for ruta in (RAIZ / origen).rglob("*.py")
+            if "__pycache__" not in ruta.parts
+        }
+        esperados |= {"engine/py.typed"}
+        ausentes = sorted(e for e in esperados if e not in dentro)
+        if ausentes or not any("LICENSE" in p for p in dentro):
+            falta_lic = "" if any("LICENSE" in p for p in dentro) else " · falta LICENSE"
+            print(f"FALLO: al wheel le faltan {len(ausentes)} módulos{falta_lic}")
+            for e in ausentes[:12]:
+                print(f"     - {e}")
+            if len(ausentes) > 12:
+                print(f"     … y {len(ausentes) - 12} más")
             return 1
-        print(f"     → {len(dentro)} entradas; games/, py.typed y LICENSE presentes")
+        print(
+            f"     → {len(dentro)} entradas · {len(esperados)} módulos del árbol "
+            f"fuente presentes, uno a uno · LICENSE presente"
+        )
 
         print("2. entorno limpio")
         venv = raiz_tmp / "venv"
         # El intérprete BASE, no el del proyecto: un venv creado desde otro venv
         # puede heredar rutas y entonces esto no probaría nada.
-        base = Path(sysconfig.get_config_var("BINDIR") or sys.base_prefix) / "python.exe"
+        #
+        # Y eso es exactamente lo que pasaba: `sysconfig.get_config_var("BINDIR")`
+        # DENTRO de un venv devuelve el `Scripts` del PROPIO venv, existe, y el
+        # fallback a `sys.base_prefix` no se tomaba nunca. La traza real del
+        # paso 2 decía `...\.venv\Scripts\python.exe -m venv ...`: el comentario
+        # describía una precaución que el código no tomaba. `sys._base_executable`
+        # es el intérprete real detrás del venv, que es lo que se buscaba.
+        base = Path(getattr(sys, "_base_executable", "") or "")
         if not base.is_file():
             base = Path(sys.base_prefix) / "python.exe"
+        if not base.is_file():
+            base = Path(sysconfig.get_config_var("BINDIR") or sys.base_prefix) / "python.exe"
+        if base.resolve() == Path(sys.executable).resolve():
+            print(
+                "FALLO: el venv limpio se crearía desde el propio intérprete de "
+                f"esta corrida ({base}); el ataque 4 no probaría nada"
+            )
+            return 1
+        print(f"   intérprete base: {base}")
         _correr([str(base), "-m", "venv", str(venv)])
         py = venv / "Scripts" / "python.exe"
 
@@ -169,15 +197,34 @@ def main() -> int:
         if gpu["modo"] != "gpu":
             problemas.append("la corrida con ventana cayó a headless")
         if gpu["gpu_muestras"] <= 0:
-            problemas.append("el slice con ventana no produjo ni una muestra de GPU: no dibujó")
+            problemas.append("el slice con ventana no produjo ni una muestra de GPU")
         if gpu["gpu_descartadas"]:
             problemas.append(f"{gpu['gpu_descartadas']} muestras de GPU resueltas se perdieron")
+        # ESTO es lo que comprueba que DIBUJA. Todo lo de arriba lo pasa un
+        # slice que no emite un solo draw: la revisión adversarial convirtió
+        # `InstancedMeshFeature.render` en un no-op y el ataque pasó 3 de 3,
+        # con `modo='gpu'`, 600 muestras de GPU, 0 descartadas y la pantalla
+        # en el color de limpieza. El motor abre el pass «escena»
+        # incondicionalmente, así que hay timestamps aunque no se dibuje nada.
+        print(f"   draws / instancias     : {gpu['draws_total']} / {gpu['instancias_total']:,}")
+        if gpu["draws_total"] <= 0:
+            problemas.append("0 draw calls: el slice abrió el pass pero NO dibujó nada")
+        if gpu["instancias_total"] <= 0:
+            problemas.append("0 instancias emitidas: no se envió geometría")
     if problemas:
         print("\nFALLO: " + "; ".join(problemas))
         return 1
-    print("\nOK: el motor se instala y el slice corre desde la instalación, sin el repositorio.")
     if gpu is None:
-        print("    (el camino de GPU NO se ejerció en esta corrida)")
+        # Código de salida 2, NO 0. Con `--sin-gpu` la revisión adversarial
+        # aprobó un wheel al que le faltaba `engine/render` entero, con las
+        # 2.454 recolecciones bit-idénticas a las del wheel intacto: el camino
+        # headless no importa `engine.render` en ningún momento. Un CI lee el
+        # código de salida, no la advertencia impresa, así que la advertencia
+        # tiene que estar EN el código de salida.
+        print("\nPARCIAL: el motor se instala y el slice corre, pero SIN ejercer la GPU.")
+        print("    El criterio 6 NO se da por cumplido con esta corrida.")
+        return 2
+    print("\nOK: el motor se instala y el slice corre desde la instalación, sin el repositorio.")
     return 0
 
 

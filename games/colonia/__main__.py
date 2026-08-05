@@ -121,7 +121,7 @@ def _pct(muestras, q: float) -> float:
     return float(np.percentile(np.asarray(muestras, dtype=np.float64), q))
 
 
-def _suelo_de_plataforma(n: int) -> dict:
+def _suelo_de_plataforma(n: int, objetivo_ms: float) -> dict:
     """Cola de la plataforma con carga de coste CONSTANTE y sin motor.
 
     Existe porque el panel de la Fase 6b midió que **el p99 absoluto de esta
@@ -132,22 +132,53 @@ def _suelo_de_plataforma(n: int) -> dict:
 
     El bloque hace siempre exactamente el mismo trabajo, así que toda su
     dispersión es plataforma: planificador, interrupciones, térmica.
+
+    **`objetivo_ms` no es un adorno: sin él este número miente.** La primera
+    versión usaba 12 iteraciones fijas, un bloque de ~0,26 ms contra frames de
+    3–8, o sea 19–39× más corto. Y la cola **no es una constante de la
+    plataforma, es función de la ventana de exposición**: medido con el mismo
+    código y los mismos arrays, cambiando solo las iteraciones, el exceso
+    p99−p50 crece de forma monótona — 0,96 → 1,80 → 2,81 → 5,08 → 4,77 ms para
+    12/24/48/96/184 iteraciones, con los rangos de los extremos disjuntos.
+    Factor 4,96× de subestimación. Un bloque de 0,26 ms informaba «suelo de
+    0,1–0,3 ms» donde el control honesto informa 9–21, y con eso la regla de
+    publicabilidad del diseño [E7] no podía disparar jamás.
+
+    Se calibran las iteraciones contra la mediana real del frame de ESTA
+    corrida, y se publican **objetivo y conseguido**: la calibración misma es
+    ruidosa bajo deriva térmica (medido, apuntando a 4,02 consiguió 6,81), así
+    que sin las dos cifras el emparejamiento no es auditable.
     """
     a = np.ones(30_000, dtype=np.float32)
     b = np.empty_like(a)
-    muestras = []
-    for _ in range(n):
+
+    def bloque(iters: int) -> float:
         t0 = time.perf_counter()
-        for _ in range(12):
+        for _ in range(iters):
             np.multiply(a, np.float32(1.000001), out=b)
             np.add(b, np.float32(1.0), out=a)
-        muestras.append((time.perf_counter() - t0) * 1e3)
+        return (time.perf_counter() - t0) * 1e3
+
+    iters = 12
+    if objetivo_ms > 0.0:
+        for _ in range(6):  # cota: la calibración no puede ser un bucle abierto
+            coste = statistics.median([bloque(iters) for _ in range(15)])
+            if coste >= objetivo_ms * 0.9 or iters > 4096:
+                break
+            iters = max(iters + 1, int(iters * min(objetivo_ms / max(coste, 1e-9), 8.0)))
+
+    muestras = [bloque(iters) for _ in range(n)]
     p50 = statistics.median(muestras)
     return {
         "suelo_p50_ms": round(p50, 4),
         "suelo_p99_ms": round(_pct(muestras, 99), 4),
         "suelo_p99_sobre_p50": round(_pct(muestras, 99) / max(p50, 1e-9), 2),
         "suelo_frames": n,
+        "suelo_iteraciones": iters,
+        "suelo_p50_objetivo_ms": round(objetivo_ms, 4),
+        # Si esto se aleja de 1, el suelo NO está emparejado con el frame y su
+        # p99 no es comparable con el del motor. Se publica, no se esconde.
+        "suelo_ajuste": round(p50 / max(objetivo_ms, 1e-9), 3) if objetivo_ms > 0 else None,
     }
 
 
@@ -199,6 +230,7 @@ def main() -> dict:
     inicial = _en_el_mundo(engine.world)
 
     sim, total, extract, render, gc = [], [], [], [], []
+    draws_total = instancias_total = 0
     picos = []
     conservacion_rota = 0
     # -- instrumento de GPU (§2 del diseño de Fase 6b) ----------------------
@@ -240,6 +272,8 @@ def main() -> dict:
             if i < WARMUP:
                 continue
             sim.append(stats.sim_ms)
+            draws_total += stats.draws
+            instancias_total += stats.instances
             extract.append(stats.extract_ms)
             render.append(stats.render_cpu_ms)
             total.append(stats.python_total_ms)
@@ -311,7 +345,10 @@ def main() -> dict:
             "gc_max_ms": round(max(gc), 4),
             "frames_con_gc": int(sum(1 for x in gc if x > 0.0)),
             # -- suelo de ruido de la plataforma, misma sesión, sin motor
-            **_suelo_de_plataforma(len(sim)),
+            # El suelo se empareja con la MEDIANA DEL FRAME de esta misma
+            # corrida: la cola crece con la ventana de exposición, así que un
+            # suelo más corto que el frame subestima 4,96×.
+            **_suelo_de_plataforma(len(sim), statistics.median(total)),
             # -- criterios A/B/C: el instrumento de GPU y el veredicto
             **gpu,
             # -- criterio 2
@@ -331,8 +368,23 @@ def main() -> dict:
             "tasa_de_fallback": round(g.fallback()[1] / max(g.fallback()[0], 1), 4),
             "frames_con_conservacion_rota": conservacion_rota,
             "recursos_iniciales": round(inicial, 1),
+            # Lo ÚNICO que distingue «dibujó» de «abrió el pass y no emitió
+            # nada». El ataque 5 de la instalación pasaba 3 de 3 con
+            # `render` convertido en no-op porque no existía este número.
+            "draws_total": draws_total,
+            "instancias_total": instancias_total,
             "estado_termico": "no controlado; portatil pasivo",
         }
+        # La regla de publicabilidad del diseño [E7], aplicada de verdad. Con el
+        # suelo de 12 iteraciones no podía disparar nunca (informaba 0,1–0,3 ms
+        # donde el control honesto informa 9–21), así que existía sin morder.
+        # El listón es la anchura de la cola de la PROPIA plataforma: si el p99
+        # del motor no se separa del suelo más de lo que el suelo se separa de
+        # sí mismo, ese p99 no está midiendo el motor.
+        margen = resultado["python_total_p99_ms"] - resultado["suelo_p99_ms"]
+        cola_suelo = resultado["suelo_p99_ms"] - resultado["suelo_p50_ms"]
+        resultado["p99_sobre_suelo_ms"] = round(margen, 4)
+        resultado["p99_publicable"] = bool(margen > cola_suelo)
     finally:
         engine.close()
     return resultado
@@ -347,7 +399,7 @@ def _resumen_gpu(engine, por_label, vistos, duplicadas, overflow, total_cpu) -> 
     criterio es `descartadas == 0`: muestras que la RHI resolvió y nadie vio.
     """
     if HEADLESS:
-        return {"gpu": "no medida (headless)"}
+        return {"gpu": "no medida (headless)", "manda": None}
     resumen: dict = {
         "gpu_muestras": len(vistos),
         "gpu_duplicadas": duplicadas,
@@ -355,6 +407,17 @@ def _resumen_gpu(engine, por_label, vistos, duplicadas, overflow, total_cpu) -> 
         "gpu_timestamp_overflow": overflow,
         "gpu_periodo_ns": round(engine.gfx.gpu_timestamp_period_ns, 6),
     }
+    # SIN MUESTRAS NO HAY VEREDICTO. La revisión adversarial midió que con un
+    # adaptador sin TIMESTAMP_QUERY esta función publicaba `manda="cpu"` y
+    # `cociente_p99=0.0` en 4 de 4 corridas: un veredicto de cero muestras es
+    # indistinguible de uno medido para cualquiera que lea el JSON, y era el
+    # veredicto estructural de la fase entera. `gpu_descartadas` tampoco lo
+    # caza: sin query set, nada llega siquiera a la cola.
+    if not vistos:
+        resumen["gpu"] = "NO MEDIDA (0 muestras)"
+        resumen["gpu_cobertura"] = 0.0
+        resumen["manda"] = None
+        return resumen
     suma_p50 = 0.0
     suma_p99 = 0.0
     etiquetas = {}
@@ -376,12 +439,24 @@ def _resumen_gpu(engine, por_label, vistos, duplicadas, overflow, total_cpu) -> 
     # per-frame contra la pared de CPU NO se evalúa: la GPU es asíncrona y
     # encolada, y un pass puede abarcar más pared que el frame que lo encoló.
     resumen["gpu_ceros_exactos"] = sum(1 for ms in por_label.values() for x in ms if x <= 0.0)
+    resumen["gpu_cobertura"] = round(len(vistos) / max(FRAMES, 1), 4)
     if total_cpu:
         cpu_p50 = statistics.median(total_cpu)
         cpu_p99 = _pct(total_cpu, 99)
-        resumen["cociente_gpu_cpu_p50"] = round(suma_p50 / max(cpu_p50, 1e-9), 3)
-        resumen["cociente_gpu_cpu_p99"] = round(suma_p99 / max(cpu_p99, 1e-9), 3)
-        resumen["manda"] = "gpu" if suma_p99 > cpu_p99 else "cpu"
+        resumen["cociente_gpu_cpu_p50"] = round(suma_p50 / max(cpu_p50, 1e-9), 4)
+        resumen["cociente_gpu_cpu_p99"] = round(suma_p99 / max(cpu_p99, 1e-9), 4)
+        # EL VEREDICTO SE DECIDE SOBRE LA MEDIANA, no sobre el p99. La revisión
+        # midió el cociente de p99 en 13 corridas: 0,0060–0,0550, rango 9,17×,
+        # y **ninguna** cayó en la banda que el informe publicó. El cociente de
+        # medianas, en las mismas corridas: rango 2,03×. Decidir con dos p99
+        # absolutos es decidir con el ruido de la plataforma, que es justo lo
+        # que la Constitución §4.1 prohíbe y lo que este mismo arnés declara
+        # dos líneas más abajo al publicar el suelo.
+        resumen["manda"] = "gpu" if suma_p50 > cpu_p50 else "cpu"
+        resumen["manda_criterio"] = "cociente de medianas (Constitución §4.1)"
+        resumen["manda_por_p99"] = "gpu" if suma_p99 > cpu_p99 else "cpu"
+    else:
+        resumen["manda"] = None
     return resumen
 
 
@@ -426,16 +501,30 @@ if __name__ == "__main__":
         f"<- dispersión, NO umbral"
     )
     print(
-        f"  suelo de plataforma (sin motor): p50 {r['suelo_p50_ms']} · "
+        f"  suelo de plataforma (sin motor, {r['suelo_iteraciones']} iters, "
+        f"ajuste {r['suelo_ajuste']}×): p50 {r['suelo_p50_ms']} · "
         f"p99 {r['suelo_p99_ms']} ({r['suelo_p99_sobre_p50']}× la mediana) · "
         f"GC en {r['frames_con_gc']} frames, p99 {r['gc_p99_ms']} ms"
     )
     if r["modo"] != "headless":
-        print(
-            f"  GPU: {r['gpu_muestras']} muestras · descartadas {r['gpu_descartadas']} · "
-            f"total p50 {r['gpu_total_p50_ms']} / p99 {r['gpu_total_p99_ms']} ms · "
-            f"MANDA LA {r['manda'].upper()} (cociente p99 {r['cociente_gpu_cpu_p99']})"
-        )
+        if r.get("manda") is None:
+            print(
+                f"  GPU: {r['gpu_muestras']} muestras — **NO MEDIDA**. Sin veredicto: "
+                f"un «manda la X» de cero muestras no es una medición "
+                f"(periodo {r['gpu_periodo_ns']} ns)"
+            )
+        else:
+            print(
+                f"  GPU: {r['gpu_muestras']} muestras · descartadas {r['gpu_descartadas']} · "
+                f"cobertura {r['gpu_cobertura']:.3f} · "
+                f"total p50 {r['gpu_total_p50_ms']} / p99 {r['gpu_total_p99_ms']} ms · "
+                f"MANDA LA {r['manda'].upper()} "
+                f"(cociente p50 {r['cociente_gpu_cpu_p50']}, p99 {r['cociente_gpu_cpu_p99']})"
+            )
+    print(
+        f"  p99 del motor sobre el suelo: {r['p99_sobre_suelo_ms']:+.4f} ms · "
+        f"{'PUBLICABLE' if r['p99_publicable'] else 'NO PUBLICABLE: el p99 no se separa del suelo'}"
+    )
     print(
         f"  criterio 2: latencia max {r['latencia_max_decision']} frames (S={r['slices']}) · "
         f"nunca decidieron: {r['agentes_que_nunca_decidieron']} · "

@@ -444,6 +444,13 @@ class TestRenderOffscreen:
             usage=TextureUsage.RENDER_TARGET,
         )
         gfx.drain_gpu_timings()  # descarta lo que dejaran los tests anteriores
+        # `gpu_timings_dropped` es ACUMULATIVO y la fixture es de módulo, así
+        # que hay que medir el DELTA. Comparar el contador absoluto contra 0
+        # hacía que este test fallase 3 de 3 si pytest lo colectaba después de
+        # `test_no_drenar...` —que desborda la cola a propósito— con un
+        # `assert 38 == 0` que acusa al motor de pérdidas causadas por otro
+        # test. El test de al lado ya usaba el patrón del delta; este no.
+        base_perdidas = gfx.gpu_timings_dropped
         frames = 60
         drenadas: list[int] = []
         foto: set[int] = set()
@@ -460,13 +467,14 @@ class TestRenderOffscreen:
         )
         assert len(drenadas) >= frames - 3, (
             f"se resolvieron {len(drenadas)} muestras de {frames} frames; "
-            f"descartes declarados: {gfx.gpu_timings_dropped}"
+            f"descartes de esta corrida: {gfx.gpu_timings_dropped - base_perdidas}"
         )
         # La foto, leída una vez por frame, ve menos: eso es el defecto.
         foto.discard(-1)
         assert len(foto) <= len(drenadas), "la foto no puede ver más que el drenaje"
-        assert gfx.gpu_timings_dropped == 0, (
-            f"{gfx.gpu_timings_dropped} muestras resueltas se perdieron; "
+        perdidas = gfx.gpu_timings_dropped - base_perdidas
+        assert perdidas == 0, (
+            f"{perdidas} muestras resueltas se perdieron en esta corrida; "
             "el consumidor drena cada frame, así que no debería perderse ninguna"
         )
 
