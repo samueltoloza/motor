@@ -57,6 +57,10 @@ class PhysicsStats:
     penetracion_max: float = 0.0
     desplazamiento_max: float = 0.0
     pasadas: int = 0
+    # Pares exactamente coincidentes: punto fijo real del solver, la normal no
+    # está definida y no se separan nunca. El docstring de §6 del diseño lo
+    # prometía como campo y no existía.
+    pares_coincidentes: int = 0
     cota_alcanzada: bool = False
     agentes_diferidos: int = 0
     racha_max: int = 0
@@ -88,6 +92,7 @@ class CollisionWorld:
         "_est_gen",
         "_est_inicio",
         "_est_items",
+        "_est_radio",
         "_grid",
         "_grid_est",
         "_racha",
@@ -144,6 +149,7 @@ class CollisionWorld:
         # trae el llamante, no el constructor.
         self._grid_est = None
         self._est_gen = None
+        self._est_radio = None
         self._est_centros = None
         self._est_conteo = None
         self._est_inicio = None
@@ -293,6 +299,7 @@ class CollisionWorld:
         pen_max = 0.0
         desp_max = 0.0
         resueltos = 0
+        coincidentes = 0
         pasadas = 0
         px = pos[:, 0]
         pz = pos[:, 2]
@@ -311,12 +318,19 @@ class CollisionWorld:
             dist = np.sqrt(d2[contacto], dtype=np.float32)
             pen = np.float32(self.diametro) - dist
             pen_max = max(pen_max, float(pen.max()))
-            resueltos += len(ci)
             # Dos agentes exactamente coincidentes son un punto fijo del solver:
             # la normal no está definida y no se separan nunca. Se cuentan
             # aparte (criterio D) y no se inventa una normal que nadie ha
             # medido; con la regla de movimiento del slice no ocurre.
             seguro = dist > np.float32(1e-6)
+            # `resueltos` cuenta los que SE SEPARAN, no los que se miran. Antes
+            # sumaba `len(ci)` antes de calcular `seguro`, así que 2.000 agentes
+            # apilados en un punto publicaban 5.997.000 pares «resueltos» con
+            # `desplazamiento_max = 0,0` y `pos` sin cambiar. Un contador que
+            # miente en el caso degenerado es peor que no tenerlo: es el
+            # instrumento del criterio D.
+            resueltos += int(seguro.sum())
+            coincidentes += int(len(ci) - seguro.sum())
             escala = np.zeros_like(dist)
             np.divide(pen * np.float32(0.5), dist, out=escala, where=seguro)
             cx = (dx[contacto] * escala).astype(np.float32)
@@ -349,6 +363,7 @@ class CollisionWorld:
             penetracion_max=pen_max,
             desplazamiento_max=desp_max,
             pasadas=pasadas,
+            pares_coincidentes=coincidentes,
             cota_alcanzada=candidatos > self.cota_pares,
             agentes_diferidos=diferidos,
             racha_max=int(self._racha[:n].max()) if n else 0,
@@ -394,6 +409,11 @@ class CollisionWorld:
         self._grid_est.rebuild(self._est_centros)
         self._dilatar_estaticos()
         self._est_gen = n_est
+        # Se guarda el radio con el que se construyó el índice. `step` lo recibía
+        # otra vez por su cuenta y **nada comprobaba que coincidieran**: con
+        # set=0,5 y step=3,0 el agente atravesaba el obstáculo y la física
+        # publicaba «cero estáticos resueltos».
+        self._est_radio = float(radio_estatico)
         return len(self._est_items)
 
     def _dilatar_estaticos(self) -> None:
@@ -483,6 +503,11 @@ class CollisionWorld:
         """
         if self._est_gen is None or len(pos) == 0:
             return 0, 0.0
+        if abs(radio_estatico - self._est_radio) > 1e-9:
+            raise ValueError(
+                f"radio_estatico={radio_estatico} no coincide con el declarado en "
+                f"set_estaticos ({self._est_radio}): el indice esta construido para otro radio"
+            )
         suma_radios = np.float32(self.radio + radio_estatico)
         fa, fe = self._pares_contra_estaticos(pos[:, ::2])
         if len(fa) == 0:
@@ -556,7 +581,11 @@ class CollisionWorld:
         n = len(pos)
         if n < 2:
             return 0.0, 0
-        idx = np.arange(n) if n <= muestra else np.random.default_rng(0).choice(n, muestra, False)
+        # `self._rng`, no un RNG literal recreado en cada llamada: con semilla
+        # fija el verificador tiene un **punto ciego determinista**, y la
+        # revisión colocó un par catastrófico en dos índices que la muestra no
+        # elige nunca — el honesto publicó 0,97 donde el barato veía 1,00.
+        idx = np.arange(n) if n <= muestra else self._rng.choice(n, muestra, False)
         x = pos[idx, 0].astype(np.float64)
         z = pos[idx, 2].astype(np.float64)
         dx = x[:, None] - x[None, :]
@@ -564,6 +593,13 @@ class CollisionWorld:
         d2 = dx * dx + dz * dz
         np.fill_diagonal(d2, np.inf)
         pen = self.diametro - np.sqrt(d2)
+        # Un NaN en `pos` hacía que TODO saliera NaN y que `pen > tolerancia`
+        # fuera False en todas partes: el verificador publicaba «cero pares
+        # sobre tolerancia» con el mundo entero corrompido, y el test de
+        # separación pasaba. Los no finitos se cuentan como violación.
+        no_finitos = int(np.count_nonzero(~np.isfinite(x) | ~np.isfinite(z)))
+        if no_finitos:
+            return float("inf"), no_finitos
         peor = float(pen.max())
         # `//2` porque la matriz cuenta cada par dos veces.
         return peor, int(np.count_nonzero(pen > self.tolerancia)) // 2

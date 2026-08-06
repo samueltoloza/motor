@@ -141,10 +141,17 @@ def _criterios(img: np.ndarray, fraccion: float) -> dict:
             abs(med["desviacion_pct"]) < med["medio_pixel_pct"] * 1.5
         )
         radio_px = med["radio_px"]
+        radio_valido = True
     except medir.MedicionInvalida as exc:
         salida["A_radio_rs"] = None
         salida["A_error"] = str(exc)
+        # El radio de respaldo existe para que el resto del codigo no reviente,
+        # pero B1 y B2 se calculan SOBRE EL RADIO DE LA SOMBRA: con uno
+        # inventado publican numeros que parecen medidas y no lo son. La
+        # revision construyo dos imagenes que difieren en UN PIXEL y que con
+        # este camino se declaraban «cazada» por separacion 4,848x.
         radio_px = min(img.shape[:2]) / 6.0
+        radio_valido = False
     # El sesgo del propio aparato, medido sobre un disco de radio conocido con
     # oclusión. Va en su PROPIO try: si la calibración falla, lo que se pierde es
     # la corrección, no la medida — la primera versión metía las dos en el mismo
@@ -157,6 +164,13 @@ def _criterios(img: np.ndarray, fraccion: float) -> dict:
     except medir.MedicionInvalida as exc:
         salida["A_sesgo_aparato_pct"] = None
         salida["A_sesgo_error"] = str(exc)
+    if not radio_valido:
+        # Sin radio valido no hay B1 ni B2. `sep()` ya trata None como «no
+        # obtenido», asi que el criterio G dira «no cazada» en vez de mentir.
+        salida["B1_contraste"] = None
+        salida["B2_lateralidad"] = None
+        salida["B_error"] = "sin radio de sombra valido: B1 y B2 no son medibles"
+        return salida
     salida["B1_contraste"] = round(medir.contraste_radial(img, radio_sombra_px=radio_px), 3)
     # B2 restringido a r < 4,5 r_s, y la conversion pasa por el radio de la
     # sombra medido (2,598 r_s), no por una fraccion inventada: sobre el disco

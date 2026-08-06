@@ -124,6 +124,32 @@ def auditar(fuente: Path) -> list[str]:
     return violaciones
 
 
+class TestRecargaConFisica:
+    """C2 de la revision adversarial: `importlib.reload` devolvia `_fisica` a
+    None y `colisionar` retornaba en silencio, asi que la fisica quedaba
+    apagada **para siempre**. Medido: 700 frames con `pares_resueltos_total = 0`
+    y los solapes agente-agente subiendo de 158 a 6.149, con los tres asertos
+    del test de recarga pasando.
+
+    El sistema ahora lanza, y este test comprueba que lanza."""
+
+    def test_colisionar_sin_configurar_no_calla(self) -> None:
+        import importlib
+
+        from games.colonia import gameplay as g
+
+        importlib.reload(g)
+        assert g._fisica is None, "la recarga deberia dejar la fisica sin configurar"
+
+        class _Ctx:
+            dt = 1.0 / 60.0
+            frame = 0
+            queries = ((), ())
+
+        with pytest.raises(RuntimeError, match="sin fisica configurada"):
+            g.colisionar.fn(_Ctx()) if hasattr(g.colisionar, "fn") else g.colisionar(_Ctx())
+
+
 class TestSeparacionMotorJuego:
     """**Criterio 4.** El juego solo usa API pública."""
 

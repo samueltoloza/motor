@@ -80,6 +80,15 @@ class SpatialGrid:
         self.cells_x = max(int(extent[0] / cell_size), 1)
         self.cells_z = max(int(extent[1] / cell_size), 1)
         n_celdas = self.cells_x * self.cells_z
+        # Cota de celdas. No existía ninguna validación, y la revisión
+        # adversarial midió que el margen de la configuración enviada es 1,95×:
+        # delgado. 2^31 celdas es una rejilla que nadie quiere y que rompería la
+        # clave combinada antes de romper la memoria.
+        if n_celdas >= 2**31:
+            raise ValueError(
+                f"{n_celdas} celdas: la rejilla no admite 2^31 o mas "
+                f"(extent={extent}, cell_size={cell_size})"
+            )
         # Rejilla por conteo: un `bincount` y un `argsort` bastan, y ambos son
         # vectorizados. Nada de listas de listas — serían objetos por celda y por
         # frame, que es justo lo que la Constitución §5 prohíbe.
@@ -103,9 +112,20 @@ class SpatialGrid:
         return self.cells_x * self.cells_z
 
     def cell_of(self, xz: np.ndarray) -> np.ndarray:
-        """Índice de celda de cada punto ``(n, 2)``. Recorta a la rejilla."""
-        cx = ((xz[:, 0] - self.origin[0]) / self.cell_size).astype(np.int32)
-        cz = ((xz[:, 1] - self.origin[1]) / self.cell_size).astype(np.int32)
+        """Índice de celda de cada punto ``(n, 2)``. Recorta a la rejilla.
+
+        Devuelve **int64**, y no es un detalle de tipos. Con int32, la clave
+        combinada de `rebuild` (``celda*(n+1) + índice``) desborda, y la
+        revisión adversarial acotó el régimen en que ese desbordamiento es
+        **silencioso**: ocurre si y solo si ``n+1`` es potencia de dos, porque
+        entonces ``n+1`` divide a 2³², el módulo sigue recuperando el índice y
+        `orden` sale como permutación válida —así que ningún aserto de
+        permutación lo caza— mientras el **agrupamiento por celda es basura**.
+        Medido: `nearest` devolvió **300 de 300 respuestas erróneas con
+        `sin_objetivo` = 0 y sin una sola excepción**.
+        """
+        cx = ((xz[:, 0] - self.origin[0]) / self.cell_size).astype(np.int64)
+        cz = ((xz[:, 1] - self.origin[1]) / self.cell_size).astype(np.int64)
         np.clip(cx, 0, self.cells_x - 1, out=cx)
         np.clip(cz, 0, self.cells_z - 1, out=cz)
         return cz * self.cells_x + cx
@@ -174,6 +194,18 @@ class SpatialGrid:
     def conteo(self) -> np.ndarray:
         """Cuántos puntos hay en cada celda."""
         return self._conteo
+
+    def agrupamiento_valido(self) -> bool:
+        """El invariante que de verdad distingue una rejilla sana de una rota.
+
+        **No es «`orden` es una permutación».** En el régimen silencioso del
+        desbordamiento que la revisión adversarial encontró, `orden` *sí* es una
+        permutación válida y el agrupamiento es basura: un aserto de permutación
+        pasa. Lo que no puede pasar es que las celdas salgan desordenadas.
+        """
+        if self.n_indexados == 0:
+            return True
+        return bool(np.all(np.diff(self.celda_de_punto[self.orden]) >= 0))
 
     @property
     def celda_de_punto(self) -> np.ndarray:

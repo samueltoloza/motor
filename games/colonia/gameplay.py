@@ -663,7 +663,21 @@ def colisionar(ctx) -> None:
     volvería a solaparse antes de que nadie lo viera.
     """
     if _fisica is None:
-        return
+        # LANZA, no retorna. Retornar en silencio convertía una recarga en
+        # caliente en una física apagada **para siempre**: `importlib.reload`
+        # devuelve `_fisica` a None, `configurar_fisica` solo la llama el arnés
+        # al arrancar, y la revisión adversarial midió 700 frames con
+        # `pares_resueltos_total = 0` y los solapes agente-agente subiendo de
+        # 158 a 6.149 — con los tres asertos del test de recarga pasando.
+        #
+        # Es el mismo criterio que `asignar_objetivos` aplica ante un segundo
+        # arquetipo: si el sistema no puede hacer su trabajo, se rompe ruidoso.
+        # Y no hay llamante que romper: `--sin-fisica` ni siquiera mete este
+        # sistema en el schedule.
+        raise RuntimeError(
+            "colisionar corrio sin fisica configurada: llama a configurar_fisica() "
+            "tras cada recarga en caliente, o el slice corre sin colisiones en silencio"
+        )
     agentes = list(ctx.queries[0])
     if not agentes:
         return

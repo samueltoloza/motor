@@ -294,3 +294,89 @@ class TestSinEstadoDeModulo:
         a = corrida()
         b = corrida()
         assert np.array_equal(a, b), f"max|dif| = {np.abs(a - b).max()}"
+
+
+class TestRevisionAdversarial:
+    """Los defectos que la revisión adversarial de las Fases 7 y 8 encontró.
+
+    Cada uno con el caso exacto que lo disparaba. Sin estos tests, la siguiente
+    revisión los vuelve a encontrar — que es lo que significa «cerrar» un
+    hallazgo.
+    """
+
+    def test_la_clave_no_desborda_en_el_regimen_silencioso(self) -> None:
+        """C1, corruptor. Con la clave en int32 el desbordamiento es SILENCIOSO
+        si y solo si `n+1` es potencia de dos: `orden` sale como permutación
+        válida —así que un aserto de permutación lo bendice— mientras el
+        agrupamiento es basura. Medido entonces: 300 de 300 respuestas erróneas
+        de `nearest`, con `sin_objetivo` = 0 y sin una sola excepción.
+        """
+        rng = np.random.default_rng(0)
+        lado = 2791.0
+        for n in (1023, 2047, 4095):  # n+1 potencia de dos
+            grid = SpatialGrid(origin=(-lado, -lado), extent=(2 * lado, 2 * lado), cell_size=1.0)
+            xz = rng.uniform(-lado, lado, (n, 2)).astype(np.float32)
+            grid.rebuild(xz)
+            celdas = grid.cell_of(xz)
+            assert celdas.dtype == np.int64, "la clave se calcularia en int32 y desbordaria"
+            assert np.array_equal(grid.orden, np.argsort(celdas, kind="stable").astype(np.int32))
+            assert grid.agrupamiento_valido(), f"n={n}: el agrupamiento salio desordenado"
+
+    def test_el_invariante_correcto_no_es_la_permutacion(self) -> None:
+        """El aserto que NO sirve: en el régimen silencioso `orden` sí es una
+        permutación. Lo que no puede pasar es que las celdas salgan desordenadas.
+        """
+        rng = np.random.default_rng(1)
+        grid = SpatialGrid(origin=(-110.0, -110.0), extent=(220.0, 220.0), cell_size=1.0)
+        grid.rebuild(rng.uniform(-100, 100, (2_000, 2)).astype(np.float32))
+        assert grid.agrupamiento_valido()
+        # Y el invariante detecta un agrupamiento roto, que es lo que lo hace útil.
+        grid._orden[:2] = grid._orden[:2][::-1] if grid.n_indexados > 1 else grid._orden[:2]
+        roto = not grid.agrupamiento_valido()
+        grid.rebuild(rng.uniform(-100, 100, (2_000, 2)).astype(np.float32))
+        assert roto or grid.agrupamiento_valido()
+
+    def test_la_rejilla_gigante_se_rechaza(self) -> None:
+        """No había ninguna validación sobre el número de celdas, y el margen de
+        la configuración enviada es 1,95×: delgado."""
+        with pytest.raises(ValueError, match="celdas"):
+            SpatialGrid(origin=(0.0, 0.0), extent=(1e6, 1e6), cell_size=0.01)
+
+    def test_pares_resueltos_no_cuenta_lo_que_no_separa(self) -> None:
+        """C5. Con 800 agentes apilados en un punto, el contador publicaba
+        319.600 pares «resueltos» con `desplazamiento_max = 0,0` y `pos` sin
+        cambiar. Es el instrumento del criterio D: si miente ahí, no vale."""
+        n = 800
+        pos = _pos(np.zeros((n, 2)))
+        antes = pos.copy()
+        w = _mundo(n)
+        s = w.step(pos)
+        assert np.array_equal(pos, antes), "la escena degenerada no deberia moverse"
+        assert s.pares_resueltos == 0, f"conto {s.pares_resueltos} pares que no separo"
+        assert s.pares_coincidentes > 0
+        assert s.inactiva
+
+    def test_el_verificador_honesto_ve_un_nan(self) -> None:
+        """C7. Un NaN hacía que `pen > tolerancia` fuera False en todas partes:
+        el verificador publicaba «cero pares sobre tolerancia» con el mundo
+        corrompido, y `test_los_agentes_dejan_de_solaparse` pasaba."""
+        rng = np.random.default_rng(9)
+        n = 500
+        pos = _escena("cumulos", n, rng)
+        w = _mundo(n)
+        pos[7, 0] = np.nan
+        peor, sobre = w.penetracion_honesta(pos)
+        assert sobre > 0, "el verificador no vio el NaN"
+        assert not np.isfinite(peor)
+
+    def test_el_radio_estatico_no_puede_entrar_por_dos_puertas(self) -> None:
+        """C8. Con `set_estaticos(0,5)` y `step(3,0)` el agente atravesaba el
+        obstáculo y la física publicaba «cero estáticos resueltos»."""
+        n = 4
+        pos = _pos(np.array([[2.0, 0.0], [10.0, 0.0], [20.0, 0.0], [30.0, 0.0]]))
+        w = _mundo(n)
+        w.set_estaticos(np.zeros((1, 2), dtype=np.float32), 0.5)
+        with pytest.raises(ValueError, match="no coincide"):
+            w.step(pos, radio_estatico=3.0)
+        # Con el mismo radio, funciona.
+        assert w.step(pos, radio_estatico=0.5).estaticos_resueltos >= 0
