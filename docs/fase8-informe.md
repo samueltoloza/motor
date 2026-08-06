@@ -13,7 +13,7 @@ teoría — **+0,190 %**, y de esos, 0,239 son cuantización del propio estimado
 
 | # | Criterio | Veredicto |
 |---|---|---|
-| **A** | La sombra tiene el tamaño de la teoría | **CUMPLIDO, y ahora no es circular** (§7d): 2,6032 r_s contra 2,598, **+0,196 %** a 2560×1440 con el conversor derivado de la tétrada, independiente del shader. A resolución de entrega, +0,440 % y limitado por cuantización |
+| **A** | La sombra tiene el tamaño de la teoría | **CUMPLIDO, y ya no es circular ni depende de la resolución** (§7d, §7e): **2,5968 r_s contra 2,598076, −0,048 %**, idéntico de 720p a 2160p, con el conversor derivado de la tétrada e independiente del shader |
 | **B** | La lente existe y no está pintada | **CUMPLIDO** con dos estadísticos: B1 = 2,711 (contraste del anillo) y B2 = 1,761 (lateralidad del Doppler), los dos con su corrupción al lado |
 | **C** | Cabe en el presupuesto de GPU | **CUMPLIDO.** 3,757 / 3,787 / 3,860 ms sobre 3 corridas (rango 1,027×), timestamp **por pase**: `gargantua` 3,79 ms y `escena` 0,10 ms |
 | **D** | El reloj de pared bajo carga de GPU | **CUMPLIDO.** p2p p50 16,62–16,65 ms, p99 18,68–20,43, `frames_sin_present` = 0 en las tres corridas. El hallazgo de la Fase 7 **sobrevive** (§5) |
@@ -296,6 +296,46 @@ afirmar con este banco es el valor exacto.
 Criterios C y D re-medidos con el shader corregido, 3 corridas:
 `gargantua` **3,517–3,587 ms** (rango 1,020×), `escena` 0,090–0,096, p2p p50
 **16,667–16,699**, p99 18,15–18,94, `frames_sin_present` **= 0**.
+
+## 7e. C6, C9 y C10: los tres del aparato de medir
+
+**C10 — el centro del fotograma.** El estimador suponia el centro en (W/2, H/2) y
+en espacio de indices esta en ((W-1)/2, (H-1)/2): medio pixel, y el defecto es
+**unilateral** —siempre lee de mas— asi que no se compensaba solo. Arreglado en
+los tres instrumentos (el estimador, B1 y B2) y en el generador de la
+calibracion. El efecto es mayor de lo que la revision anticipaba:
+
+| resolucion de medida | antes | **ahora** |
+|---|---|---|
+| 640x360 | +0,440 % | +0,440 % |
+| 1280x720 | +0,440 % | **-0,048 %** |
+| 2560x1440 | +0,196 % | **-0,048 %** |
+| 3840x2160 | - | **-0,048 %** |
+
+**La lectura ya no depende de la resolucion**: da 2,5968 r_s de 720p a 2160p,
+contra 2,598076 de teoria. La sombra esta bien a **cinco centesimas de por
+ciento**, y lo que antes se leia como «error del shader que baja con la
+resolucion» era el aparato descentrado.
+
+**C9 — el control de la calibracion no controlaba.** Devolvia 0,0000 % siempre, y
+no habia forma de distinguir «el aparato es bueno» de «el control esta muerto».
+La oclusion lateral que se le anadio tampoco bastaba —tapa azimutes horizontales
+y el p90 se lo llevan los verticales—. Lo que si lo distingue es **barrer el
+percentil**: sobre la misma imagen el sesgo va de -0,49 % (p50) a +0,49 % (p99),
+asi que el cero del p90 pasa a ser un resultado. Se publica el barrido entero y
+una bandera  que es False si el barrido sale plano.
+
+**C6 — el auditor de frontera perdio cuatro roturas.** La exencion de /
+era **lexica**, asi que se colaban: un parametro cualquiera renombrado a ,
+un local rebindeado a , una clase de juego que hereda del motor tocando
+estado heredado, y  sobre una clase del motor. Mas  sin subscript,
+que era un agujero anterior.
+
+La regla estrecha:  se exime **solo si la clase asigna ** —o lo
+declara en — y solo dentro de un metodo cuyo primer parametro se llama
+/. Eso es estado propio; lo demas es alcanzar dentro de otro. Las
+cinco roturas van sembradas en el test, **con dos controles negativos**: sin
+ellos, un auditor que marcase absolutamente todo tambien pasaria.
 
 ## 8. Deuda declarada
 

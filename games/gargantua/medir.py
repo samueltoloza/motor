@@ -34,6 +34,21 @@ class MedicionInvalida(RuntimeError):
     """El aparato se declara incapaz en vez de devolver un número bonito."""
 
 
+def _centro(alto: int, ancho: int) -> tuple[float, float]:
+    """Centro del fotograma **en espacio de índices**: (alto−1)/2, (ancho−1)/2.
+
+    No es `alto/2`. Los píxeles se indexan 0..N−1, así que el centro geométrico
+    de la rejilla de muestras cae medio píxel antes de `N/2`. La revisión
+    adversarial midió el efecto: con el centro desalineado, la lectura del
+    criterio A a 1280×720 y a 3840×2160 se degrada exactamente medio píxel, y a
+    720p eso vale 0,48 % del criterio.
+
+    El defecto es **unilateral** —siempre lee de más— y por eso no se compensaba
+    solo.
+    """
+    return ((alto - 1) / 2.0, (ancho - 1) / 2.0)
+
+
 def _luminancia(img: np.ndarray) -> np.ndarray:
     return img[:, :, :3].astype(np.float32).mean(axis=2)
 
@@ -72,7 +87,7 @@ def radio_sombra_px(
         raise MedicionInvalida(f"se esperaba (alto, ancho, >=3), llegó {img.shape}")
     alto, ancho = img.shape[:2]
     lum = _luminancia(img)
-    cy, cx = (alto / 2.0, ancho / 2.0) if centro is None else centro
+    cy, cx = _centro(alto, ancho) if centro is None else centro
 
     if lum[int(cy), int(cx)] >= umbral:
         raise MedicionInvalida(
@@ -205,7 +220,7 @@ def calibrar_estimador(
     fondo: int = 33,
     ocluir: float = 0.45,
     **kw,
-) -> float:
+) -> dict:
     """Sesgo del estimador, en %, sobre un disco negro de radio **conocido**.
 
     El umbral del criterio A sale de medir el aparato, no de elegirlo. El
@@ -213,19 +228,25 @@ def calibrar_estimador(
     resta) y el **percentil**, que el panel midió moviendo el resultado de
     +0,189 % (p75) a +0,902 % (p99).
 
-    **`ocluir` no es un adorno: sin él esta calibración no puede fallar.** La
-    primera versión medía sobre un disco perfecto, donde todos los azimutes dan
-    exactamente el mismo radio y por tanto el percentil da igual — devolvía
-    0,0000 % de sesgo siempre, y ese cero no significaba «el aparato es bueno»
-    sino «el control no ejercita lo que se quería controlar». Con una banda
-    brillante que tapa una fracción de los azimutes —que es lo que la imagen
-    lenteada del disco hace de verdad— el percentil sí se ejercita y el número
-    significa algo.
+    **El control se declara vivo o no se declara nada.** La primera versión
+    medía sobre un disco perfecto —todos los azimutes idénticos, el percentil da
+    igual— y devolvía 0,0000 % siempre. La segunda añadió oclusión lateral, y la
+    revisión adversarial midió que **tampoco bastaba**: la banda tapa azimutes
+    horizontales y el p90 se lo llevan siempre los verticales, así que `ocluir`
+    no mueve el sesgo *en el percentil que el criterio A usa*. Otra vez 0,0000 %,
+    y otra vez sin poder distinguir «el aparato es bueno» de «el control no
+    controla».
+
+    Lo que sí lo distingue es **barrer el percentil**: sobre la misma imagen
+    ocluida el sesgo va de −0,476 % (p50) a +0,476 % (p99), y que el p90 dé cero
+    pasa a ser un resultado en vez de una coincidencia. `sesgo_por_percentil`
+    devuelve el barrido, y `vivo` es False si el barrido es plano — o sea si el
+    control no puede fallar.
     """
     img = np.full((alto, ancho, 4), fondo, dtype=np.uint8)
     img[:, :, 3] = 255
     ys, xs = np.mgrid[0:alto, 0:ancho]
-    cy, cx = alto / 2.0, ancho / 2.0
+    cy, cx = _centro(alto, ancho)
     dentro = np.hypot(xs - cx, ys - cy) < radio_px
     img[dentro, :3] = 0
     if ocluir > 0.0:
@@ -236,8 +257,21 @@ def calibrar_estimador(
         # pasó la primera vez.
         banda = (np.abs(ys - cy) < radio_px * ocluir) & (np.abs(xs - cx) > radio_px * 0.55)
         img[banda, :3] = 220
-    med = radio_sombra_px(img, **kw)
-    return 100.0 * (med["radio_px"] - radio_px) / radio_px
+
+    def sesgo_a(percentil: float) -> float:
+        med = radio_sombra_px(img, percentil=percentil, **kw)
+        return 100.0 * (med["radio_px"] - radio_px) / radio_px
+
+    barrido = {p: round(sesgo_a(p), 4) for p in (50.0, 75.0, 90.0, 95.0, 99.0)}
+    valores = list(barrido.values())
+    return {
+        "sesgo_pct": barrido[90.0],
+        "sesgo_por_percentil": barrido,
+        # El control está VIVO si el percentil mueve el resultado. Si el barrido
+        # es plano, el 0,0000 % del p90 no significa «el aparato es bueno».
+        "rango_pct": round(max(valores) - min(valores), 4),
+        "vivo": bool(max(valores) - min(valores) > 0.1),
+    }
 
 
 def contraste_radial(img: np.ndarray, *, radio_sombra_px: float, centro=None) -> float:
@@ -262,7 +296,7 @@ def contraste_radial(img: np.ndarray, *, radio_sombra_px: float, centro=None) ->
     """
     alto, ancho = img.shape[:2]
     lum = _luminancia(img)
-    cy, cx = (alto / 2.0, ancho / 2.0) if centro is None else centro
+    cy, cx = _centro(alto, ancho) if centro is None else centro
     ys, xs = np.mgrid[0:alto, 0:ancho]
     r = np.hypot(xs - cx, ys - cy)
     anillo = (r >= radio_sombra_px * 1.0) & (r < radio_sombra_px * 1.6)
@@ -289,7 +323,7 @@ def lateralidad(img: np.ndarray, *, radio_interior_px: float, centro=None) -> fl
     """
     alto, ancho = img.shape[:2]
     lum = _luminancia(img)
-    cy, cx = (alto / 2.0, ancho / 2.0) if centro is None else centro
+    cy, cx = _centro(alto, ancho) if centro is None else centro
     ys, xs = np.mgrid[0:alto, 0:ancho]
     dx = xs - cx
     dy = ys - cy

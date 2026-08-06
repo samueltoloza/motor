@@ -157,10 +157,16 @@ def _criterios(img: np.ndarray, fraccion: float) -> dict:
     # la corrección, no la medida — la primera versión metía las dos en el mismo
     # bloque y un fallo del control anulaba el número bueno.
     try:
-        sesgo = medir.calibrar_estimador(radio_px, img.shape[0], img.shape[1])
-        salida["A_sesgo_aparato_pct"] = round(sesgo, 4)
+        cal = medir.calibrar_estimador(radio_px, img.shape[0], img.shape[1])
+        salida["A_sesgo_aparato_pct"] = cal["sesgo_pct"]
+        salida["A_sesgo_por_percentil"] = cal["sesgo_por_percentil"]
+        # Si el barrido de percentil es plano, el control no puede fallar y su
+        # cero no significa nada. Se publica, no se esconde.
+        salida["A_control_vivo"] = cal["vivo"]
         if salida.get("A_radio_rs") is not None:
-            salida["A_desviacion_corregida_pct"] = round(salida["A_desviacion_pct"] - sesgo, 4)
+            salida["A_desviacion_corregida_pct"] = round(
+                salida["A_desviacion_pct"] - cal["sesgo_pct"], 4
+            )
     except medir.MedicionInvalida as exc:
         salida["A_sesgo_aparato_pct"] = None
         salida["A_sesgo_error"] = str(exc)

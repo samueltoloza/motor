@@ -9,6 +9,7 @@ import ast
 import subprocess
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -33,6 +34,84 @@ def _publicos_de(modulo: str) -> set[str]:
             elementos = getattr(nodo.value, "elts", ())
             return {e.value for e in elementos if isinstance(e, ast.Constant)}
     return set()
+
+
+def _privados_propios(clase: ast.ClassDef) -> set[str]:
+    """Los `self._x` que la clase **asigna**: su estado propio, no el heredado."""
+    nombres: set[str] = set()
+    for nodo in ast.walk(clase):
+        objetivos: tuple = ()
+        if isinstance(nodo, ast.Assign):
+            objetivos = tuple(nodo.targets)
+        elif isinstance(nodo, ast.AugAssign | ast.AnnAssign):
+            objetivos = (nodo.target,)
+        for t in objetivos:
+            if (
+                isinstance(t, ast.Attribute)
+                and isinstance(t.value, ast.Name)
+                and t.value.id in ("self", "cls")
+                and t.attr.startswith("_")
+            ):
+                nombres.add(t.attr)
+    for nodo in clase.body:
+        if isinstance(nodo, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "__slots__" for t in nodo.targets
+        ):
+            for e in getattr(nodo.value, "elts", ()):
+                if isinstance(e, ast.Constant) and str(e.value).startswith("_"):
+                    nombres.add(str(e.value))
+    return nombres
+
+
+def _privados_en_ejecucion(arbol: ast.AST, fuente: Path) -> list[str]:
+    """Regla (b), con conciencia de clase.
+
+    La exención de `self`/`cls` era **léxica**, y así se colaban cuatro roturas
+    que la revisión adversarial sembró y midió: un parámetro cualquiera renombrado
+    a `self`, un local rebindeado a `self`, una clase de juego que hereda del
+    motor tocando estado heredado, y `cls` sobre una clase del motor.
+
+    La regla estrecha: `self._x` se exime **solo si la clase asigna `_x`** —o lo
+    declara en `__slots__`— y solo dentro de un método cuyo primer parámetro se
+    llama `self`/`cls`. Eso es estado propio; lo demás es alcanzar dentro de otro.
+    """
+    violaciones: list[str] = []
+
+    def visitar(nodo, clase=None, propios=frozenset(), en_metodo=False) -> None:
+        if isinstance(nodo, ast.ClassDef):
+            propios_hijo = _privados_propios(nodo)
+            for h in nodo.body:
+                visitar(h, nodo, propios_hijo, False)
+            return
+        if isinstance(nodo, ast.FunctionDef | ast.AsyncFunctionDef):
+            args = nodo.args.args
+            primero = args[0].arg if args else None
+            metodo = clase is not None and primero in ("self", "cls")
+            for h in ast.iter_child_nodes(nodo):
+                visitar(h, clase, propios, metodo)
+            return
+        if (
+            isinstance(nodo, ast.Attribute)
+            and nodo.attr.startswith("_")
+            and not nodo.attr.startswith("__")
+        ):
+            base = nodo.value
+            propio = (
+                en_metodo
+                and isinstance(base, ast.Name)
+                and base.id in ("self", "cls")
+                and nodo.attr in propios
+            )
+            if not propio:
+                violaciones.append(
+                    f"{fuente.name}:{nodo.lineno}: toca el atributo privado .{nodo.attr}"
+                )
+        for h in ast.iter_child_nodes(nodo):
+            visitar(h, clase, propios, en_metodo)
+
+    for h in getattr(arbol, "body", ()):
+        visitar(h)
+    return violaciones
 
 
 def auditar(fuente: Path) -> list[str]:
@@ -105,23 +184,82 @@ def auditar(fuente: Path) -> list[str]:
                 violaciones.append(
                     f"{fuente.name}:{nodo.lineno}: accede por __dict__, que esquiva la frontera"
                 )
-        # (b) acceso a atributos privados en tiempo de ejecución
-        elif isinstance(nodo, ast.Attribute) and nodo.attr.startswith("_"):
-            # `self._x` y `cls._x` son estado PROPIO del juego, no API del
-            # motor. La regla original marcaba cualquier `._x` y no daba falsos
-            # positivos porque `games/colonia` no define ninguna clase con
-            # estado; en cuanto un juego define una —`GargantuaFeature`— los da
-            # a puñados, y un auditor que grita en el caso legítimo se acaba
-            # apagando. Riesgo residual declarado: un juego que herede de una
-            # clase del motor CON estado privado podría alcanzarlo por `self`.
-            # Hoy no existe esa clase (`RenderFeature` es un ABC sin estado), y
-            # si algún día existe, esto hay que estrecharlo otra vez.
-            propio = isinstance(nodo.value, ast.Name) and nodo.value.id in ("self", "cls")
-            if not nodo.attr.startswith("__") and not propio:
-                violaciones.append(
-                    f"{fuente.name}:{nodo.lineno}: toca el atributo privado .{nodo.attr}"
-                )
+        elif isinstance(nodo, ast.Attribute) and nodo.attr == "__dict__":
+            # `__dict__` empieza por `__`, así que la regla (b) lo salta. Sin
+            # esta línea, `obj.__dict__.get("_x")` esquivaba la frontera entera.
+            violaciones.append(
+                f"{fuente.name}:{nodo.lineno}: accede a __dict__, que esquiva la frontera"
+            )
+    # (b) acceso a atributos privados, con conciencia de CLASE. Va aparte porque
+    # necesita contexto y `ast.walk` no lo tiene.
+    violaciones.extend(_privados_en_ejecucion(arbol, fuente))
     return violaciones
+
+
+class TestElAuditorCazaLoQueSeLeColaba:
+    """C6 de la revision adversarial. La exencion de `self`/`cls` era lexica, y
+    con ella el auditor perdio **cuatro** roturas que antes cazaba. Aqui estan
+    sembradas: si alguien vuelve a aflojar la regla, esto se pone rojo.
+
+    El control negativo importa tanto como el resto: sin el, un auditor que
+    marcase absolutamente todo tambien pasaria los tests de arriba.
+    """
+
+    SEMBRADAS: ClassVar[dict[str, list[str]]] = {
+        "parametro cualquiera renombrado a self": [
+            "def f(self):",
+            "    return self._interno",
+        ],
+        "local rebindeado a self": [
+            "def f(motor):",
+            "    self = motor",
+            "    return self._interno",
+        ],
+        "clase de juego que hereda del motor y toca estado heredado": [
+            "class Mia(RenderFeature):",
+            "    def usar(self):",
+            "        return self._gfx_del_motor",
+        ],
+        "cls sobre una clase del motor": [
+            "class Mia:",
+            "    def usar(cls):",
+            "        return cls._registro_del_motor",
+        ],
+        "__dict__ sin subscript": [
+            "def f(motor):",
+            "    return motor.__dict__.get('_interno')",
+        ],
+    }
+
+    LEGITIMAS: ClassVar[dict[str, list[str]]] = {
+        "estado propio asignado en __init__": [
+            "class Mia:",
+            "    def __init__(self):",
+            "        self._mio = 1",
+            "    def usar(self):",
+            "        return self._mio",
+        ],
+        "estado propio declarado en __slots__": [
+            "class Mia:",
+            "    __slots__ = ('_mio',)",
+            "    def usar(self):",
+            "        return self._mio",
+        ],
+    }
+
+    @pytest.mark.parametrize("nombre", list(SEMBRADAS))
+    def test_la_rotura_sembrada_se_caza(self, nombre: str, tmp_path: Path) -> None:
+        fuente = tmp_path / "sembrado.py"
+        fuente.write_text(chr(10).join(self.SEMBRADAS[nombre]), encoding="utf-8")
+        assert auditar(fuente), f"no cazo: {nombre}"
+
+    @pytest.mark.parametrize("nombre", list(LEGITIMAS))
+    def test_el_estado_propio_no_es_violacion(self, nombre: str, tmp_path: Path) -> None:
+        """El control negativo: exige que el auditor NO grite en el caso
+        legitimo, que es lo que hace que un auditor se quede encendido."""
+        fuente = tmp_path / "legitimo.py"
+        fuente.write_text(chr(10).join(self.LEGITIMAS[nombre]), encoding="utf-8")
+        assert not auditar(fuente), f"falso positivo: {nombre}"
 
 
 class TestRecargaConFisica:

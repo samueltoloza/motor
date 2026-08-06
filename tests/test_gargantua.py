@@ -147,16 +147,22 @@ class TestConversor:
 
 
 class TestCalibracion:
-    def test_la_calibracion_ejercita_el_percentil(self) -> None:
-        """La calibración con oclusión tiene que poder devolver algo distinto de
-        cero; sobre un disco perfecto todos los azimutes son iguales y el
-        percentil no se ejercita, así que el 0,0000 % no significaría nada."""
-        sesgo = medir.calibrar_estimador(104.0, 720, 1280, ocluir=0.45)
-        assert abs(sesgo) < 1.5  # el estimador es robusto, pero el control corrió
-        # Y aguanta una oclusión mucho más agresiva sin desviarse: es la
-        # propiedad por la que se eligió el azimutal sobre el de área, que con
-        # esta misma oclusión se desploma −27,9 %.
-        assert abs(medir.calibrar_estimador(104.0, 720, 1280, ocluir=3.0)) < 1.5
+    def test_el_control_esta_vivo(self) -> None:
+        """C9. El control devolvia 0,0000 % siempre y no habia forma de
+        distinguir «el aparato es bueno» de «el control no controla». La
+        oclusion tampoco bastaba: tapa azimutes horizontales y el p90 se lo
+        llevan los verticales. Lo que si lo distingue es barrer el PERCENTIL."""
+        cal = medir.calibrar_estimador(104.0, 720, 1280, ocluir=0.45)
+        assert cal["vivo"], f"el barrido salio plano: {cal['sesgo_por_percentil']}"
+        assert cal["sesgo_por_percentil"][50.0] != cal["sesgo_por_percentil"][99.0]
+        # Y el sesgo en el percentil que el criterio A usa sigue siendo cero:
+        # ahora eso es un RESULTADO, no una coincidencia sin control.
+        assert abs(cal["sesgo_pct"]) < 0.1
+
+    def test_aguanta_una_oclusion_agresiva(self) -> None:
+        """La propiedad por la que se eligio el azimutal sobre el de area, que
+        con esta misma oclusion se desploma -27,9 %."""
+        assert abs(medir.calibrar_estimador(104.0, 720, 1280, ocluir=3.0)["sesgo_pct"]) < 1.5
 
 
 class TestEstadisticosB:
