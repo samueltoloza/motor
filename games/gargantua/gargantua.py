@@ -106,18 +106,30 @@ fn estrellas(d: vec3f) -> vec3f {
   c += capa_estrellas(d, 260.0, 0.9930, 1.5);
   c += capa_estrellas(d, 700.0, 0.9970, 0.9);
 
-  // Banda galactica: un plano inclinado con polvo difuso. Es lo que convierte
-  // «puntos sobre negro» en «estar dentro de una galaxia».
+  // Banda galactica con polvo. Cuatro octavas en vez de una: una sola onda se
+  // lee como un degradado, y lo que hace que parezca polvo son los filamentos
+  // de escalas distintas superpuestos.
   let eje = normalize(vec3f(0.33, 0.86, -0.39));
-  let fuera_del_plano = abs(dot(d, eje));
-  let banda = exp(-fuera_del_plano * fuera_del_plano * 22.0);
-  let nubes = 0.5 + 0.5 * sin(d.x * 9.0 + d.z * 5.0) * sin(d.y * 7.0 - d.x * 4.0);
-  c += vec3f(0.050, 0.052, 0.078) * banda * (0.30 + 0.70 * nubes);
+  let fuera = abs(dot(d, eje));
+  let banda = exp(-fuera * fuera * 30.0);
+  var neb = 0.55 * sin(d.x * 6.0 + d.z * 3.5) * sin(d.y * 5.0 - d.x * 2.5);
+  neb += 0.28 * sin(d.z * 13.0 - d.y * 9.0) * sin(d.x * 11.0 + d.y * 7.0);
+  neb += 0.12 * sin(d.y * 27.0 + d.x * 19.0) * sin(d.z * 23.0 - d.x * 17.0);
+  neb += 0.05 * sin(d.x * 53.0 - d.z * 41.0);
+  let nubes = clamp(0.5 + 0.5 * neb, 0.0, 1.0);
+  // Las bandas oscuras de polvo son parte de lo que hace reconocible una via
+  // lactea: se restan, no se suman.
+  let polvo = smoothstep(0.25, 0.75, nubes);
+  c += vec3f(0.019, 0.017, 0.026) * banda * polvo;
+  c += vec3f(0.004, 0.005, 0.010) * banda * (1.0 - polvo) * 0.4;
 
-  // Suelo del cielo. NO es decorativo: el criterio A deriva su umbral de negro
-  // de este valor una vez codificado con gamma (0,006 -> 25/255, por encima del
-  // umbral de 8). Si baja, la region «negra» se come la imagen.
-  return c + vec3f(0.006, 0.007, 0.013);
+  // SUELO DEL CIELO. El espacio tiene que verse NEGRO, no gris, pero no puede
+  // ser cero: el criterio A distingue sombra de cielo por luminancia, y con el
+  // cielo en negro puro la region «negra» se come la imagen (+419 % medido).
+  // 0,0034 lineal son ~12/255 codificados, contra el umbral de 8 del estimador:
+  // casi negro a la vista, y con margen suficiente para el aparato. El margen
+  // es de 4/255 y por eso el guardian de borde sigue siendo obligatorio.
+  return c + vec3f(0.0034, 0.0036, 0.0052);
 }
 
 // Rampa de color por temperatura. NO es un Planck espectral: §6 del diseño
@@ -196,7 +208,7 @@ fn fs(in: VSOut) -> @location(0) vec4f {
   if (p.extra.x > 0.5) {
     if (length(uv) < p.extra.y) { return vec4f(0.0, 0.0, 0.0, 1.0); }
     let d = normalize(p.fwd.xyz + p.right.xyz * uv.x + p.up.xyz * uv.y);
-    return vec4f(pow(estrellas(d), vec3f(1.0 / 2.2)), 1.0);
+    return vec4f(estrellas(d), 1.0);
   }
 
   let dir = normalize(p.fwd.xyz + p.right.xyz * uv.x + p.up.xyz * uv.y);
@@ -212,7 +224,7 @@ fn fs(in: VSOut) -> @location(0) vec4f {
     // Rayo radial: o cae recto o escapa recto. No hay plano que definir.
     let cae = dot(dir, C) < 0.0;
     if (cae) { return vec4f(0.0, 0.0, 0.0, 1.0); }
-    return vec4f(pow(estrellas(dir), vec3f(1.0 / 2.2)), 1.0);
+    return vec4f(estrellas(dir), 1.0);
   }
   let nhat = nv / nl;
   let b1 = C / r0;
@@ -336,7 +348,8 @@ fn fs(in: VSOut) -> @location(0) vec4f {
   // Gamma. No es cosmetica: el criterio A deriva su umbral de negro del suelo
   // del cielo CODIFICADO, y sin gamma ese suelo baja a 2-4/255 y la inundacion
   // del estimador se come la imagen entera (+419 % medido).
-  return vec4f(pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.2)), 1.0);
+  // SIN gamma manual: el target es sRGB y la codifica el hardware.
+  return vec4f(max(color, vec3f(0.0)), 1.0);
 }
 """
 
@@ -417,7 +430,14 @@ class GargantuaFeature(RenderFeature):
             gfx,
             ancho=max(int(self._ancho * self.fraccion), 1),
             alto=max(int(self._alto * self.fraccion), 1),
-            formato=TextureFormat.RGBA8_UNORM,
+            # sRGB, NO lineal. La cadena de color estaba aplicando gamma DOS
+            # veces: el shader la aplicaba a mano sobre un target lineal y luego
+            # el hardware la volvia a aplicar al escribir en el backbuffer
+            # BGRA8_UNORM_SRGB. El suelo del cielo salia a 25/255 en la textura
+            # y a ~90/255 en pantalla, y eso es el gris que se comia los negros.
+            # Con el target en sRGB el hardware codifica UNA vez al escribir y
+            # decodifica al muestrear en el upscale: el viaje cierra.
+            formato=TextureFormat.RGBA8_UNORM_SRGB,
             label="gargantua",
         )
         self._pase = FullscreenPass(
@@ -427,7 +447,7 @@ class GargantuaFeature(RenderFeature):
                 Binding(slot=0, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.FRAGMENT),
             ),
             entries=(self._ub,),
-            color_format=TextureFormat.RGBA8_UNORM,
+            color_format=TextureFormat.RGBA8_UNORM_SRGB,
             label="gargantua",
         )
         self._upscale = Upscale(

@@ -189,6 +189,46 @@ Verificado con números en vez de afirmado: entre el frame 10 y el 70 cambia el
 aguantan: A idéntico, las tres corrupciones cazadas por las mismas guardas, 3,85
 ms de GPU y la pared en 16,63 ms.
 
+## 7c. La gamma se aplicaba dos veces, y por eso el espacio salía gris
+
+Reportado por el propietario —«se ve gris y debería verse negro, y el horizonte
+de sucesos parece gris en vez de luz atrapada»— y era un **defecto real de la
+cadena de color**, no una cuestión de gusto.
+
+La superficie es `BGRA8_UNORM_SRGB`, así que el hardware codifica linear→sRGB al
+escribir en el backbuffer. El shader **ya aplicaba `pow(color, 1/2.2)` a mano**
+sobre un target `RGBA8_UNORM` lineal, y el upscale llevaba ese valor ya
+codificado al backbuffer sRGB, donde se codificaba **otra vez**. Medido: el suelo
+del cielo (0,006 lineal) quedaba en 25/255 dentro de la textura y salía a
+**~90/255 en pantalla**. Los negros se levantaban y todo lo tenue alrededor del
+horizonte se lavaba a gris — que es exactamente lo que se veía.
+
+El arreglo es de cadena, no de shader: el target offscreen pasa a
+`RGBA8_UNORM_SRGB`, el hardware codifica **una vez** al escribir y decodifica al
+muestrear en el upscale, y **se retira la gamma manual**. El viaje cierra.
+
+Medido después, sobre el fotograma nativo:
+
+| | antes (en pantalla) | ahora |
+|---|---|---|
+| sombra | negra, pero rodeada de gris lavado | **0,0 exacto** |
+| cielo lejano p50 | ~90/255 | **13/255** |
+| cielo por debajo del umbral del estimador | — | **0,00 %** |
+
+Y el cielo se rebajó además a propósito: **0,0034 lineal ≈ 12/255**, casi negro a
+la vista pero con margen sobre el umbral de 8 del estimador. No puede ser cero:
+con el cielo en negro puro el criterio A no distingue sombra de fondo y la región
+«negra» se come la imagen (+419 % medido por el panel). El margen es de 4/255, y
+por eso el guardián de borde sigue siendo obligatorio.
+
+**Ningún criterio se movió, y uno mejoró:** A idéntico (2,6155 r_s), y **B1 sube
+de 2,511 a 5,564** porque con el cielo oscuro el contraste del anillo destaca de
+verdad. B2 sube a 1,85 con separación 3,291× contra su corrupción.
+
+De paso, la banda galáctica pasó de una onda a **cuatro octavas con bandas de
+polvo que restan**: una sola onda se lee como un degradado, y lo que hace que
+parezca polvo son los filamentos de escalas distintas superpuestos.
+
 ## 8. Deuda declarada
 
 1. **Criterio F sin medir.** El criterio quedó enunciado sobre el *delta* de
