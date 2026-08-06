@@ -141,7 +141,32 @@ Cierra dentro, como línea base y no como fase aparte, la deuda del **reloj de
 pared**: seis fases afirmando «cabe en el frame» sin medir nunca
 *present-to-present*.
 
-## Fase 8+ — Expansión por plugins (orden según lo que el slice demande)
+## Fase 8 — Gargantua: lente gravitatoria de Schwarzschild (abierta · [diseño](design/gargantua-v1.md) · [panel](design/gargantua-v1-panel.md))
+
+**La pide el propietario, no el slice**, y se declara así en vez de fabricarle una
+justificación. Lo que la hace buena candidata es otra cosa: **en ocho fases este
+motor no ha tenido nunca una carga GPU-bound**, y la Fase 7 dejó sin adversario el
+hallazgo de que la CPU es casi gratis mientras haya holgura de vsync. Un
+raymarcher se come esa holgura desde el lado de la GPU.
+
+Sondeo previo, en exclusiva y antes del panel: **cabe**. 5,35 ms de GPU a 720p con
+la configuración normativa, que el panel corrigió de 256 pasos al **par
+(N=128, φ_max=4,8π)** — porque la geometría no la compran los pasos sino el
+presupuesto total de φ, y el documento publicaba una curva de convergencia que era
+**el artefacto convergiendo**, no la geometría.
+
+El panel encontró que **tres de los ocho criterios los pasaba un sistema roto**:
+un círculo negro pintado pasa el criterio de la sombra con −0,44 %; el sabotaje
+del Doppler es **invariante exacto** bajo todo estadístico global (separación
+1,0000×); y «headless y sin ventana» era falso — no existe contexto gráfico sin
+superficie en esta RHI, y los tests que lo necesitan se saltan en CI por defecto.
+
+Cierra dentro la deuda de la Fase 7: el **criterio C ya está cerrado por el panel**
+(la rejilla era la elección correcta, pero por robustez frente al régimen
+anisótropo, donde SAP se derrumba 21,7× — no por velocidad: a 1.000 agentes
+homogéneos SAP es 2,0× más rápido).
+
+## Fase 9+ — Expansión por plugins (orden según lo que el slice demande)
 
 Audio espacial, animación + graph, partículas GPU-driven, UI, render avanzado (Forward+/clustered, sombras, PBR/IBL, post-proceso), networking, editor (el editor llega **después** de que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar es el modo de muerte clásico), visual scripting, terrain.
 
