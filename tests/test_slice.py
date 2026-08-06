@@ -107,7 +107,17 @@ def auditar(fuente: Path) -> list[str]:
                 )
         # (b) acceso a atributos privados en tiempo de ejecución
         elif isinstance(nodo, ast.Attribute) and nodo.attr.startswith("_"):
-            if not nodo.attr.startswith("__"):
+            # `self._x` y `cls._x` son estado PROPIO del juego, no API del
+            # motor. La regla original marcaba cualquier `._x` y no daba falsos
+            # positivos porque `games/colonia` no define ninguna clase con
+            # estado; en cuanto un juego define una —`GargantuaFeature`— los da
+            # a puñados, y un auditor que grita en el caso legítimo se acaba
+            # apagando. Riesgo residual declarado: un juego que herede de una
+            # clase del motor CON estado privado podría alcanzarlo por `self`.
+            # Hoy no existe esa clase (`RenderFeature` es un ABC sin estado), y
+            # si algún día existe, esto hay que estrecharlo otra vez.
+            propio = isinstance(nodo.value, ast.Name) and nodo.value.id in ("self", "cls")
+            if not nodo.attr.startswith("__") and not propio:
                 violaciones.append(
                     f"{fuente.name}:{nodo.lineno}: toca el atributo privado .{nodo.attr}"
                 )

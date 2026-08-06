@@ -141,7 +141,7 @@ Cierra dentro, como línea base y no como fase aparte, la deuda del **reloj de
 pared**: seis fases afirmando «cabe en el frame» sin medir nunca
 *present-to-present*.
 
-## Fase 8 — Gargantua: lente gravitatoria de Schwarzschild (abierta · [diseño](design/gargantua-v1.md) · [panel](design/gargantua-v1-panel.md))
+## Fase 8 — Gargantua: lente gravitatoria de Schwarzschild ✅ (cerrada · [diseño](design/gargantua-v1.md) · [panel](design/gargantua-v1-panel.md) · [informe](fase8-informe.md))
 
 **La pide el propietario, no el slice**, y se declara así en vez de fabricarle una
 justificación. Lo que la hace buena candidata es otra cosa: **en ocho fases este
@@ -160,6 +160,18 @@ un círculo negro pintado pasa el criterio de la sombra con −0,44 %; el sabota
 del Doppler es **invariante exacto** bajo todo estadístico global (separación
 1,0000×); y «headless y sin ventana» era falso — no existe contexto gráfico sin
 superficie en esta RHI, y los tests que lo necesitan se saltan en CI por defecto.
+
+**Resultado: la sombra mide 2,603 r_s contra 2,598076 de teoría (+0,190 %)**, a
+60 fps sostenidos con 3,79 ms de GPU. Las tres corrupciones sembradas quedan
+cazadas, **cada una por una guarda distinta**, y una de ellas —la sombra
+pintada— **pasa el criterio numérico principal con +0,19 %**, mejor que la física
+real: es la demostración de por qué un criterio no basta.
+
+Y el adversario funcionó al revés de lo esperado: **el hallazgo de la Fase 7
+sobrevive** (3,8 ms de GPU real dejan la pared clavada en 16,62–16,65 ms), y la
+contención CPU/GPU **no reproduce el ~4× que declaró la Fase 4** — sale 0,9075×
+con control nulo 0,9759. Hipótesis declarada y sin medir: la contención depende
+de si el trabajo de GPU es *compute* o *bandwidth*, no de cuánto sea.
 
 Cierra dentro la deuda de la Fase 7: el **criterio C ya está cerrado por el panel**
 (la rejilla era la elección correcta, pero por robustez frente al régimen

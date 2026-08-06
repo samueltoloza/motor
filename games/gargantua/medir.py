@@ -1,0 +1,281 @@
+"""Los instrumentos de la Fase 8. **Miden sobre el fotograma, no sobre el shader.**
+
+Un criterio que se evalúa con el mismo código que produce la imagen firma su
+propio certificado — la Fase 7 lo pagó con un verificador de física que
+compartía broad phase con lo verificado, y publicaba 0,0 de penetración cuando
+la broad phase estaba corrompida. Aquí no hay nada del shader: entra un array de
+píxeles y salen números.
+
+Tres cosas que este módulo hace y que el panel obligó a hacer:
+
+1. **Estimador azimutal, no de área.** El de área se desploma a −27,9 % con el
+   disco encendido, porque la imagen lenteada recorta la región negra. El
+   azimutal devuelve el mismo valor con el disco encendido y apagado, porque la
+   oclusión solo puede *recortar* y un percentil alto sobre azimutes es robusto
+   por construcción.
+2. **Endurecimiento contra moteado**, con su número publicado. Sin él, un 3 % de
+   píxeles claros dentro de la sombra hunde la lectura un −31,9 %: se cambiaría
+   un modo de fallo por otro.
+3. **Guardianes**. El umbral de negro no es una propiedad de la sombra sino el
+   suelo del cielo codificado: sin gamma, el fondo baja a 2–4/255, la región
+   «negra» se come la imagen y la lectura sube **+419 % en silencio**. El
+   guardián de borde lo caza y cuesta cero.
+"""
+
+import math
+
+import numpy as np
+
+# 3√3/2. No es un ajuste: es el parámetro de impacto crítico de Schwarzschild.
+SOMBRA_TEORICA_RS = 3.0 * math.sqrt(3.0) / 2.0
+
+
+class MedicionInvalida(RuntimeError):
+    """El aparato se declara incapaz en vez de devolver un número bonito."""
+
+
+def _luminancia(img: np.ndarray) -> np.ndarray:
+    return img[:, :, :3].astype(np.float32).mean(axis=2)
+
+
+def radio_sombra_px(
+    img: np.ndarray,
+    *,
+    umbral: float = 8.0,
+    azimutes: int = 720,
+    percentil: float = 90.0,
+    racha_minima: int = 3,
+    centro: tuple[float, float] | None = None,
+) -> dict:
+    """Radio de la sombra en píxeles, por percentil azimutal.
+
+    Para cada uno de `azimutes` rayos desde el centro, se busca **el último
+    negro contiguo**: se avanza mientras la luminancia esté bajo `umbral` y se
+    para en la primera **racha** de `racha_minima` píxeles claros. La racha es el
+    endurecimiento: un píxel claro suelto dentro de la sombra —moteado de
+    muestreo, un subanillo aliased— cortaría el rayo demasiado pronto y hundiría
+    la lectura.
+
+    Se devuelve el percentil declarado de esos radios, **menos medio píxel**: el
+    último píxel negro tiene su centro medio píxel dentro del borde real.
+
+    Guardianes, y los tres son de fallo silencioso:
+
+    - **el centro no es negro** → no hay sombra que medir;
+    - **la sombra toca el borde de la imagen** → el estimador está midiendo el
+      encuadre, no el agujero (es lo que pasa sin gamma: el cielo cuenta como
+      negro y la mancha se come el fotograma);
+    - **menos del 20 % de los azimutes encuentran borde** → la lectura no
+      representa a la sombra.
+    """
+    if img.ndim != 3 or img.shape[2] < 3:
+        raise MedicionInvalida(f"se esperaba (alto, ancho, >=3), llegó {img.shape}")
+    alto, ancho = img.shape[:2]
+    lum = _luminancia(img)
+    cy, cx = (alto / 2.0, ancho / 2.0) if centro is None else centro
+
+    if lum[int(cy), int(cx)] >= umbral:
+        raise MedicionInvalida(
+            f"el centro no es negro (luminancia {lum[int(cy), int(cx)]:.1f} ≥ {umbral}): "
+            "no hay sombra que medir"
+        )
+
+    # Paso radial de medio píxel: menos que eso solo repite muestras.
+    max_r = min(cy, cx, alto - cy, ancho - cx) - 1.0
+    pasos = int(max_r * 2.0)
+    if pasos < 8:
+        raise MedicionInvalida("la imagen es demasiado pequeña para medir un radio")
+    radios = np.arange(1, pasos + 1, dtype=np.float32) * 0.5
+    ang = np.arange(azimutes, dtype=np.float32) * (2.0 * np.pi / azimutes)
+    # (azimutes, pasos)
+    xs = cx + np.cos(ang)[:, None] * radios[None, :]
+    ys = cy + np.sin(ang)[:, None] * radios[None, :]
+    xi = np.clip(np.rint(xs).astype(np.int32), 0, ancho - 1)
+    yi = np.clip(np.rint(ys).astype(np.int32), 0, alto - 1)
+    claro = lum[yi, xi] >= umbral
+
+    # Primera racha de `racha_minima` claros consecutivos, por azimut.
+    if racha_minima > 1:
+        acumulado = claro.astype(np.int32)
+        racha = acumulado.copy()
+        for k in range(1, racha_minima):
+            racha[:, k:] = np.minimum(racha[:, k:], acumulado[:, :-k])
+        racha[:, : racha_minima - 1] = 0
+        # El borde está `racha_minima-1` píxeles antes del final de la racha.
+        disparo = racha > 0
+        idx = np.argmax(disparo, axis=1) - (racha_minima - 1)
+    else:
+        disparo = claro
+        idx = np.argmax(disparo, axis=1)
+    encontrado = disparo.any(axis=1)
+
+    n_ok = int(encontrado.sum())
+    if n_ok < azimutes * 0.2:
+        raise MedicionInvalida(
+            f"solo {n_ok}/{azimutes} azimutes encontraron borde: la lectura no representa la sombra"
+        )
+    borde = radios[np.clip(idx[encontrado], 0, pasos - 1)]
+    toca_borde = bool((borde >= max_r - 1.0).any())
+    if toca_borde:
+        raise MedicionInvalida(
+            "la región negra toca el borde de la imagen: se está midiendo el encuadre. "
+            "Causa típica: el target no tiene gamma y el cielo cuenta como negro"
+        )
+    r_px = float(np.percentile(borde, percentil)) - 0.5
+    return {
+        "radio_px": r_px,
+        "azimutes_con_borde": n_ok,
+        "azimutes": azimutes,
+        "percentil": percentil,
+        "racha_minima": racha_minima,
+        "umbral": umbral,
+        "dispersion_px": float(np.percentile(borde, 90) - np.percentile(borde, 10)),
+    }
+
+
+def px_por_rs(alto_px: int, fov_escala: float, distancia: float, rs: float = 1.0) -> float:
+    """Conversión imagen→r_s, **por el invariante de la ODE y no por `tan`**.
+
+    Éste es el error que el panel encontró y que valía por sí solo todo el
+    «0,36 % de error del aparato» que la fase publicaba como cuantización y
+    gamma. El conversor natural devuelve `D·tan θ`; lo que el shader conserva es
+
+        b = D·sin θ / √(1 − (r_s/D)·sin²θ)
+
+    A D = 30 r_s el sesgo vale +0,364 % —justo el número que el sondeo midió— y
+    **cruza el 2 % en D = 12,65 r_s**: acercar la cámara suspendería el criterio
+    sin que la física cambiara.
+
+    Se devuelve píxeles por r_s **en el borde de la sombra**, o sea evaluado en
+    el ángulo que corresponde a `b = 2,598 r_s`, porque la relación no es lineal
+    y evaluarla en el eje daría otro número.
+    """
+    b = SOMBRA_TEORICA_RS * rs
+    # Invertir b(θ) para el θ del borde: b² (1 − (rs/D) sin²θ) = D² sin²θ
+    # → sin²θ = b² / (D² + b²·rs/D)
+    sin2 = b * b / (distancia * distancia + b * b * rs / distancia)
+    theta = math.asin(math.sqrt(sin2))
+    # El plano de imagen: uv.y = tan θ / fov_escala, y uv.y=1 es alto/2 píxeles.
+    uv = math.tan(theta) / fov_escala
+    return (alto_px / 2.0) * uv / b
+
+
+def radio_sombra_rs(
+    img: np.ndarray, *, fov_escala: float, distancia: float, rs: float = 1.0, **kw
+) -> dict:
+    """El criterio A completo: radio en r_s, su desviación y su veredicto."""
+    med = radio_sombra_px(img, **kw)
+    escala = px_por_rs(img.shape[0], fov_escala, distancia, rs)
+    radio = med["radio_px"] / escala
+    med["radio_rs"] = radio
+    med["teorico_rs"] = SOMBRA_TEORICA_RS * rs
+    med["desviacion_pct"] = 100.0 * (radio - SOMBRA_TEORICA_RS * rs) / (SOMBRA_TEORICA_RS * rs)
+    med["px_por_rs"] = escala
+    # Medio píxel del estimador, que es el suelo irreducible del umbral.
+    med["medio_pixel_pct"] = 100.0 * 0.5 / max(med["radio_px"], 1e-9)
+    return med
+
+
+def calibrar_estimador(
+    radio_px: float,
+    alto: int,
+    ancho: int,
+    *,
+    fondo: int = 33,
+    ocluir: float = 0.45,
+    **kw,
+) -> float:
+    """Sesgo del estimador, en %, sobre un disco negro de radio **conocido**.
+
+    El umbral del criterio A sale de medir el aparato, no de elegirlo. El
+    aparato tiene dos sesgos: el medio píxel del borde (que `radio_sombra_px` ya
+    resta) y el **percentil**, que el panel midió moviendo el resultado de
+    +0,189 % (p75) a +0,902 % (p99).
+
+    **`ocluir` no es un adorno: sin él esta calibración no puede fallar.** La
+    primera versión medía sobre un disco perfecto, donde todos los azimutes dan
+    exactamente el mismo radio y por tanto el percentil da igual — devolvía
+    0,0000 % de sesgo siempre, y ese cero no significaba «el aparato es bueno»
+    sino «el control no ejercita lo que se quería controlar». Con una banda
+    brillante que tapa una fracción de los azimutes —que es lo que la imagen
+    lenteada del disco hace de verdad— el percentil sí se ejercita y el número
+    significa algo.
+    """
+    img = np.full((alto, ancho, 4), fondo, dtype=np.uint8)
+    img[:, :, 3] = 255
+    ys, xs = np.mgrid[0:alto, 0:ancho]
+    cy, cx = alto / 2.0, ancho / 2.0
+    dentro = np.hypot(xs - cx, ys - cy) < radio_px
+    img[dentro, :3] = 0
+    if ocluir > 0.0:
+        # Banda horizontal brillante que recorta la sombra **por los lados**,
+        # como hace la imagen lenteada del disco. Deja el centro negro a
+        # propósito: si tapara el centro, el guardián «el centro no es negro»
+        # dispararía y la calibración moriría en vez de calibrar — que es lo que
+        # pasó la primera vez.
+        banda = (np.abs(ys - cy) < radio_px * ocluir) & (np.abs(xs - cx) > radio_px * 0.55)
+        img[banda, :3] = 220
+    med = radio_sombra_px(img, **kw)
+    return 100.0 * (med["radio_px"] - radio_px) / radio_px
+
+
+def contraste_radial(img: np.ndarray, *, radio_sombra_px: float, centro=None) -> float:
+    """**B1**: separa una imagen con física de un círculo negro pintado.
+
+    Existe porque **el criterio A no puede cazar la sombra pintada** por
+    construcción: mide el radio de un disco negro, y un disco negro del tamaño
+    correcto lo pasa (medido: +0,19 %).
+
+    **Lo que mide es el anillo, no el máximo.** La primera versión de este
+    estadístico tomaba «la mediana del máximo radial contra el fondo» y **no
+    cazaba nada**: separación 1,018× contra la sombra pintada, porque el máximo
+    radial de una imagen con estrellas **es una estrella**, y el saboteador
+    también las dibuja. Un estadístico que la corrupción satisface igual de bien
+    no es un criterio.
+
+    Lo que la lente añade y una sombra pintada no puede tener es **brillo justo
+    fuera del borde de la sombra**: el anillo de fotones y la imagen lenteada del
+    disco viven en el anillo [1,0 … 1,6]·R_sombra. Se compara la mediana de ese
+    anillo contra la del campo lejano (r > 3·R_sombra), que es cielo en las dos
+    imágenes.
+    """
+    alto, ancho = img.shape[:2]
+    lum = _luminancia(img)
+    cy, cx = (alto / 2.0, ancho / 2.0) if centro is None else centro
+    ys, xs = np.mgrid[0:alto, 0:ancho]
+    r = np.hypot(xs - cx, ys - cy)
+    anillo = (r >= radio_sombra_px * 1.0) & (r < radio_sombra_px * 1.6)
+    lejos = r > radio_sombra_px * 3.0
+    if not anillo.any() or not lejos.any():
+        return 1.0
+    # Medianas: robustas a las estrellas, que son puntuales y raras. Un promedio
+    # las dejaría entrar y volvería a confundir cielo con anillo.
+    return float(np.median(lum[anillo])) / max(float(np.median(lum[lejos])), 1e-6)
+
+
+def lateralidad(img: np.ndarray, *, radio_interior_px: float, centro=None) -> float:
+    """**B2**: cociente de brillo entre los dos lados del anillo interior.
+
+    Es **el único estadístico que caza el sabotaje del Doppler**. Invertir el
+    beaming permuta los dos lados del anillo sin tocar el histograma: media,
+    mediana y todos los percentiles dan separación **1,0000×** y
+    `sort(sana) == sort(saboteada)` es `True`. Cualquier estadístico global
+    firmaría su propio certificado.
+
+    Se restringe al anillo interior (`r < radio_interior_px`) porque sobre el
+    disco entero el margen cae a ~2,4×, a un pelo del umbral del 2× que la regla
+    de la Fase 7 exige.
+    """
+    alto, ancho = img.shape[:2]
+    lum = _luminancia(img)
+    cy, cx = (alto / 2.0, ancho / 2.0) if centro is None else centro
+    ys, xs = np.mgrid[0:alto, 0:ancho]
+    dx = xs - cx
+    dy = ys - cy
+    r = np.hypot(dx, dy)
+    dentro = (r < radio_interior_px) & (lum > 1.0)
+    izq = dentro & (dx < 0)
+    der = dentro & (dx > 0)
+    if not izq.any() or not der.any():
+        return 1.0
+    return float(np.median(lum[izq]) / max(np.median(lum[der]), 1e-6))

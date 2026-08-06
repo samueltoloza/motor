@@ -7,6 +7,12 @@ escena, nunca en el `SystemContext` de L2.
 
 from engine.render.camera import FlyCamera, look_at, look_to, perspective
 from engine.render.feature import RenderFeature
+from engine.render.fullscreen import (
+    VERTICES_PANTALLA_COMPLETA,
+    FullscreenPass,
+    OffscreenTarget,
+    Upscale,
+)
 from engine.render.instanced import (
     InstancedMeshFeature,
     MeshData,
@@ -18,14 +24,18 @@ from engine.render.materials import MAX_SIZE_CLASSES, MaterialError, MaterialTab
 
 __all__ = [
     "MAX_SIZE_CLASSES",
+    "VERTICES_PANTALLA_COMPLETA",
     "FlyCamera",
+    "FullscreenPass",
     "InstancedMeshFeature",
     "MaterialError",
     "MaterialTable",
     "MeshData",
     "MeshGroup",
     "MeshLayoutError",
+    "OffscreenTarget",
     "RenderFeature",
+    "Upscale",
     "cube_mesh",
     "look_at",
     "look_to",

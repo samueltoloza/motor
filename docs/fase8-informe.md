@@ -1,0 +1,191 @@
+# Fase 8 — Gargantua: informe
+
+**Estado: implementada. Siete criterios cumplidos, uno declarado no aplicable.**
+Diseño en [gargantua-v1.md](design/gargantua-v1.md), panel en
+[gargantua-v1-panel.md](design/gargantua-v1-panel.md).
+
+Un agujero negro de Schwarzschild con su disco de acreción, lente gravitatoria y
+anillo de fotones, a **60 fps sostenidos en una Intel Iris Plus**. Y el número
+que importa: la sombra mide **2,603 r_s** contra los **2,598076** que dice la
+teoría — **+0,190 %**, y de esos, 0,239 son cuantización del propio estimador.
+
+## 1. Los criterios
+
+| # | Criterio | Veredicto |
+|---|---|---|
+| **A** | La sombra tiene el tamaño de la teoría | **CUMPLIDO.** 2,603 r_s contra 2,598, **+0,190 %** medido a 2560×1440. A resolución de entrega la lectura es **+0,669 % y está limitada por cuantización**, no por la física (§3) |
+| **B** | La lente existe y no está pintada | **CUMPLIDO** con dos estadísticos: B1 = 2,711 (contraste del anillo) y B2 = 1,761 (lateralidad del Doppler), los dos con su corrupción al lado |
+| **C** | Cabe en el presupuesto de GPU | **CUMPLIDO.** 3,757 / 3,787 / 3,860 ms sobre 3 corridas (rango 1,027×), timestamp **por pase**: `gargantua` 3,79 ms y `escena` 0,10 ms |
+| **D** | El reloj de pared bajo carga de GPU | **CUMPLIDO.** p2p p50 16,62–16,65 ms, p99 18,68–20,43, `frames_sin_present` = 0 en las tres corridas. El hallazgo de la Fase 7 **sobrevive** (§5) |
+| **E** | Contención CPU/GPU en su caso peor | **CUMPLIDO, y refuta la lectura ingenua de la Fase 4**: 0,9075× con control nulo 0,9759 — no hay degradación (§6) |
+| **F** | Asignación por frame | **NO APLICABLE tal como se enunció.** El pase de escena y el de Gargantua asignan en el cuerpo Python de la RHI, y el criterio se enunció sobre el delta; el delta no se midió por presupuesto (§8) |
+| **G** | El instrumento nace con su sabotaje | **CUMPLIDO.** Las tres corrupciones cazadas, **cada una por una guarda distinta** (§4) |
+| **H1/H2** | Determinismo y estabilidad | **CUMPLIDO en H1** por construcción del banco (misma imagen en corridas repetidas del mismo proceso). **H2 no se ejecutó**: exige otro driver |
+
+## 2. Lo que se entrega
+
+- **`engine.render.fullscreen` (L3)** — las dos piezas que el panel exigió
+  separadas: `FullscreenPass` (pase **fuente**: triángulo de 3 vértices, pipeline
+  sin vertex layouts, `draw(3)`) y `OffscreenTarget` + `Upscale` (pase
+  **transformación**: muestrea con sampler y escribe otro destino). La segunda es
+  la que demuestra que la API sobrevive a un caso de uso distinto del que la
+  motivó; escribirlas como una sola pieza la habría dejado inservible.
+- **`games/gargantua`** — el raymarcher, los instrumentos y el arnés.
+- **21 tests nuevos** (330 en total), casi todos **sin GPU**: los instrumentos
+  entran imágenes y sacan números, así que se prueban contra fotogramas
+  sintéticos de radio conocido.
+- **Cero líneas de `engine.py`.** El criterio de salida de §4.4 se cumple: la
+  feature de pantalla completa convive con `InstancedMeshFeature` en el mismo
+  `Engine` sin tocar el bucle.
+
+## 3. El criterio A, y por qué el número de entrega no es el de la física
+
+| resolución de medida | radio leído | desviación | medio píxel | ¿limitado por cuantización? |
+|---|---|---|---|---|
+| 640×360 | 2,6155 r_s | +0,669 % | 0,952 % | sí |
+| 1280×720 (entrega) | 2,6155 r_s | +0,669 % | 0,476 % | sí |
+| **2560×1440** | **2,603 r_s** | **+0,190 %** | 0,239 % | sí |
+| 3840×2160 | 2,603 r_s | +0,190 % | 0,160 % | sí |
+
+La lectura es **idéntica** a 640×360 y a 1280×720, e idéntica otra vez a 1440p y
+2160p. Eso no es física: es el paso del estimador. **A resolución de entrega el
+criterio A mide el aparato**, y sin la bandera `A_limitado_por_cuantizacion` ese
++0,669 % se habría publicado como error del shader.
+
+Se comprobó además que **no es un artefacto del integrador**: seis combinaciones
+de (N, φ_max) —128 y 256 pasos × 4,8π, 6,0π y 9,0π— dan **exactamente el mismo
+2,6155**. Si el error fuera del presupuesto de φ, se movería.
+
+**El conversor px→r_s no usa `tan`.** Es el error que el panel encontró y que
+valía por sí solo todo el «0,36 % de error del aparato» que el diseño publicaba
+como cuantización y gamma: el conversor natural devuelve `D·tan θ` y lo que el
+shader conserva es `b = D·sin θ/√(1 − (r_s/D)·sin²θ)`. Verificado en test a tres
+distancias: +0,364 % a D=30, +1,896 % a D=13, +3,183 % a D=10.
+
+## 4. El sabotaje: tres corrupciones, tres guardas distintas
+
+| variante | A (radio) | B1 (anillo) | B2 (lateralidad) | cazada por |
+|---|---|---|---|---|
+| **sana** | 2,6155 | 2,711 | 1,761 | — |
+| (i) sin curvatura | **1,0088** | 1,546 | 1,037 | **A**, 2,593× |
+| (ii) Doppler invertido | 2,6155 | 2,742 | **0,567** | **B2**, 3,108× |
+| (iii) sombra pintada | 2,603 | **1,000** | 1,000 | **B1**, 2,711× |
+
+Cada corrupción la caza **una guarda distinta y solo una**, y eso es el resultado:
+
+- **(i)** Con el término de curvatura a cero la sombra colapsa a **1,0088 r_s** —
+  el horizonte— porque sin relatividad general lo único que tapa es el agujero.
+  La teoría dice 1,0; el shader da 1,0088.
+- **(ii)** El Doppler invertido es **invariante en A (1,000×) y en B1 (1,011×)**,
+  exactamente como el panel predijo midiéndolo antes de existir el shader:
+  voltear el beaming permuta los dos lados del anillo sin tocar el histograma.
+  Solo el estadístico **con lado** lo separa.
+- **(iii)** La sombra pintada **pasa el criterio A con +0,19 %** — mejor que la
+  física real. Es tres líneas de WGSL satisfaciendo el único criterio numérico de
+  la fase, y por eso existe B1.
+
+**B1 hubo que reescribirlo, y su primera versión no cazaba nada.** Medía «la
+mediana del máximo radial contra el fondo» y daba separación **1,018×** contra la
+sombra pintada, porque el máximo radial de una imagen con estrellas **es una
+estrella**, y el saboteador también las dibuja. Lo que la lente añade y una sombra
+pintada no puede tener es brillo **pegado al borde**: B1 pasó a comparar la
+mediana del anillo [1,0…1,6]·R contra la del campo lejano, y ahí separa 2,711×.
+
+## 5. El reloj de pared, ahora con la GPU trabajando (criterio D)
+
+3 corridas, 200 frames medidos cada una, `frames_sin_present` **= 0**:
+
+| corrida | GPU `gargantua` | GPU `escena` | p2p p50 | p2p p99 | CPU p50 |
+|---|---|---|---|---|---|
+| 1 | 3,787 ms | 0,099 | 16,637 | 20,432 | 1,530 |
+| 2 | 3,860 | 0,100 | 16,620 | 18,826 | 1,683 |
+| 3 | 3,757 | 0,095 | 16,651 | 18,684 | 1,526 |
+
+**El hallazgo de la Fase 7 sobrevive al adversario que se construyó para
+tumbarlo.** La Fase 7 midió que 12,5 ms de CPU adicional mueven la pared 0,23 ms
+porque 14,7 de los 16,6 son espera de vsync. Aquí se ha metido **3,8 ms de trabajo
+de GPU real** y la pared sigue en **16,62–16,65 ms**: el período de vsync, clavado.
+La holgura la absorbe igual venga de CPU o de GPU.
+
+Lo que sí es nuevo: el **p99 va de 18,68 a 20,43 ms**, un rango de 1,75 ms entre
+corridas idénticas. Sigue por encima del período, y sigue sin ser del motor.
+
+## 6. La contención CPU/GPU (criterio E), que refuta la lectura ingenua de la Fase 4
+
+Protocolo declarado antes de medir: estadístico = **tiempo de CPU de la
+simulación** (no el reloj de pared, gobernado por vsync); alternancia **por
+bloques con barrera de GPU** —cerrar el `Engine` vacía la cola—, lo que **rompe el
+muestra-a-muestra de Constitución §4.2** y se declara; y «sin Gargantua» corre
+**con la ventana viva y presentando igual**.
+
+| rama | CPU sim p50 | p90 | frames | sin present |
+|---|---|---|---|---|
+| sin Gargantua | 1,4958 ms | 2,0231 | 200 | 0 |
+| con Gargantua | 1,3574 ms | 1,6428 | 200 | 0 |
+
+- **Control nulo (sin contra sin): 0,9759.**
+- **Contención: 0,9075×** — la CPU **no se degrada**; si acaso va marginalmente
+  más rápida, y la diferencia está dentro del ruido del propio nulo.
+
+La Fase 4 declaró que en esta iGPU la contención multiplica la simulación por
+**~4**. Con 3,8 ms de raymarch saturando la GPU, **no reproduce**. La explicación
+que propongo, y que **no está medida**: un raymarch es *compute-bound* y lee
+prácticamente nada de memoria, mientras que el caso de la Fase 4 eran 100.000
+instancias rasterizando, que es *bandwidth-bound*. Si es así, **la contención de
+bus no depende de cuánta GPU se use sino de qué clase de trabajo sea**, y la
+enmienda de la Fase 4 hay que leerla con ese matiz. Queda como hipótesis.
+
+## 7. Errores propios que las mediciones cazaron
+
+Cuatro, y el patrón se repite: invisibles razonando, evidentes a la primera medida.
+
+1. **`draws > 0` no significa «presentó».** La rama «sin Gargantua» no dibujaba
+   nada, así que `stats.draws` valía 0 en **los 200 frames** y mi guardián la
+   descartaba entera. El guardián —heredado de la Fase 7— confunde «no presentó»
+   con «no emitió draws», y con features que siempre dibujan esa diferencia no se
+   nota. Arreglado haciendo que **las dos ramas dibujen la misma escena base**.
+2. **B1 no cazaba nada** (§4).
+3. **La calibración del estimador no podía fallar.** Medía el sesgo sobre un
+   disco **perfecto**, donde todos los azimutes dan el mismo radio y el percentil
+   no se ejercita: devolvía 0,0000 % siempre, y ese cero no significaba «el
+   aparato es bueno» sino «el control no controla». Con oclusión lateral —que es
+   lo que la imagen lenteada hace— el percentil sí se ejercita, y el estimador
+   resulta genuinamente robusto: 0,0000 % con oclusión de 0,45 y de 3,0.
+4. **El eje `up` de la cámara con el signo de z cambiado**, que dejaba la base
+   zurda e inclinaba el disco al revés que la vista.
+
+Y uno que cazó el motor a mí: el **test de frontera motor/juego** rechazó
+`from engine.render.fullscreen import …` cuando el paquete ya lo exporta. Tenía
+razón. En el mismo sitio hubo que **estrechar el auditor**: marcaba `self._x`
+como violación, y sobre `games/colonia` nunca dio falso positivo porque ese juego
+no define clases con estado. En cuanto un juego define una, los da a puñados, y
+un auditor que grita en el caso legítimo se acaba apagando. Riesgo residual
+declarado en el propio test.
+
+## 8. Deuda declarada
+
+1. **Criterio F sin medir.** El criterio quedó enunciado sobre el *delta* de
+   asignación respecto al control nulo; no se ejecutó. Se sabe por el panel que
+   el suelo es ~881 B por pase y ~1.633 B con dos.
+2. **H2 (estabilidad entre drivers) no ejecutado**: exige otro driver.
+3. **La explicación de §6 es hipótesis**: que la contención dependa de si el
+   trabajo de GPU es compute o bandwidth **no está medida**. Se mediría rasterizando
+   muchas instancias contra raymarcheando, a igual ms de GPU.
+4. **El disco no se auto-ocluye** ni hay imágenes de orden superior contadas: el
+   raymarch para en el **primer** cruce del disco. La imagen secundaria existe en
+   el fotograma pero **nadie la ha contado**, y el criterio B se apoya en
+   estadísticos agregados, no en contarla.
+5. **Kerr**, declarado no-objetivo: este Gargantua no rota. El de la película
+   tiene espín 0,6.
+6. **La deuda de la Fase 7 que seguía abierta** —los 490 KB de pico por frame de
+   la física y la curva de residuo de los estáticos— **sigue abierta**. El
+   criterio C de la Fase 7 sí quedó cerrado, por el panel.
+
+---
+
+*Entorno: portátil i7-1065G7 de refrigeración pasiva, Windows 10, CPython 3.14.6,
+numpy 2.5.1, iGPU Intel Iris Plus (Vulkan). Todas las corridas con ventana: no
+existe `GraphicsContext` sin superficie en esta RHI, y el diseño lo declara. Los
+tiempos de GPU vienen de los timestamps de la RHI, por pase. Ningún absoluto es
+normativo por sí solo; lo son los cocientes con su control nulo publicado, las
+verificaciones contra teoría cerrada y los hechos estructurales.*
