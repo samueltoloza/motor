@@ -26,6 +26,8 @@ from engine.runtime import Engine
 from games.gargantua import gargantua as g
 from games.gargantua import medir
 
+# Tamaño de ventana por defecto. Se puede subir con --ancho/--alto; el coste de
+# GPU crece con los píxeles RENDERIZADOS, que son ancho×alto×fracción².
 ANCHO, ALTO = 1280, 720
 FRAMES = 240
 WARMUP = 40
@@ -284,7 +286,10 @@ def contencion(*, frames: int = 200) -> dict:
 
 
 def main() -> dict:
+    global ANCHO, ALTO
     configure_logging()
+    ANCHO = _arg("--ancho", ANCHO)
+    ALTO = _arg("--alto", ALTO)
     pasos = _arg("--pasos", g.PASOS)
     phi_max = _arg("--phimax", g.PHI_MAX / math.pi) * math.pi
     fraccion = _arg("--fraccion", 1.0)
