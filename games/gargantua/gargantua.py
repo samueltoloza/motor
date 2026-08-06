@@ -233,7 +233,17 @@ fn fs(in: VSOut) -> @location(0) vec4f {
   let cr = dot(dir, b1);
   let ct = dot(dir, b2);
   var u = 1.0 / r0;
-  var du = -cr / (r0 * ct);
+  // EL FACTOR DE LA TETRADA. `dir` se construye en una base cartesiana
+  // euclidea, o sea que (cr, ct) son las componentes en el marco ORTONORMAL DEL
+  // OBSERVADOR ESTATICO, no en la base de coordenadas. La base del observador
+  // tiene e_r = sqrt(1 - rs/r) * d/dr, asi que la componente radial lleva ese
+  // factor al pasar a coordenadas.
+  //
+  // Sin el, el shader conservaba b = D*sin(t)/sqrt(1 - (rs/D)*sin^2(t)) en vez
+  // de b = D*sin(t)/sqrt(1 - rs/D): la sombra salia +1,70 % pequena a D=30 y
+  // +5,17 % a D=10. La revision adversarial lo encontro porque el conversor de
+  // pixeles COMPARTIA el error y publicaba -0,0000 % por construccion.
+  var du = -cr * sqrt(max(1.0 - rs / r0, 1e-9)) / (r0 * ct);
 
   // Invariante de la ODE: b² = 1/(du² + u² − r_s·u³). Es constante a lo largo
   // del rayo, asi que se calcula UNA vez.
@@ -521,7 +531,12 @@ class GargantuaFeature(RenderFeature):
         # exactamente el tamaño angular de la sombra teórica en coordenadas de
         # imagen. Un saboteador con el radio equivocado lo cazaría el criterio A
         # por accidente, y entonces no demostraría nada.
-        d[25] = SOMBRA_TEORICA_RS * RS / (distancia * FOV_ESCALA)
+        # Derivado de la MISMA tetrada que el shader y el conversor, no de la
+        # convencion de coordenada: un saboteador con el radio equivocado lo
+        # cazaria el criterio A por accidente y no demostraria nada. Con la de
+        # coordenada leia +1,9 % en vez de clavar el teorico.
+        _sin_psi = SOMBRA_TEORICA_RS * RS * math.sqrt(1.0 - RS / distancia) / distancia
+        d[25] = math.tan(math.asin(_sin_psi)) / FOV_ESCALA
         d[26] = self.tiempo
 
     # -- frame ---------------------------------------------------------------

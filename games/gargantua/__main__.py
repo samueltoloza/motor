@@ -270,31 +270,63 @@ def contencion(*, frames: int = 200) -> dict:
             "frames_sin_present": sin_present,
         }
 
-    # Control nulo PRIMERO: la misma rama contra sí misma. Si esto no aterriza
-    # cerca de 1,0, el pareado por bloques no mide nada y hay que decirlo.
-    nulo_a = rama(False)
-    nulo_b = rama(False)
-    con = rama(True)
-    sin = rama(False)
+    # RONDAS CON INVERSION DE ORDEN INTRA-PAR. La primera version corria una
+    # sola ronda en el orden fijo nulo/nulo/con/sin: sin dispersion y sin
+    # inversion, o sea que el calentamiento y la deriva termica entraban
+    # enteros en el cociente y siempre con el mismo signo. La revision
+    # adversarial lo marco como «no obtenido con la resolucion declarada».
+    rondas = 7
+    cocientes, nulos, con_ms, sin_ms = [], [], [], []
+    for r in range(rondas):
+        if r % 2 == 0:
+            a, b = rama(True), rama(False)
+        else:
+            b, a = rama(False), rama(True)
+        na, nb = rama(False), rama(False)
+        if None in (a["cpu_sim_p50_ms"], b["cpu_sim_p50_ms"]):
+            continue
+        cocientes.append(a["cpu_sim_p50_ms"] / max(b["cpu_sim_p50_ms"], 1e-9))
+        con_ms.append(a["cpu_sim_p50_ms"])
+        sin_ms.append(b["cpu_sim_p50_ms"])
+        if None not in (na["cpu_sim_p50_ms"], nb["cpu_sim_p50_ms"]):
+            nulos.append(na["cpu_sim_p50_ms"] / max(nb["cpu_sim_p50_ms"], 1e-9))
 
-    def coc(a, b):
-        """Ninguna rama sin muestras se convierte en un número. Si una rama no
-        presentó, el criterio E **no se obtuvo**, y eso se publica en vez de
-        dividir por un `None` o, peor, de inventar un 1,0."""
-        if a is None or b is None:
+    def resumen(xs):
+        if not xs:
             return None
-        return round(a / max(b, 1e-9), 4)
+        a = np.asarray(xs, dtype=np.float64)
+        return {
+            "p10": round(float(np.percentile(a, 10)), 4),
+            "p50": round(float(np.percentile(a, 50)), 4),
+            "p90": round(float(np.percentile(a, 90)), 4),
+            "n": len(xs),
+        }
 
-    nulo = coc(nulo_a["cpu_sim_p50_ms"], nulo_b["cpu_sim_p50_ms"])
-    cont = coc(con["cpu_sim_p50_ms"], sin["cpu_sim_p50_ms"])
+    cont = resumen(cocientes)
+    nulo = resumen(nulos)
+    # El criterio solo esta obtenido si el nulo aterriza cerca de 1 y el
+    # cociente NO solapa con el: si solapan, lo medido es el ruido del banco.
+    obtenido = bool(
+        cont
+        and nulo
+        and abs(nulo["p50"] - 1.0) < 0.10
+        and not (cont["p10"] <= nulo["p90"] and nulo["p10"] <= cont["p90"])
+    )
     return {
         "criterio": "E",
-        "protocolo": "bloques con barrera de GPU; rompe el muestra-a-muestra de §4.2, y se declara",
+        "protocolo": (
+            "bloques con barrera de GPU (engine.close vacia la cola), "
+            f"{rondas} rondas con inversion de orden intra-par; rompe el "
+            "muestra-a-muestra de Constitucion 4.2 y se declara"
+        ),
         "nulo_sin_vs_sin": nulo,
-        "sin_gargantua": sin,
-        "con_gargantua": con,
         "contencion_x": cont,
-        "obtenido": cont is not None and nulo is not None,
+        "cpu_con_gargantua_ms": resumen(con_ms),
+        "cpu_sin_gargantua_ms": resumen(sin_ms),
+        "obtenido": obtenido,
+        "solapa_con_el_nulo": bool(
+            cont and nulo and cont["p10"] <= nulo["p90"] and nulo["p10"] <= cont["p90"]
+        ),
         "referencia_fase4_x": 4.0,
     }
 

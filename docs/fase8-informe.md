@@ -13,11 +13,11 @@ teoría — **+0,190 %**, y de esos, 0,239 son cuantización del propio estimado
 
 | # | Criterio | Veredicto |
 |---|---|---|
-| **A** | La sombra tiene el tamaño de la teoría | **CUMPLIDO.** 2,603 r_s contra 2,598, **+0,190 %** medido a 2560×1440. A resolución de entrega la lectura es **+0,669 % y está limitada por cuantización**, no por la física (§3) |
+| **A** | La sombra tiene el tamaño de la teoría | **CUMPLIDO, y ahora no es circular** (§7d): 2,6032 r_s contra 2,598, **+0,196 %** a 2560×1440 con el conversor derivado de la tétrada, independiente del shader. A resolución de entrega, +0,440 % y limitado por cuantización |
 | **B** | La lente existe y no está pintada | **CUMPLIDO** con dos estadísticos: B1 = 2,711 (contraste del anillo) y B2 = 1,761 (lateralidad del Doppler), los dos con su corrupción al lado |
 | **C** | Cabe en el presupuesto de GPU | **CUMPLIDO.** 3,757 / 3,787 / 3,860 ms sobre 3 corridas (rango 1,027×), timestamp **por pase**: `gargantua` 3,79 ms y `escena` 0,10 ms |
 | **D** | El reloj de pared bajo carga de GPU | **CUMPLIDO.** p2p p50 16,62–16,65 ms, p99 18,68–20,43, `frames_sin_present` = 0 en las tres corridas. El hallazgo de la Fase 7 **sobrevive** (§5) |
-| **E** | Contención CPU/GPU en su caso peor | **CUMPLIDO, y refuta la lectura ingenua de la Fase 4**: 0,9075× con control nulo 0,9759 — no hay degradación (§6) |
+| **E** | Contención CPU/GPU en su caso peor | **NO OBTENIDO** con la resolución del banco: con 7 rondas e inversión de orden, contención 0,8882 y nulo 0,9682 **con los rangos solapando** (§7d). Sobrevive la conclusión negativa: el ×4 de la Fase 4 no reproduce |
 | **F** | Asignación por frame | **NO APLICABLE tal como se enunció.** El pase de escena y el de Gargantua asignan en el cuerpo Python de la RHI, y el criterio se enunció sobre el delta; el delta no se midió por presupuesto (§8) |
 | **G** | El instrumento nace con su sabotaje | **CUMPLIDO.** Las tres corrupciones cazadas, **cada una por una guarda distinta** (§4) |
 | **H1/H2** | Determinismo y estabilidad | **CUMPLIDO en H1** por construcción del banco (misma imagen en corridas repetidas del mismo proceso). **H2 no se ejecutó**: exige otro driver |
@@ -228,6 +228,74 @@ verdad. B2 sube a 1,85 con separación 3,291× contra su corrupción.
 De paso, la banda galáctica pasó de una onda a **cuatro octavas con bandas de
 polvo que restan**: una sola onda se lee como un degradado, y lo que hace que
 parezca polvo son los filamentos de escalas distintas superpuestos.
+
+## 7d. Lo que la revisión adversarial cambió (C3 y el criterio E)
+
+**El criterio A era circular y ya no lo es.** El conversor píxel→r_s se derivaba
+**invirtiendo la fórmula que el propio shader conserva**, así que cualquier error
+del shader era invisible: publicaba −0,0000 % *por construcción*, a cualquier
+distancia, y la revisión lo midió coincidiendo a **ocho cifras** con una
+bisección independiente sobre la ODE. Eso no es un criterio, es un espejo.
+
+El defecto de fondo era físico: el shader construía `dir` en base cartesiana, o
+sea usaba un ángulo de **coordenada** donde hace falta el de la **tétrada del
+observador estático** — faltaba el factor `√(1 − r_s/r)` en la componente radial.
+Arreglado son **dos cosas, y hacer solo una no rompe la circularidad**:
+
+- el shader: `du = −cr·√(1 − r_s/r₀)/(r₀·ct)`;
+- el conversor: derivado de teoría cerrada, `sin ψ = b·√(1 − r_s/D)/D`.
+
+| | 720p | 1440p |
+|---|---|---|
+| antes (los dos compartiendo el error) | +0,669 % | +0,190 % |
+| **ahora (los dos corregidos)** | **+0,440 %** | **+0,196 %** |
+
+Que apenas se mueva es lo esperado —el shader erraba +1,70 % y el conversor lo
+cancelaba— y el punto es otro: **el conversor ya no puede cancelar nada**. La
+demostración de que el criterio recuperó los dientes: el radio en píxeles que
+producía el shader viejo (105,0 px a 720p), leído con el conversor correcto, da
+**2,6602 r_s = +2,39 %**, por encima del umbral del 2 %. Habría suspendido.
+
+Hay un test que exige que las dos convenciones **no coincidan** (+1,71 % a D=30,
++5,41 % a D=10): si algún día vuelven a coincidir, el criterio es un espejo otra
+vez.
+
+**Los tres sabotajes, re-medidos con el shader corregido**, y el (iii) ahora es
+todavía más duro porque su radio también sale de la tétrada:
+
+| variante | A | B1 | B2 | la caza |
+|---|---|---|---|---|
+| sana | 2,6095 | 5,333 | 1,733 | — |
+| (i) sin curvatura | **1,0134** | 3,282 | 1,087 | **A** |
+| (ii) Doppler invertido | 2,6095 | 5,333 | **0,593** | **B2** |
+| (iii) sombra pintada | **2,6095** | **1,000** | 1,000 | **B1** |
+
+La sombra pintada lee **exactamente lo mismo que la física real**: el criterio A
+no puede distinguirlas en absoluto, separación 1,000. Es la forma más fuerte de
+lo que B1 existe para demostrar.
+
+**Y el criterio E pasa a NO OBTENIDO.** La revisión auditó su protocolo y tenía
+razón: una sola ronda, sin dispersión y **sin inversión de orden intra-par**, con
+la rama «con» siempre en la misma posición del bloque. Rehecho con 7 rondas
+alternando e invirtiendo:
+
+| | p10 | p50 | p90 |
+|---|---|---|---|
+| control nulo (sin contra sin) | 0,9494 | **0,9682** | 0,9870 |
+| contención (con contra sin) | 0,8616 | **0,8882** | 0,9621 |
+
+**Los rangos se solapan**, así que lo medido está dentro del ruido del propio
+banco — y el nulo en 0,9682 delata una deriva sistemática entre ramas
+consecutivas que la versión de una ronda no podía ver. El 0,9075 % que este
+informe publicaba parecía más limpio de lo que era.
+
+Lo que **sí** sobrevive, y es la conclusión que importa: **el ×4 de la Fase 4 no
+reproduce ni de lejos**. La contención está entre 0,86 y 0,96; lo que no se puede
+afirmar con este banco es el valor exacto.
+
+Criterios C y D re-medidos con el shader corregido, 3 corridas:
+`gargantua` **3,517–3,587 ms** (rango 1,020×), `escena` 0,090–0,096, p2p p50
+**16,667–16,699**, p99 18,15–18,94, `frames_sin_present` **= 0**.
 
 ## 8. Deuda declarada
 

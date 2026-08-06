@@ -116,18 +116,21 @@ class TestGuardianes:
 
 
 class TestConversor:
-    def test_no_es_la_aproximacion_de_tangente(self) -> None:
-        """El error que el panel encontró: `D·tan θ` en vez del invariante de la
-        ODE. A D=30 vale +0,364 % y **cruza el 2 % en D ≈ 12,65 r_s**, así que
-        acercar la cámara suspendería el criterio sin tocar la física."""
+    def test_no_es_la_aproximacion_ingenua(self) -> None:
+        """El conversor no es `D·tan θ` ni ninguna aproximación de ángulo
+        pequeño: sale de la tétrada del observador estático. Los valores se
+        comparan contra la forma cerrada, calculada aquí, no contra constantes
+        copiadas — una constante copiada de la implementación sería otra vez un
+        espejo."""
         alto, fov = 720, 0.30
-        for distancia, esperado_pct in ((30.0, 0.364), (13.0, 1.896), (10.0, 3.183)):
-            bueno = medir.px_por_rs(alto, fov, distancia, RS)
+        for distancia in (30.0, 13.0, 10.0):
+            b = medir.SOMBRA_TEORICA_RS * RS
+            psi = math.asin(b * math.sqrt(1.0 - RS / distancia) / distancia)
+            esperado = (alto / 2.0) * (math.tan(psi) / fov) / b
+            assert abs(medir.px_por_rs(alto, fov, distancia, RS) - esperado) < 1e-9
+            # Y difiere de la ingenua lo bastante como para importar.
             ingenuo = (alto / 2.0) / (fov * distancia)
-            # El sesgo de la LECTURA es el inverso del de la escala: con menos
-            # píxeles por r_s, el mismo radio en píxeles se lee como más r_s.
-            sesgo = 100.0 * (bueno / ingenuo - 1.0)
-            assert abs(sesgo - esperado_pct) < 0.15, f"D={distancia}: sesgo {sesgo:.3f} %"
+            assert abs(100.0 * (medir.px_por_rs(alto, fov, distancia, RS) / ingenuo - 1.0)) > 1.0
 
     def test_un_disco_del_radio_teorico_lee_el_radio_teorico(self) -> None:
         """De punta a punta: si la imagen tiene la sombra donde la teoría dice,
@@ -240,3 +243,50 @@ class TestConGpu:
             assert stats.draws > 0, "no se dibujó nada: el conjunto no probaría nada"
         finally:
             engine.close()
+
+
+class TestAntiCircularidad:
+    """C3 de la revisión adversarial: el conversor se derivaba **invirtiendo la
+    fórmula que el propio shader conserva**, así que el criterio A publicaba
+    −0,0000 % de desviación *por construcción* a cualquier distancia. Bisección
+    sobre la ODE y conversor coincidían a ocho cifras. Eso no es un criterio.
+    """
+
+    def test_las_dos_convenciones_no_coinciden(self) -> None:
+        """Si algún día vuelven a coincidir, el criterio A ha vuelto a ser un
+        espejo. Los porcentajes son los que la revisión midió con bisección
+        RK4 independiente."""
+        alto, fov = 720, 0.30
+        # Los porcentajes son razones de PIXELES (que llevan `tan`), no de
+        # angulos: la revision publico las de angulo (1,701 / 2,569 / 3,976 /
+        # 5,171) y las de pixel salen algo mayores al acercarse.
+        for distancia, esperado in ((30.0, 1.710), (20.0, 2.596), (13.0, 4.083), (10.0, 5.409)):
+            tetrada = medir.px_por_rs(alto, fov, distancia)
+            coordenada = medir.px_por_rs_coordenada(alto, fov, distancia)
+            # La de coordenada da MÁS píxeles por r_s, así que lee MENOS r_s para
+            # el mismo radio en píxeles: el sesgo de la lectura es el inverso.
+            sesgo = 100.0 * (coordenada / tetrada - 1.0)
+            assert abs(sesgo - esperado) < 0.2, f"D={distancia}: {sesgo:.3f} % contra {esperado} %"
+
+    def test_el_conversor_sale_de_la_tetrada_y_no_del_shader(self) -> None:
+        """La forma cerrada del observador estático: sin ψ = b·√(1−r_s/D)/D.
+        Se comprueba contra la definición, no contra el shader."""
+        alto, fov, D, rs = 720, 0.30, 30.0, 1.0
+        b = medir.SOMBRA_TEORICA_RS
+        sin_psi = b * math.sqrt(1.0 - rs / D) / D
+        px_esperado = (alto / 2.0) * (math.tan(math.asin(sin_psi)) / fov) / b
+        assert abs(medir.px_por_rs(alto, fov, D, rs) - px_esperado) < 1e-9
+
+    def test_el_shader_viejo_suspenderia_con_el_conversor_nuevo(self) -> None:
+        """La demostración de que el criterio recuperó los dientes: el radio en
+        píxeles que producía el shader sin el factor de la tétrada (105,0 px a
+        720p) leído con el conversor correcto da +2,39 %, por encima del 2 %."""
+        alto, fov, D = 720, 0.30, 30.0
+        radio_px_shader_viejo = 105.0
+        leido = radio_px_shader_viejo / medir.px_por_rs(alto, fov, D)
+        desviacion = 100.0 * (leido - medir.SOMBRA_TEORICA_RS) / medir.SOMBRA_TEORICA_RS
+        assert desviacion > 2.0, f"el shader viejo pasaria con {desviacion:.3f} %"
+
+    def test_la_camara_dentro_del_horizonte_se_rechaza(self) -> None:
+        with pytest.raises(medir.MedicionInvalida):
+            medir.px_por_rs(720, 0.30, 0.5, 1.0)

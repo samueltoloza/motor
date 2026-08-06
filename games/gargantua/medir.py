@@ -134,30 +134,51 @@ def radio_sombra_px(
 
 
 def px_por_rs(alto_px: int, fov_escala: float, distancia: float, rs: float = 1.0) -> float:
-    """Conversión imagen→r_s, **por el invariante de la ODE y no por `tan`**.
+    """Conversión imagen→r_s, derivada de la **tétrada del observador estático**.
 
-    Éste es el error que el panel encontró y que valía por sí solo todo el
-    «0,36 % de error del aparato» que la fase publicaba como cuantización y
-    gamma. El conversor natural devuelve `D·tan θ`; lo que el shader conserva es
+    Y ese origen es el punto: la versión anterior se derivaba **invirtiendo la
+    fórmula que el propio shader conserva**, así que cualquier error del shader
+    era invisible — el criterio A publicaba −0,0000 % de desviación *por
+    construcción*, a cualquier distancia. La revisión adversarial lo midió:
+    bisección sobre la ODE y el conversor coincidían a **ocho cifras** en cuatro
+    distancias. Eso no es un criterio, es un espejo.
 
-        b = D·sin θ / √(1 − (r_s/D)·sin²θ)
+    Lo que hay que usar es teoría cerrada e independiente. Un fotón emitido a
+    ángulo ψ de la radial **medido por un observador estático** en D tiene
 
-    A D = 30 r_s el sesgo vale +0,364 % —justo el número que el sondeo midió— y
-    **cruza el 2 % en D = 12,65 r_s**: acercar la cámara suspendería el criterio
-    sin que la física cambiara.
+        sin ψ = b · √(1 − r_s/D) / D
 
-    Se devuelve píxeles por r_s **en el borde de la sombra**, o sea evaluado en
-    el ángulo que corresponde a `b = 2,598 r_s`, porque la relación no es lineal
-    y evaluarla en el eje daría otro número.
+    (el √(1 − r_s/D) es el factor de la tétrada: e_r̂ = √(1 − r_s/r) ∂_r). El
+    shader construye `dir` en base cartesiana, así que su ángulo de pantalla ES
+    ψ, y la relación pantalla→ψ es `tan ψ = fov · |uv|`.
+
+    La diferencia contra la convención de coordenadas no es despreciable y crece
+    al acercar la cámara: **+1,70 % a D=30, +2,57 % a D=20, +3,98 % a D=13 y
+    +5,17 % a D=10**.
     """
     b = SOMBRA_TEORICA_RS * rs
-    # Invertir b(θ) para el θ del borde: b² (1 − (rs/D) sin²θ) = D² sin²θ
-    # → sin²θ = b² / (D² + b²·rs/D)
+    if distancia <= rs:
+        raise MedicionInvalida(f"D={distancia} no esta fuera del horizonte r_s={rs}")
+    sin_psi = b * math.sqrt(1.0 - rs / distancia) / distancia
+    if not (0.0 < sin_psi < 1.0):
+        raise MedicionInvalida(f"D={distancia}: la sombra no cabe en el cielo (sin={sin_psi})")
+    psi = math.asin(sin_psi)
+    # El plano de imagen: |uv| = tan ψ / fov, y |uv| = 1 es alto/2 pixeles.
+    return (alto_px / 2.0) * (math.tan(psi) / fov_escala) / b
+
+
+def px_por_rs_coordenada(
+    alto_px: int, fov_escala: float, distancia: float, rs: float = 1.0
+) -> float:
+    """La convención de COORDENADA, que es la que el shader tenía antes.
+
+    Existe solo para que el test pueda comprobar que las dos **no coinciden**:
+    si algún día vuelven a coincidir, el criterio A ha vuelto a ser un espejo.
+    """
+    b = SOMBRA_TEORICA_RS * rs
     sin2 = b * b / (distancia * distancia + b * b * rs / distancia)
     theta = math.asin(math.sqrt(sin2))
-    # El plano de imagen: uv.y = tan θ / fov_escala, y uv.y=1 es alto/2 píxeles.
-    uv = math.tan(theta) / fov_escala
-    return (alto_px / 2.0) * uv / b
+    return (alto_px / 2.0) * (math.tan(theta) / fov_escala) / b
 
 
 def radio_sombra_rs(
