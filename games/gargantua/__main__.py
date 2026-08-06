@@ -73,6 +73,7 @@ def corrida(*, modo: int, pasos: int, phi_max: float, fraccion: float, frames: i
         for i in range(frames + WARMUP):
             if engine.window is not None and engine.window.should_close:
                 break
+            feature.avanzar(DT)
             stats = engine.step(DT, tick=True)
             ahora = time.perf_counter()
             anterior, marca = marca, ahora
@@ -259,6 +260,7 @@ def contencion(*, frames: int = 200) -> dict:
     nulo_b = rama(False)
     con = rama(True)
     sin = rama(False)
+
     def coc(a, b):
         """Ninguna rama sin muestras se convierte en un número. Si una rama no
         presentó, el criterio E **no se obtuvo**, y eso se publica en vez de

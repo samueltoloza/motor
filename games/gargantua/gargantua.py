@@ -67,11 +67,13 @@ struct P {
   fwd:   vec4f,   // xyz = direccion de vista
   cfg:   vec4f,   // x = N, y = phi_max, z = r_in, w = r_out
   disco: vec4f,   // x = sentido, y = curvatura, z = exposicion, w = r_far
-  extra: vec4f,   // x = pintada, y = radio pintado, zw = libres
+  extra: vec4f,   // x = pintada, y = radio pintado, z = tiempo, w = libre
 };
 @group(0) @binding(0) var<uniform> p: P;
 
 const PI: f32 = 3.141592653589793;
+// Aceleracion del reloj del disco. NO es fisica y por eso tiene nombre.
+const VEL_DISCO: f32 = 9.0;
 
 // Fondo estelar procedural. Determinista y sin assets.
 //
@@ -79,11 +81,43 @@ const PI: f32 = 3.141592653589793;
 // precisión la especificación de WGSL no fija — es propiedad del compilador del
 // driver. Por eso H2 se enuncia sobre el estadistico del criterio A y con
 // tolerancia de 1 LSB, y NO bit a bit.
+fn hash31(p: vec3f) -> f32 {
+  return fract(sin(dot(p, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+
+// Una capa de estrellas: celdas de tamano `escala`, y solo las que pasan el
+// umbral encienden. El color va por temperatura, que es lo que hace que un
+// campo estelar no parezca sal sobre papel negro.
+fn capa_estrellas(d: vec3f, escala: f32, umbral: f32, brillo: f32) -> vec3f {
+  let celda = floor(d * escala);
+  let h = hash31(celda);
+  if (h < umbral) { return vec3f(0.0); }
+  let t = (h - umbral) / max(1.0 - umbral, 1e-6);
+  let i = pow(t, 14.0) * brillo;
+  let calida = vec3f(1.0, 0.80, 0.58);
+  let fria = vec3f(0.70, 0.82, 1.0);
+  return mix(calida, fria, hash31(celda + vec3f(11.0, 3.0, 7.0))) * i;
+}
+
 fn estrellas(d: vec3f) -> vec3f {
-  let a = floor(d * 220.0);
-  let hsh = fract(sin(dot(a, vec3f(12.9898, 78.233, 37.719))) * 43758.5453);
-  let brillo = select(0.0, pow(hsh, 40.0) * 3.0, hsh > 0.972);
-  return vec3f(brillo) * vec3f(0.85, 0.9, 1.0) + vec3f(0.008, 0.009, 0.016);
+  // Tres densidades: pocas brillantes, muchas debiles, y un polvo fino que
+  // llena los huecos. Con una sola capa el cielo se ve regular y falso.
+  var c = capa_estrellas(d, 90.0, 0.9955, 3.4);
+  c += capa_estrellas(d, 260.0, 0.9930, 1.5);
+  c += capa_estrellas(d, 700.0, 0.9970, 0.9);
+
+  // Banda galactica: un plano inclinado con polvo difuso. Es lo que convierte
+  // «puntos sobre negro» en «estar dentro de una galaxia».
+  let eje = normalize(vec3f(0.33, 0.86, -0.39));
+  let fuera_del_plano = abs(dot(d, eje));
+  let banda = exp(-fuera_del_plano * fuera_del_plano * 22.0);
+  let nubes = 0.5 + 0.5 * sin(d.x * 9.0 + d.z * 5.0) * sin(d.y * 7.0 - d.x * 4.0);
+  c += vec3f(0.050, 0.052, 0.078) * banda * (0.30 + 0.70 * nubes);
+
+  // Suelo del cielo. NO es decorativo: el criterio A deriva su umbral de negro
+  // de este valor una vez codificado con gamma (0,006 -> 25/255, por encima del
+  // umbral de 8). Si baja, la region «negra» se come la imagen.
+  return c + vec3f(0.006, 0.007, 0.013);
 }
 
 // Rampa de color por temperatura. NO es un Planck espectral: §6 del diseño
@@ -114,7 +148,10 @@ fn cuerpo_negro(t: f32) -> vec3f {
 // EJE DEL DISCO, con signo. Sin el signo no hay beaming: el factor √(1−r_s/r)
 // que parece un `g` incompleto es en realidad el `g` de un emisor EN REPOSO, y
 // da contraste 1,00x donde la fisica da 81x en la ISCO.
-fn disco_color(r: f32, rs: f32, b_eje: f32, sentido: f32, expo: f32, r_in: f32) -> vec3f {
+fn disco_color(
+  r: f32, rs: f32, b_eje: f32, sentido: f32, expo: f32, r_in: f32,
+  psi: f32, tiempo: f32
+) -> vec3f {
   let M = 0.5 * rs;
   let em = max(1.0 - sqrt(r_in / r), 0.0) / (r * r * r);
   let rp = (49.0 / 36.0) * r_in;
@@ -122,10 +159,27 @@ fn disco_color(r: f32, rs: f32, b_eje: f32, sentido: f32, expo: f32, r_in: f32) 
   let i_em = em / em_max;
 
   let omega = sentido * sqrt(M / (r * r * r));
+
+  // ROTACION DIFERENCIAL. El patron de brillo no gira rigido: viaja CON el
+  // fluido, y el fluido orbita a la velocidad kepleriana local. Como
+  // Omega ~ r^-3/2, el borde interior da vueltas mucho mas deprisa que el
+  // exterior y el patron se cizalla en espiral solo. Eso es lo que hace que un
+  // disco de acrecion parezca un disco de acrecion y no un anillo pintado.
+  //
+  // `VEL_DISCO` es una aceleracion NO FISICA del reloj, declarada: con el
+  // tiempo real este disco tarda minutos en dar una vuelta y en pantalla
+  // parece congelado.
+  let psi_fluido = psi - omega * tiempo * VEL_DISCO;
+  let filamentos =
+      sin(3.0 * psi_fluido + 9.0 / sqrt(r))
+    * sin(5.0 * psi_fluido - 13.0 / r + 1.7)
+    + 0.6 * sin(11.0 * psi_fluido + 4.0 / sqrt(r) - 0.9);
+  let turbulencia = 0.72 + 0.28 * clamp(filamentos, -1.0, 1.0);
+
   let g_num = sqrt(max(1.0 - 3.0 * M / r, 1e-6));
   let g = g_num / max(1.0 - omega * b_eje, 1e-3);
   let g2 = g * g;
-  let i_obs = g2 * g2 * i_em;
+  let i_obs = g2 * g2 * i_em * turbulencia;
   let t_obs = g * pow(max(i_em, 1e-8), 0.25);
   return cuerpo_negro(t_obs) * i_obs * expo;
 }
@@ -236,7 +290,11 @@ fn fs(in: VSOut) -> @location(0) vec4f {
         if (uc > 0.0) {
           let rc = 1.0 / uc;
           if (rc > r_in && rc < r_out) {
-            color = disco_color(rc, rs, b_eje, sentido, p.disco.z, r_in);
+            // Azimut del punto de cruce EN EL PLANO DEL DISCO, que es donde
+            // vive el patron. No es phi: phi va en el plano del rayo.
+            let pc = (cos(phic) * b1 + sin(phic) * b2) / uc;
+            let psi = atan2(pc.z, pc.x);
+            color = disco_color(rc, rs, b_eje, sentido, p.disco.z, r_in, psi, p.extra.z);
             resuelto = true;
             break;
           }
@@ -308,6 +366,8 @@ class GargantuaFeature(RenderFeature):
         "pasos",
         "phi_max",
         "sentido",
+        "tiempo",
+        "vel_orbita",
     )
 
     def __init__(
@@ -332,6 +392,10 @@ class GargantuaFeature(RenderFeature):
         self.exposicion = exposicion
         self.modo = modo
         self.sentido = sentido
+        self.tiempo = 0.0
+        # Una vuelta de camara cada ~55 s. Lenta a proposito: el sujeto es el
+        # agujero, no el viaje.
+        self.vel_orbita = 0.115
         self._datos = np.zeros(28, dtype=np.float32)  # 7 vec4
         self._target: OffscreenTarget | None = None
         self._pase: FullscreenPass | None = None
@@ -382,24 +446,46 @@ class GargantuaFeature(RenderFeature):
         """El fotograma nativo, ANTES del upscale. Es donde mide el criterio A."""
         return self._target
 
+    def avanzar(self, dt: float) -> None:
+        """Adelanta el reloj de la escena. Lo llama el arnés, no `extract`.
+
+        `extract` no recibe `dt` —el contrato de `RenderFeature` no lo pasa— así
+        que el tiempo entra por aquí. La primera versión no tenía reloj **de
+        ninguna clase**: ni la cámara ni el disco se movían y la imagen era
+        completamente estática.
+        """
+        self.tiempo += dt
+
     def set_camara(self, distancia: float = DISTANCIA_CAMARA, inclinacion: float = 0.055) -> None:
-        """Cámara mirando al centro desde `distancia`, con una inclinación
-        pequeña sobre el plano del disco (si fuera exactamente 0 el disco se
-        vería de canto y no habría imagen secundaria que juzgar)."""
+        """Cámara en órbita alrededor del agujero, mirando siempre al centro.
+
+        La inclinación es pequeña pero **no cero**: de canto no habría imagen
+        secundaria del disco que juzgar, y esa imagen es medio criterio B.
+
+        El radio de la órbita es constante, así que **el criterio A no depende
+        del azimut**: la sombra subtiende lo mismo desde cualquier punto de la
+        órbita. Si la cámara se acercara, el criterio dejaría de ser comparable
+        entre frames (§5.2 del diseño fija D = 30 r_s por eso).
+        """
         aspecto = self._target.ancho / max(self._target.alto, 1)
-        y = distancia * math.sin(inclinacion)
-        z = -distancia * math.cos(inclinacion)
+        az = self.tiempo * self.vel_orbita
+        ci, si = math.cos(inclinacion), math.sin(inclinacion)
+        pos = np.array(
+            [distancia * ci * math.sin(az), distancia * si, -distancia * ci * math.cos(az)],
+            dtype=np.float64,
+        )
+        fwd = -pos / np.linalg.norm(pos)
+        arriba_mundo = np.array([0.0, 1.0, 0.0])
+        derecha = np.cross(arriba_mundo, fwd)
+        derecha /= np.linalg.norm(derecha)
+        arriba = np.cross(fwd, derecha)
+
         d = self._datos
-        d[0:3] = (0.0, y, z)
+        d[0:3] = pos
         d[3] = RS
-        d[4:7] = (FOV_ESCALA, 0.0, 0.0)
+        d[4:7] = derecha * FOV_ESCALA
         d[7] = aspecto
-        # up = fwd × right̂, que con fwd = (0, −sin i, cos i) y right̂ = (1,0,0)
-        # da (0, cos i, sin i). Con el signo de z cambiado la cámara queda
-        # zurda y el disco se inclina al revés que la vista.
-        d[8:11] = (0.0, FOV_ESCALA * math.cos(inclinacion), FOV_ESCALA * math.sin(inclinacion))
-        fwd = np.array([0.0, -y, -z], dtype=np.float64)
-        fwd /= np.linalg.norm(fwd)
+        d[8:11] = arriba * FOV_ESCALA
         d[12:15] = fwd
         d[16] = float(self.pasos)
         d[17] = float(self.phi_max)
@@ -416,6 +502,7 @@ class GargantuaFeature(RenderFeature):
         # imagen. Un saboteador con el radio equivocado lo cazaría el criterio A
         # por accidente, y entonces no demostraría nada.
         d[25] = SOMBRA_TEORICA_RS * RS / (distancia * FOV_ESCALA)
+        d[26] = self.tiempo
 
     # -- frame ---------------------------------------------------------------
 

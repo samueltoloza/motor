@@ -162,6 +162,33 @@ no define clases con estado. En cuanto un juego define una, los da a puñados, y
 un auditor que grita en el caso legítimo se acaba apagando. Riesgo residual
 declarado en el propio test.
 
+## 7b. La escena estaba congelada, y yo dije que orbitaba
+
+Corregido después de la primera entrega, y va aquí porque es del mismo tipo que
+los cuatro de arriba: **`set_camara()` no recibía tiempo**. Ni la cámara ni el
+disco se movían — la imagen era completamente estática y yo afirmé que la cámara
+orbitaba sola sin haberlo comprobado.
+
+Lo que hay ahora, con su reloj propio (`avanzar(dt)`, porque el contrato de
+`RenderFeature.extract` no pasa `dt`):
+
+- **Cámara en órbita** de radio constante, una vuelta cada ~55 s. El radio
+  constante importa: la sombra subtiende lo mismo desde cualquier azimut, así que
+  **el criterio A no depende del punto de la órbita** — verificado, sigue dando
+  2,6155 r_s exacto con la cámara en movimiento.
+- **Rotación diferencial del disco**: el patrón de brillo no gira rígido, viaja
+  **con el fluido**, y el fluido orbita a la velocidad kepleriana local. Como
+  Ω ∝ r^−3/2, el borde interior da vueltas mucho más deprisa que el exterior y el
+  patrón se cizalla en espiral solo. El reloj del disco va acelerado ×9, que **no
+  es físico y por eso tiene nombre** (`VEL_DISCO`).
+- **Fondo estelar de tres capas** con color por temperatura y banda galáctica, en
+  vez de la capa única anterior.
+
+Verificado con números en vez de afirmado: entre el frame 10 y el 70 cambia el
+**17,57 %** de los píxeles, y el 31,29 % a los 240 frames. Y los criterios
+aguantan: A idéntico, las tres corrupciones cazadas por las mismas guardas, 3,85
+ms de GPU y la pared en 16,63 ms.
+
 ## 8. Deuda declarada
 
 1. **Criterio F sin medir.** El criterio quedó enunciado sobre el *delta* de
