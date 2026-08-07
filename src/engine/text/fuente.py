@@ -303,6 +303,7 @@ class Fuente:
         "componentes",
         "n_glifos",
         "orden",
+        "sin_tinta",
     )
 
     def __init__(self) -> None:
@@ -312,6 +313,13 @@ class Fuente:
         self.celda_y0 = CELDA_Y0
         self.anchura_trazo = ANCHURA_TRAZO
         self.areas = {c: _area_de_trazo(c) for c in _ORDEN}
+        # Indices de los glifos que no pintan nada (el espacio). Quien compone
+        # los tiene que saltar: emitir un quad vacio gasta relleno y, peor,
+        # descuadra el observable del criterio B, que compara instancias contra
+        # glifos NO VACIOS.
+        self.sin_tinta = np.asarray(
+            [k for k, c in enumerate(_ORDEN) if not TRAZOS.get(c)], dtype=np.int32
+        )
         # Caja del glifo, en em, relativa a la pluma. **Es la regla de asignación
         # de tinta a glifo del criterio A1**, y no es un detalle: con la banda
         # [pluma, pluma+avance) el suelo del nulo es 3,06–6,16 px y el criterio

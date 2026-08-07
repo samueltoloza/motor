@@ -260,12 +260,20 @@ class TextOverlayFeature(RenderFeature):
     def label(self, x: float, y: float, texto: str) -> None:
         """**Solo ENCOLA.** Componer aquí cuesta 4,16× (§4.4 del diseño)."""
         idx = self._fuente.indices(texto)
+        # Los glifos sin tinta no se emiten, pero la pluma SI avanza por ellos:
+        # las posiciones salen del indice original, no del compactado. Emitirlos
+        # gastaba un quad por espacio --medido: 12 instancias para "SIM 1.07 MS",
+        # que son panel mas los ONCE caracteres-- y dejaba el observable del
+        # criterio B contando cosas que no se ven.
+        pluma = np.arange(len(idx), dtype=np.float32)
+        tinta = ~np.isin(idx, self._fuente.sin_tinta)
+        idx, pluma = idx[tinta], pluma[tinta]
         n = len(idx)
         if n == 0 or self._n + n > self._cap:
             return
         avance = self._fuente.avance * self.px_em
         destino = self._inst[self._n : self._n + n]
-        destino[:, 0] = x + np.arange(n, dtype=np.float32) * avance
+        destino[:, 0] = x + pluma * avance
         destino[:, 1] = y
         # El quad cubre UNA CELDA del atlas, que mide AVANCE em de lado, no
         # 1 em. Con px_em de lado el glifo salia escalado 1/0,714 y desplazado,
