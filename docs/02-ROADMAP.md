@@ -178,7 +178,32 @@ Cierra dentro la deuda de la Fase 7: el **criterio C ya está cerrado por el pan
 anisótropo, donde SAP se derrumba 21,7× — no por velocidad: a 1.000 agentes
 homogéneos SAP es 2,0× más rápido).
 
-## Fase 9+ — Expansión por plugins (orden según lo que el slice demande)
+## Fase 9 — Texto y overlay de métricas (abierta · [diseño](design/texto-v1.md))
+
+La elige el slice, que es lo que este apartado dice que debe pasar: 
+**no puede decir nada**. Se observa por el color de los cubos, y cada número del
+proyecto se lee de un JSON *después* de la corrida. Eso choca con el nicho que la
+Constitución §1 declara —«REPL e introspección completa dentro del juego en
+ejecución»—: el hot reload existe desde la Fase 5a, la introspección no puede
+existir sin texto en pantalla. Y para colony sims, estrategia y roguelikes el
+texto no es un adorno: es el género.
+
+**El riesgo estructural es de dónde salen los glifos.** La lista blanca del Nivel
+A está **cerrada** (Constitución §2) y no contiene ninguna librería de fuentes;
+la stdlib tampoco. Así que la fase no puede empezar por «cargamos una fuente»:
+cuatro caminos posibles, ninguno obvio, y ampliarla exigiría enmienda
+constitucional. Es el equivalente al GIL de  de la Fase 5.
+
+Tensiona además tres cosas que el motor nunca ha probado: **un asset generado en
+caliente** (todo lo que hay pasa por el cocinado), **contenido que cambia entero
+cada frame** (hasta ahora solo columnas del ECS) y **muchos draws pequeños**,
+que es donde la Constitución §4 pone el límite.
+
+Cierra dentro, como primera tarea, la **línea base en máquina fría**: lleva ocho
+fases pendiente, y sin ella todos los presupuestos absolutos del proyecto están
+medidos en caliente, contra lo que exige la Constitución §4.1.
+
+## Fase 10+ — Expansión por plugins (orden según lo que el slice demande)
 
 Audio espacial, animación + graph, partículas GPU-driven, UI, render avanzado (Forward+/clustered, sombras, PBR/IBL, post-proceso), networking, editor (el editor llega **después** de que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar es el modo de muerte clásico), visual scripting, terrain.
 
