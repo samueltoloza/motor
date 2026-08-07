@@ -21,6 +21,7 @@ from engine.render.instanced import (
     cube_mesh,
 )
 from engine.render.materials import MAX_SIZE_CLASSES, MaterialError, MaterialTable
+from engine.render.texto import TextOverlayFeature
 
 __all__ = [
     "MAX_SIZE_CLASSES",
@@ -35,6 +36,7 @@ __all__ = [
     "MeshLayoutError",
     "OffscreenTarget",
     "RenderFeature",
+    "TextOverlayFeature",
     "Upscale",
     "cube_mesh",
     "look_at",

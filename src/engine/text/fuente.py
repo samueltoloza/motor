@@ -1,0 +1,326 @@
+"""Fuente de trazos y su atlas (L2).
+
+**No sabe nada de GPU.** Entra una cadena, salen métricas; entra un tamaño de
+celda, sale un `ndarray`. El `TextureFormat` lo elige L3, igual que
+`engine.assets` con `COOKED_RGBA8` — es la convención vigente del motor.
+
+## Por qué una fuente de trazos y no un TTF
+
+La lista blanca del Nivel A está **cerrada** (Constitución §2): `wgpu-py`, `glfw`,
+`numpy` y un backend de audio. **No hay freetype, ni PIL, ni fontTools**, y la
+stdlib no sabe leer un TTF. Ampliarla exige enmienda constitucional.
+
+El panel de diseño midió los cuatro caminos posibles y éste es el único que no
+añade dependencia ni mete un binario opaco en el repositorio. Y el motivo para
+descartar el parser TTF **no es el que el diseño creía**: el parseo hasta
+contornos son ~101 líneas de `struct` que leen 397 de las 477 fuentes de
+`C:\\Windows\\Fonts`. Lo caro es **teselar cuadráticas y un rasterizador de
+relleno con regla de winding**, que aquí no hace falta porque los trazos no
+tienen interior.
+
+## Por qué campo de distancias y no scanline
+
+Con distancias, **cobertura y SDF salen del mismo array**:
+
+    cobertura = clip(0,5 + (semianchura − d)·px_por_em)
+    sdf       = semianchura − d
+
+Con scanline el SDF no es el array intermedio, y el scanline honesto —cada
+segmento expandido a un cuadrilátero convexo, relleno por intervalos de fila— es
+**1,6× a 2,3× más caro** en numpy. El rasterizador que regala el SDF es además el
+barato, y su coste marginal es **1,03×–1,21× contra un suelo de detección de
+1,40×**: indistinguible de cero, no cero.
+
+Consecuencia: **el atlas se construye una vez y todos los cuerpos salen de él.**
+"""
+
+import itertools
+
+import numpy as np
+
+# Retícula de diseño, en em. El HUD es monoespaciado y el cuadrilátero de cada
+# glifo es la celda de avance, así que **los quads no se solapan por
+# construcción** — que es obligatorio porque la RHI no mezcla alfa y el segundo
+# quad borraría la tinta antialiaseada del primero (medido: 1 px de solape mueve
+# el centroide 0,18 px; 3 px lo mueven 1,61).
+AVANCE = 0.714
+ANCHO_CAJA = 0.646
+ALTO_CAJA = 0.700
+ANCHURA_TRAZO = 0.075  # en em; con suelo de 1,0 px al rasterizar
+
+# Cuerpo mínimo, medido por el panel: por debajo de 16 px_em el conteo de
+# componentes del criterio A2 **no es monótono** (9→20, 10→22, 11→12, 12→15,
+# 13→11) y la legibilidad por vecino más cercano se rompe a 10 px.
+PX_EM_MINIMO = 16
+
+_X0, _X1, _X2 = 0.06, 0.35, 0.64
+_Y0, _Y1, _Y2 = 0.0, 0.35, 0.70
+
+# Trazos por glifo: polilíneas en em, origen en la línea de base a la izquierda.
+# 42 glifos, que es el alfabeto que el HUD del slice usa entero.
+TRAZOS: dict[str, tuple[tuple[tuple[float, float], ...], ...]] = {
+    " ": (),
+    "0": (((_X0, _Y0), (_X2, _Y0), (_X2, _Y2), (_X0, _Y2), (_X0, _Y0)), ((_X0, _Y0), (_X2, _Y2))),
+    "1": (((_X1, _Y0), (_X1, _Y2)), ((_X0, _Y2 - 0.18), (_X1, _Y2)), ((_X0, _Y0), (_X2, _Y0))),
+    "2": (((_X0, _Y2), (_X2, _Y2), (_X2, _Y1), (_X0, _Y1), (_X0, _Y0), (_X2, _Y0)),),
+    "3": (((_X0, _Y2), (_X2, _Y2), (_X2, _Y0), (_X0, _Y0)), ((_X0, _Y1), (_X2, _Y1))),
+    "4": (((_X0, _Y2), (_X0, _Y1), (_X2, _Y1)), ((_X2, _Y2), (_X2, _Y0))),
+    "5": (((_X2, _Y2), (_X0, _Y2), (_X0, _Y1), (_X2, _Y1), (_X2, _Y0), (_X0, _Y0)),),
+    "6": (((_X2, _Y2), (_X0, _Y2), (_X0, _Y0), (_X2, _Y0), (_X2, _Y1), (_X0, _Y1)),),
+    "7": (((_X0, _Y2), (_X2, _Y2), (_X1, _Y0)),),
+    "8": (((_X0, _Y0), (_X2, _Y0), (_X2, _Y2), (_X0, _Y2), (_X0, _Y0)), ((_X0, _Y1), (_X2, _Y1))),
+    "9": (((_X2, _Y1), (_X0, _Y1), (_X0, _Y2), (_X2, _Y2), (_X2, _Y0), (_X0, _Y0)),),
+    "A": (
+        ((_X0, _Y0), (_X1, _Y2), (_X2, _Y0)),
+        ((_X0 + 0.09, _Y1 - 0.05), (_X2 - 0.09, _Y1 - 0.05)),
+    ),
+    "B": (
+        (
+            (_X0, _Y0),
+            (_X0, _Y2),
+            (_X2, _Y2),
+            (_X2, _Y1),
+            (_X0, _Y1),
+            (_X2, _Y1),
+            (_X2, _Y0),
+            (_X0, _Y0),
+        ),
+    ),
+    "C": (((_X2, _Y2), (_X0, _Y2), (_X0, _Y0), (_X2, _Y0)),),
+    "D": (
+        (
+            (_X0, _Y0),
+            (_X0, _Y2),
+            (_X2 - 0.06, _Y2),
+            (_X2, _Y2 - 0.14),
+            (_X2, _Y0 + 0.14),
+            (_X2 - 0.06, _Y0),
+            (_X0, _Y0),
+        ),
+    ),
+    "E": (((_X2, _Y2), (_X0, _Y2), (_X0, _Y0), (_X2, _Y0)), ((_X0, _Y1), (_X2 - 0.09, _Y1))),
+    "F": (((_X2, _Y2), (_X0, _Y2), (_X0, _Y0)), ((_X0, _Y1), (_X2 - 0.09, _Y1))),
+    "G": (((_X2, _Y2), (_X0, _Y2), (_X0, _Y0), (_X2, _Y0), (_X2, _Y1), (_X1, _Y1)),),
+    "H": (((_X0, _Y0), (_X0, _Y2)), ((_X2, _Y0), (_X2, _Y2)), ((_X0, _Y1), (_X2, _Y1))),
+    "I": (((_X1, _Y0), (_X1, _Y2)), ((_X0, _Y2), (_X2, _Y2)), ((_X0, _Y0), (_X2, _Y0))),
+    "J": (((_X2, _Y2), (_X2, _Y0), (_X0, _Y0), (_X0, _Y0 + 0.18)),),
+    "K": (((_X0, _Y0), (_X0, _Y2)), ((_X2, _Y2), (_X0, _Y1)), ((_X0, _Y1), (_X2, _Y0))),
+    "L": (((_X0, _Y2), (_X0, _Y0), (_X2, _Y0)),),
+    "M": (((_X0, _Y0), (_X0, _Y2), (_X1, _Y1), (_X2, _Y2), (_X2, _Y0)),),
+    "N": (((_X0, _Y0), (_X0, _Y2), (_X2, _Y0), (_X2, _Y2)),),
+    "O": (((_X0, _Y0), (_X0, _Y2), (_X2, _Y2), (_X2, _Y0), (_X0, _Y0)),),
+    "P": (((_X0, _Y0), (_X0, _Y2), (_X2, _Y2), (_X2, _Y1), (_X0, _Y1)),),
+    "Q": (
+        ((_X0, _Y0), (_X0, _Y2), (_X2, _Y2), (_X2, _Y0), (_X0, _Y0)),
+        ((_X1, _Y0 + 0.16), (_X2 + 0.02, _Y0 - 0.06)),
+    ),
+    "R": (((_X0, _Y0), (_X0, _Y2), (_X2, _Y2), (_X2, _Y1), (_X0, _Y1), (_X2, _Y0)),),
+    "S": (((_X2, _Y2), (_X0, _Y2), (_X0, _Y1), (_X2, _Y1), (_X2, _Y0), (_X0, _Y0)),),
+    "T": (((_X0, _Y2), (_X2, _Y2)), ((_X1, _Y2), (_X1, _Y0))),
+    "U": (((_X0, _Y2), (_X0, _Y0), (_X2, _Y0), (_X2, _Y2)),),
+    "V": (((_X0, _Y2), (_X1, _Y0), (_X2, _Y2)),),
+    "W": (((_X0, _Y2), (_X0 + 0.08, _Y0), (_X1, _Y1), (_X2 - 0.08, _Y0), (_X2, _Y2)),),
+    "X": (((_X0, _Y2), (_X2, _Y0)), ((_X0, _Y0), (_X2, _Y2))),
+    "Y": (((_X0, _Y2), (_X1, _Y1), (_X2, _Y2)), ((_X1, _Y1), (_X1, _Y0))),
+    "Z": (((_X0, _Y2), (_X2, _Y2), (_X0, _Y0), (_X2, _Y0)),),
+    ".": (((_X1, _Y0), (_X1, _Y0 + 0.04)),),
+    ",": (((_X1, _Y0 + 0.06), (_X1 - 0.06, _Y0 - 0.08)),),
+    ":": (((_X1, _Y1 - 0.16), (_X1, _Y1 - 0.12)), ((_X1, _Y1 + 0.12), (_X1, _Y1 + 0.16))),
+    "%": (
+        ((_X0, _Y0), (_X2, _Y2)),
+        ((_X0, _Y2 - 0.14), (_X0 + 0.13, _Y2 - 0.14)),
+        ((_X2 - 0.13, _Y0 + 0.14), (_X2, _Y0 + 0.14)),
+    ),
+    "/": (((_X0, _Y0), (_X2, _Y2)),),
+    "-": (((_X0 + 0.04, _Y1), (_X2 - 0.04, _Y1)),),
+    "(": (((_X1 + 0.08, _Y2), (_X1 - 0.10, _Y1), (_X1 + 0.08, _Y0)),),
+    ")": (((_X1 - 0.08, _Y2), (_X1 + 0.10, _Y1), (_X1 - 0.08, _Y0)),),
+    "|": (((_X1, _Y0 - 0.04), (_X1, _Y2 + 0.04)),),
+}
+
+# Número de componentes conexas por glifo. **Se DECLARA y se VERIFICA contra el
+# render sano; no se deriva del contorno.** Dos bancos del panel midieron lo
+# contrario sobre fuentes distintas —en uno la derivación acierta 42/42, en el
+# otro discrepa en 5/40 incluso a 96 px—, luego es una propiedad de la fuente
+# concreta y no de la geometría. Es lo que consume el criterio A2.
+COMPONENTES: dict[str, int] = {
+    **{c: 1 for c in TRAZOS},
+    " ": 0,
+    ":": 2,
+    "%": 3,
+    "H": 1,
+    "I": 1,
+    "X": 1,
+    "Y": 1,
+    "A": 1,
+    "E": 1,
+    "F": 1,
+    "T": 1,
+}
+
+_ORDEN = tuple(sorted(TRAZOS))
+_INDICE = {c: i for i, c in enumerate(_ORDEN)}
+SIN_GLIFO = len(_ORDEN)  # centinela para caracteres fuera de la fuente
+
+
+def _segmentos(char: str) -> np.ndarray:
+    """Los trazos de un glifo como `(m, 4)`: x0, y0, x1, y1 en em."""
+    segs = [(p[0], p[1], q[0], q[1]) for poli in TRAZOS[char] for p, q in itertools.pairwise(poli)]
+    return np.asarray(segs, dtype=np.float64).reshape(-1, 4)
+
+
+def _centroide_analitico(char: str) -> tuple[float, float]:
+    """Centroide del trazo: media de los puntos medios ponderada por longitud.
+
+    **Es geometría cerrada sobre los datos de diseño**, y es lo que el criterio
+    A1 usa como referente. `pluma + avance/2` **no vale y no es cuestión de
+    umbral**: el panel lo midió sobre 12 cadenas del HUD a tres tamaños y con las
+    dos reglas de asignación posibles — cociente p50 0,56–0,99, **0 de 36 casos**
+    alcanzan el 2×, y en la mitad de las rondas **el texto corrupto puntúa mejor
+    que el correcto**. La causa es estructural: el centroide depende de la FORMA
+    del glifo y `avance/2` no sabe nada de ella.
+    """
+    s = _segmentos(char)
+    if len(s) == 0:
+        return (AVANCE * 0.5, ALTO_CAJA * 0.5)
+    medios = np.column_stack(((s[:, 0] + s[:, 2]) * 0.5, (s[:, 1] + s[:, 3]) * 0.5))
+    largos = np.hypot(s[:, 2] - s[:, 0], s[:, 3] - s[:, 1])
+    total = largos.sum()
+    if total <= 0.0:
+        return (float(medios[:, 0].mean()), float(medios[:, 1].mean()))
+    return (
+        (medios[:, 0] * largos).sum() / total,
+        (medios[:, 1] * largos).sum() / total,
+    )
+
+
+class Fuente:
+    """Trazos, métricas y atlas. Sin GPU, sin assets, sin dependencias nuevas."""
+
+    __slots__ = ("avance", "caja", "centroides", "componentes", "n_glifos", "orden")
+
+    def __init__(self) -> None:
+        self.orden = _ORDEN
+        self.n_glifos = len(_ORDEN)
+        self.avance = AVANCE
+        # Caja del glifo, en em, relativa a la pluma. **Es la regla de asignación
+        # de tinta a glifo del criterio A1**, y no es un detalle: con la banda
+        # [pluma, pluma+avance) el suelo del nulo es 3,06–6,16 px y el criterio
+        # caza 5 de 12; con la caja, 0,70–0,78 px y caza 12 de 12 con margen de
+        # 7,8× a 16,2×. Las cajas de glifos contiguos no se solapan (0,646 em
+        # contra 0,714 de avance).
+        self.caja = (0.0, 0.0, ANCHO_CAJA, ALTO_CAJA)
+        self.centroides = np.array([_centroide_analitico(c) for c in _ORDEN], dtype=np.float64)
+        self.componentes = np.array([COMPONENTES[c] for c in _ORDEN], dtype=np.int32)
+
+    def indices(self, texto: str) -> np.ndarray:
+        """Índices de glifo de una cadena. Fuera de la fuente → `SIN_GLIFO`."""
+        return np.array([_INDICE.get(c, SIN_GLIFO) for c in texto], dtype=np.int32)
+
+    def componentes_de(self, texto: str) -> int:
+        """Suma de componentes declaradas. Es el referente del criterio A2.
+
+        Contar «glifos no vacíos» **lo falla un render perfecto** en cuanto la
+        cadena lleva `:` o `%`, que es exactamente lo que un HUD lleva: medido,
+        6 de 6 cadenas a 16, 24, 32 y 48 px.
+        """
+        return int(sum(COMPONENTES.get(c, 0) for c in texto))
+
+    def centroide_de(self, texto: str) -> np.ndarray:
+        """Centroide esperado de cada glifo con tinta, en em desde el origen."""
+        salida = []
+        for i, c in enumerate(texto):
+            if COMPONENTES.get(c, 0) == 0:
+                continue
+            cx, cy = _centroide_analitico(c)
+            salida.append((i * AVANCE + cx, cy))
+        return np.asarray(salida, dtype=np.float64).reshape(-1, 2)
+
+    # -- atlas ---------------------------------------------------------------
+
+    def construir_atlas(self, celda_px: int, *, columnas: int = 8, rango_em: float = 0.14) -> dict:
+        """Atlas de campo de distancias con signo. **Se construye UNA vez.**
+
+        Devuelve un `ndarray` uint8 y sus datos de disposición. No nombra
+        `TextureFormat` a propósito: ese enum vive en L0 y quien lo elige es la
+        feature de L3.
+
+        `rango_em` es la banda de distancia que el byte codifica. Fuera de ella
+        satura, que es lo correcto: solo importa el entorno del borde.
+        """
+        if celda_px < 4:
+            raise ValueError(f"celda_px={celda_px}: demasiado pequeña para rasterizar")
+        filas = (self.n_glifos + columnas - 1) // columnas
+        alto, ancho = filas * celda_px, columnas * celda_px
+        atlas = np.zeros((alto, ancho), dtype=np.uint8)
+
+        # Muestreo en el CENTRO del píxel, en coordenadas em de la celda.
+        t = (np.arange(celda_px, dtype=np.float64) + 0.5) / celda_px
+        ex = t * AVANCE
+        ey = (1.0 - t) * AVANCE  # y hacia arriba; la fila 0 es la parte alta
+        gx, gy = np.meshgrid(ex, ey)
+        px = gx.ravel()
+        py = gy.ravel()
+
+        for k, char in enumerate(_ORDEN):
+            s = _segmentos(char)
+            if len(s) == 0:
+                d = np.full(px.shape, rango_em * 4.0)
+            else:
+                d = _distancia_a_segmentos(px, py, s)
+            sdf = (ANCHURA_TRAZO * 0.5) - d
+            byte = np.clip(0.5 + sdf / (2.0 * rango_em), 0.0, 1.0) * 255.0
+            r, c = divmod(k, columnas)
+            atlas[r * celda_px : (r + 1) * celda_px, c * celda_px : (c + 1) * celda_px] = (
+                byte.reshape(celda_px, celda_px).astype(np.uint8)
+            )
+        return {
+            "atlas": atlas,
+            "celda_px": celda_px,
+            "columnas": columnas,
+            "filas": filas,
+            "rango_em": rango_em,
+            "n_glifos": self.n_glifos,
+        }
+
+    def rasterizar(self, texto: str, px_em: int, *, margen: int = 2) -> np.ndarray:
+        """Cobertura de una cadena, en CPU. Para tests y para el arnés.
+
+        Es el mismo camino de distancias que el atlas, así que **no sirve como
+        verificador del criterio A**: compartiría código con lo verificado, que
+        es exactamente la trampa que la Fase 8 pagó dos veces.
+        """
+        n = len(texto)
+        ancho = round(n * AVANCE * px_em) + 2 * margen
+        alto = round(ALTO_CAJA * px_em) + 2 * margen
+        img = np.zeros((alto, ancho), dtype=np.float64)
+        xs = (np.arange(ancho, dtype=np.float64) + 0.5 - margen) / px_em
+        ys = (alto - margen - 0.5 - np.arange(alto, dtype=np.float64)) / px_em
+        gx, gy = np.meshgrid(xs, ys)
+        # Anchura de trazo con suelo de 1,0 px: sin él, a 8 px seis glifos
+        # (E F H I L T) nunca alcanzan cobertura 0,5 (máximo medido 0,459).
+        semi = max(ANCHURA_TRAZO * 0.5, 0.5 / px_em)
+        for i, c in enumerate(texto):
+            s = _segmentos(c) if c in TRAZOS else np.zeros((0, 4))
+            if len(s) == 0:
+                continue
+            s = s.copy()
+            s[:, 0] += i * AVANCE
+            s[:, 2] += i * AVANCE
+            d = _distancia_a_segmentos(gx.ravel(), gy.ravel(), s).reshape(alto, ancho)
+            np.maximum(img, np.clip(0.5 + (semi - d) * px_em, 0.0, 1.0), out=img)
+        return img
+
+
+def _distancia_a_segmentos(px: np.ndarray, py: np.ndarray, segs: np.ndarray) -> np.ndarray:
+    """Distancia mínima de cada punto a cualquier segmento. Vectorizado."""
+    ax, ay, bx, by = segs[:, 0], segs[:, 1], segs[:, 2], segs[:, 3]
+    vx, vy = bx - ax, by - ay
+    largo2 = vx * vx + vy * vy
+    largo2 = np.where(largo2 > 1e-18, largo2, 1e-18)
+    wx = px[:, None] - ax[None, :]
+    wy = py[:, None] - ay[None, :]
+    t = np.clip((wx * vx[None, :] + wy * vy[None, :]) / largo2[None, :], 0.0, 1.0)
+    dx = wx - t * vx[None, :]
+    dy = wy - t * vy[None, :]
+    return np.sqrt(dx * dx + dy * dy).min(axis=1)
