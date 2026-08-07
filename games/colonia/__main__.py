@@ -137,7 +137,38 @@ def _pct(muestras, q: float) -> float:
     return float(np.percentile(np.asarray(muestras, dtype=np.float64), q))
 
 
-def _suelo_de_plataforma(n: int, objetivo_ms: float) -> dict:
+def publicabilidad(margen_ms: float, cola_p10: float, cola_p90: float, convergio: bool) -> dict:
+    """¿Se puede publicar el p99 del motor? **Función pura, para poder probarla.**
+
+    La regla anterior comparaba el margen contra UNA cola del suelo y emitía un
+    booleano. La revisión adversarial de la Fase 6b lo midió en **2 de 21**
+    corridas contra el «0 de 6» que el informe publicaba: no era un resultado,
+    era la dispersión del listón, que dispersa **3,6 veces más que la señal** que
+    arbitra. Y no había un solo test sobre los dos campos que deciden el
+    veredicto.
+
+    Ahora el veredicto se evalúa con la cola **p10** y con la **p90** del suelo, y
+    solo se emite si las dos coinciden. Si cambia según qué bloque tocó, no hay
+    veredicto: `None` y el motivo. Un criterio que depende de la moneda no es un
+    criterio.
+    """
+    con_p10 = margen_ms > cola_p10
+    con_p90 = margen_ms > cola_p90
+    estable = bool(con_p10 == con_p90 and convergio)
+    if not convergio:
+        motivo = "la calibración del suelo no convergió"
+    elif not estable:
+        motivo = f"el veredicto cambia entre cola p10 ({cola_p10}) y p90 ({cola_p90}) del suelo"
+    else:
+        motivo = "estable"
+    return {
+        "p99_publicable": bool(con_p90) if estable else None,
+        "p99_publicable_estable": estable,
+        "p99_publicable_motivo": motivo,
+    }
+
+
+def _suelo_de_plataforma(n: int, objetivo_ms: float, *, bloques: int = 6) -> dict:
     """Cola de la plataforma con carga de coste CONSTANTE y sin motor.
 
     Existe porque el panel de la Fase 6b midió que **el p99 absoluto de esta
@@ -175,26 +206,58 @@ def _suelo_de_plataforma(n: int, objetivo_ms: float) -> dict:
             np.add(b, np.float32(1.0), out=a)
         return (time.perf_counter() - t0) * 1e3
 
+    # BIDIRECCIONAL. La versión anterior solo sabía SUBIR --cortaba en
+    # `coste >= objetivo*0,9` y el paso era siempre creciente-- así que un
+    # sobrepaso no tenía vuelta: apuntando a 4,02 ms consiguió 6,81 y se quedó
+    # ahí. Ahora hay banda por los dos lados y se publica si convergió.
     iters = 12
+    convergio = objetivo_ms <= 0.0
+    coste = 0.0
     if objetivo_ms > 0.0:
-        for _ in range(6):  # cota: la calibración no puede ser un bucle abierto
+        for _ in range(10):
             coste = statistics.median([bloque(iters) for _ in range(15)])
-            if coste >= objetivo_ms * 0.9 or iters > 4096:
+            razon = coste / max(objetivo_ms, 1e-9)
+            if 0.9 <= razon <= 1.1:
+                convergio = True
                 break
-            iters = max(iters + 1, int(iters * min(objetivo_ms / max(coste, 1e-9), 8.0)))
+            siguiente = round(iters / max(razon, 1e-9))
+            siguiente = min(max(siguiente, 1), 8192)
+            if siguiente == iters:
+                break
+            iters = siguiente
 
-    muestras = [bloque(iters) for _ in range(n)]
+    # El suelo se mide en BLOQUES, no de una vez. El veredicto lo decidía una
+    # sola calibración, y el `cola_suelo` que sirve de listón dispersa 5,39x
+    # contra 1,50x del motor: 3,6 veces más que la señal que arbitra. Con
+    # bloques se puede publicar la dispersión del propio listón y exigir que el
+    # veredicto no dependa de qué bloque tocó.
+    por_bloque = []
+    muestras: list[float] = []
+    tam = max(n // bloques, 8)
+    for _ in range(bloques):
+        m = [bloque(iters) for _ in range(tam)]
+        muestras += m
+        por_bloque.append((statistics.median(m), _pct(m, 99)))
     p50 = statistics.median(muestras)
+    p99s = [x[1] for x in por_bloque]
+    colas = [x[1] - x[0] for x in por_bloque]
     return {
         "suelo_p50_ms": round(p50, 4),
         "suelo_p99_ms": round(_pct(muestras, 99), 4),
         "suelo_p99_sobre_p50": round(_pct(muestras, 99) / max(p50, 1e-9), 2),
-        "suelo_frames": n,
+        "suelo_frames": len(muestras),
+        "suelo_bloques": bloques,
         "suelo_iteraciones": iters,
         "suelo_p50_objetivo_ms": round(objetivo_ms, 4),
+        "suelo_calibracion_convergio": convergio,
         # Si esto se aleja de 1, el suelo NO está emparejado con el frame y su
         # p99 no es comparable con el del motor. Se publica, no se esconde.
         "suelo_ajuste": round(p50 / max(objetivo_ms, 1e-9), 3) if objetivo_ms > 0 else None,
+        # La dispersión DEL LISTÓN. Sin esto, el booleano de publicabilidad es
+        # una moneda y nadie puede verlo.
+        "suelo_cola_p10_p50_p90_ms": [round(_pct(colas, q), 4) for q in (10, 50, 90)],
+        "suelo_p99_por_bloque_ms": [round(x, 4) for x in p99s],
+        "suelo_cola_dispersion": round(max(colas) / max(min(colas), 1e-9), 2),
     }
 
 
@@ -475,7 +538,16 @@ def main() -> dict:
         margen = resultado["python_total_p99_ms"] - resultado["suelo_p99_ms"]
         cola_suelo = resultado["suelo_p99_ms"] - resultado["suelo_p50_ms"]
         resultado["p99_sobre_suelo_ms"] = round(margen, 4)
-        resultado["p99_publicable"] = bool(margen > cola_suelo)
+        # El booleano NO se emite si depende de qué bloque del suelo tocó. La
+        # revisión adversarial de la 6b midió el veredicto anterior en 2 de 21
+        # corridas contra el «0 de 6» publicado: no era un resultado, era la
+        # dispersión del listón. Ahora se evalúa con la cola p10 y con la p90 y
+        # solo se publica si las dos coinciden; si no, `None` y el motivo.
+        p10, _, p90 = resultado["suelo_cola_p10_p50_p90_ms"]
+        resultado.update(
+            publicabilidad(margen, p10, p90, resultado["suelo_calibracion_convergio"])
+        )
+        resultado["cola_suelo_ms"] = round(cola_suelo, 4)
     finally:
         engine.close()
     return resultado

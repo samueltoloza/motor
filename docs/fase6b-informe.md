@@ -377,11 +377,35 @@ atado a la clase de fallo que su documentación reclama.
 | `s13_cierre.py` | la Fase 7 encendió la física y el banco no se enteró: medía otro motor y el barrido da hoy `escalas_que_cumplen = []` | pasa `--sin-fisica`, con el checksum que lo demuestra (12.708 / 3.177,0 idéntico al árbol de cierre) |
 | ROADMAP y CHANGELOG | **publicaban los dos críticos ya retractados**, y el CHANGELOG viaja en el sdist | retractados donde se leen, no solo aquí |
 
-**Lo que NO se ha rehecho, y por qué.** El **criterio D** requiere corridas con
-ventana para volver a medirse y su veredicto de cabecera —«p99 no publicable en 6
-de 6»— sale TRUE en **2 de 21** hoy: no es determinista y el listón dispersa 3,6
-veces más que la señal. **Queda retirado de facto**: la cifra de este informe no
-debe citarse hasta rehacerlo con el calibrador arreglado y los estados térmicos
-emparejados. El **criterio E** sigue fallado, pero por una causa distinta de la
+**El criterio D, rehecho.** Su aparato tenía tres defectos y los tres están
+corregidos:
+
+- El **calibrador solo sabía subir** —cortaba en `coste >= objetivo*0,9` y el
+  paso era siempre creciente—, así que un sobrepaso no tenía vuelta: apuntando a
+  4,02 ms consiguió 6,81 y se quedó ahí. Ahora es **bidireccional**, con banda por
+  los dos lados, y publica `suelo_calibracion_convergio`.
+- El listón se medía **de una vez**, y `cola_suelo` dispersa 5,39× contra 1,50×
+  del motor: 3,6 veces más que la señal que arbitra. Ahora el suelo se mide en
+  **seis bloques** y se publica la dispersión del propio listón
+  (`suelo_cola_p10_p50_p90_ms`, `suelo_cola_dispersion`).
+- El veredicto era **un booleano contra una sola cola**. Ahora se evalúa con la
+  cola **p10** y con la **p90**, y **solo se emite si las dos coinciden**. Si
+  cambia según qué bloque tocó, no hay veredicto: `None` y el motivo.
+
+Medido en tres corridas headless de 800 agentes tras el arreglo: el calibrador
+converge en las tres (ajuste 0,847 / 0,999 / 1,068), y el veredicto sale **`None`
+en dos de las tres** porque cambia entre la cola p10 y la p90. **Ese es el
+resultado correcto**: la regla ahora se niega a arbitrar cuando el listón no lo
+aguanta, en vez de emitir una moneda. La corrida estable dio `False`, que es la
+dirección que el informe publicaba.
+
+Lo que **ya no se sostiene** es la cifra de cabecera «el p99 del motor NO es
+publicable en 6 de 6 corridas»: con el instrumento arreglado, la mayoría de las
+corridas **no permiten emitir veredicto**. No debe citarse.
+
+Y ahora hay **cuatro tests** sobre la regla —antes no había ninguno—, sobre una
+función pura extraída a propósito para poder probarla.
+
+**Lo que NO se ha rehecho.** El **criterio E** sigue fallado, pero por una causa distinta de la
 publicada: la regla es **anticonvergente** —potencia 85,8 % con `n`=2 y 0,1 % con
 `n`=50— así que ni más rondas ni mejor control térmico lo arreglarían.
