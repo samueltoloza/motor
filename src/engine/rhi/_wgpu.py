@@ -1124,6 +1124,18 @@ class WgpuGraphicsContext(GraphicsContext):
         )
         return memoryview(data)
 
+    @property
+    def surface_size(self) -> tuple[int, int]:
+        """Tamano actual de la superficie, en pixeles.
+
+        Existe porque un overlay que dibuja en coordenadas de pantalla necesita
+        saber cuando la ventana cambia de tamano. Sin esto, el HUD de la Fase 9
+        se deformaba en silencio al redimensionar --framebuffer 1280x720 ->
+        1370x749 con el uniforme clavado en 1280x720, o sea con RELACION DE
+        ASPECTO distinta-- y la unica alternativa era leer `_size` desde L3.
+        """
+        return self._size
+
     def resize(self, width: int, height: int) -> None:
         self._check_open()
         # Se registra siempre (incluida la minimización a 0x0, que suspende

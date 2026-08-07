@@ -83,17 +83,14 @@ TRAZOS: dict[str, tuple[tuple[tuple[float, float], ...], ...]] = {
         ((_X0, _Y0), (_X1, _Y2), (_X2, _Y0)),
         ((_X0 + 0.09, _Y1 - 0.05), (_X2 - 0.09, _Y1 - 0.05)),
     ),
+    # La barra central se recorria DOS VECES --ida y vuelta-- dentro de una sola
+    # polilinea. El segmento duplicado contaba doble en las TRES metricas
+    # analiticas (area, centroide y perfil) y disparaba A3 al 89 % del umbral
+    # contra texto SANO en cuanto una etiqueta llevase esta letra. Partida en dos
+    # trazos abiertos, la barra queda una sola vez.
     "B": (
-        (
-            (_X0, _Y0),
-            (_X0, _Y2),
-            (_X2, _Y2),
-            (_X2, _Y1),
-            (_X0, _Y1),
-            (_X2, _Y1),
-            (_X2, _Y0),
-            (_X0, _Y0),
-        ),
+        ((_X0, _Y0), (_X0, _Y2), (_X2, _Y2), (_X2, _Y1), (_X0, _Y1)),
+        ((_X2, _Y1), (_X2, _Y0), (_X0, _Y0)),
     ),
     "C": (((_X2, _Y2), (_X0, _Y2), (_X0, _Y0), (_X2, _Y0)),),
     "D": (

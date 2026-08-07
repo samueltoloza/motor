@@ -142,6 +142,7 @@ class TextOverlayFeature(RenderFeature):
         "alto",
         "ancho",
         "color",
+        "descartes",
         "generaciones_atlas",
         "instances",
         "instancias",
@@ -181,6 +182,12 @@ class TextOverlayFeature(RenderFeature):
         # (iii) de esta fase, «abrio el pase y no emitio nada», quedaba
         # indistinguible de un HUD sano en el JSON.
         self.instances = 0
+        # Etiquetas y rectangulos que NO se emitieron por falta de capacidad.
+        # `label()` hacia `return` en silencio: 150 etiquetas de 40 glifos daban
+        # 102 aceptadas y 48 PERDIDAS sin excepcion, sin log y sin contador. La
+        # condicion es hoy inalcanzable --el HUD entregado ocupa 30 de 4.096--
+        # pero un HUD que se desborda tiene que decirlo, no encogerse.
+        self.descartes = 0
         # Contador del criterio E. `regeneraciones == 0` lo satisface un atlas
         # que no se construye NUNCA, y ese sistema entrega texto invisible; el
         # observable correcto es «se construyo exactamente una vez».
@@ -260,6 +267,7 @@ class TextOverlayFeature(RenderFeature):
     def panel_rect(self, x: float, y: float, ancho: float, alto: float) -> None:
         """Encola un rectangulo sólido. Va ANTES que el texto que lo pisa."""
         if self._n >= self._cap:
+            self.descartes += 1
             return
         self._inst[self._n] = (x, y, ancho, alto, PANEL, 0.0, 0.0, 0.0)
         self._n += 1
@@ -276,7 +284,10 @@ class TextOverlayFeature(RenderFeature):
         tinta = ~np.isin(idx, self._fuente.sin_tinta)
         idx, pluma = idx[tinta], pluma[tinta]
         n = len(idx)
-        if n == 0 or self._n + n > self._cap:
+        if n == 0:
+            return
+        if self._n + n > self._cap:
+            self.descartes += 1
             return
         avance = self._fuente.avance * self.px_em
         destino = self._inst[self._n : self._n + n]
@@ -299,6 +310,12 @@ class TextOverlayFeature(RenderFeature):
         """El `flush()`: una escritura del buffer entero, una vez por frame."""
         gfx = self._gfx
         info = self._atlas_info
+        # La ventana puede haber cambiado de tamano desde el frame anterior.
+        # `ancho`/`alto` solo se escribian en __init__, y con `resizable` activo
+        # por defecto el HUD se estiraba con otra relacion de aspecto sin aviso.
+        tam = getattr(gfx, "surface_size", None)
+        if tam is not None and tuple(tam) != (self.ancho, self.alto) and 0 not in tuple(tam):
+            self.ancho, self.alto = int(tam[0]), int(tam[1])
         self._cfg[0] = self.ancho
         self._cfg[1] = self.alto
         self._cfg[4] = info["celda_px"]

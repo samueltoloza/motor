@@ -27,6 +27,7 @@ import numpy as np
 from engine.core import EngineConfig, GcPolicy, RunMode, configure_logging
 from engine.ecs import World
 from engine.runtime import Engine
+from engine.text import Fuente
 from games.colonia import gameplay as g
 
 AGENTES = int(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else 20_000
@@ -479,19 +480,32 @@ HUD_INTERLINEA = 1.15
 # emita quad, asi que el primer digito cae en la celda 4.
 HUD_CELDA_DIGITOS = 4
 HUD_DIGITOS = 6
+# Avance de la fuente, en em. Se lee de la tabla de metricas, no se copia.
+HUD_AVANCE = Fuente().avance
 
 
 def _componer_hud(hud, recolecciones: int, sim_ms: float, agentes: int) -> None:
     """Encola el HUD. **Solo encola**: el unico flush es el `extract` del motor."""
     x, y = HUD_ORIGEN
     paso = hud.px_em * HUD_INTERLINEA
+    lineas = (
+        f"REC {recolecciones:06d}",
+        f"SIM {sim_ms:5.2f} MS",
+        f"AGENTES {agentes}",
+    )
     hud.limpiar()
-    hud.panel_rect(x - 8.0, y - 8.0, hud.px_em * 11.0, paso * 3.0 + 16.0)
+    # El ancho sale de la linea MAS LARGA, no de un 11 fijo. Con el 11 y la
+    # configuracion por defecto del slice --20.000 agentes, o sea 13 celdas-- el
+    # texto se salia +12,32 px del panel, y ahi fuera lo que se pinta es TINTA
+    # sobre la escena: la RHI no mezcla alfa, asi que «el panel contiene al
+    # texto» es invariante de CORRECCION, no de estetica. El banco usaba
+    # 'AGENTES 1000' en sus tres funciones y nunca piso el caso por defecto.
+    celdas = max(len(t) for t in lineas)
+    hud.panel_rect(x - 8.0, y - 8.0, hud.px_em * HUD_AVANCE * celdas + 16.0, paso * 3.0 + 16.0)
     # Ancho fijo y con ceros: el criterio G decodifica esta linea de la imagen y
     # necesita saber en que celda empieza cada digito sin medir la cadena.
-    hud.label(x, y, f"REC {recolecciones:06d}")
-    hud.label(x, y + paso, f"SIM {sim_ms:5.2f} MS")
-    hud.label(x, y + 2.0 * paso, f"AGENTES {agentes}")
+    for k, linea in enumerate(lineas):
+        hud.label(x, y + k * paso, linea)
 
 
 class _CapturaHud:

@@ -131,6 +131,72 @@ class TestGeometriaDeLaFuente:
             assert clave not in vistos, f"{c!r} tiene la misma geometría que {vistos[clave]!r}"
             vistos[clave] = c
 
+    def test_ningun_glifo_recorre_un_segmento_dos_veces(self) -> None:
+        """La `B` recorría su barra central **dos veces** —ida y vuelta dentro de
+        una sola polilínea—. El segmento duplicado contaba doble en las tres
+        métricas analíticas (área, centroide y perfil) y disparaba A3 al 89 % del
+        umbral contra texto **sano** en cuanto una etiqueta llevase esa letra."""
+        for c in fmod._ORDEN:
+            if not fmod.TRAZOS.get(c):
+                continue
+            seg = fmod._segmentos(c).tolist()
+            sin_orientar = {tuple(sorted([tuple(x[:2]), tuple(x[2:])])) for x in seg}
+            assert len(sin_orientar) == len(seg), f"{c!r} repite {len(seg) - len(sin_orientar)}"
+
+    def test_el_panel_del_hud_cubre_su_texto(self) -> None:
+        """La RHI no mezcla alfa: el texto se compone **contra el panel opaco**,
+        así que «el panel contiene al texto» es invariante de CORRECCIÓN, no de
+        estética. Con el ancho fijo de 11 celdas y la configuración por defecto
+        del slice —20.000 agentes, 13 celdas— el texto se salía +12,32 px, y ahí
+        fuera lo que se pinta es tinta sobre la escena."""
+        # `__main__.py` del slice parsea `sys.argv` AL IMPORTAR, asi que
+        # importarlo desde pytest revienta con el nombre del fichero de test.
+        # Queda anotado como acoplamiento: la configuracion deberia leerse en
+        # `main()`, no en el modulo.
+        import sys
+
+        guardado = sys.argv
+        sys.argv = ["colonia"]
+        try:
+            from games.colonia.__main__ import (
+                HUD_AVANCE,
+                HUD_INTERLINEA,
+                HUD_ORIGEN,
+                _componer_hud,
+            )
+        finally:
+            sys.argv = guardado
+
+        class _Espia:
+            px_em = 24
+
+            def __init__(self):
+                self.paneles = []
+                self.etiquetas = []
+
+            def limpiar(self):
+                self.paneles.clear()
+                self.etiquetas.clear()
+
+            def panel_rect(self, x, y, ancho, alto):
+                self.paneles.append((x, y, ancho, alto))
+
+            def label(self, x, y, texto):
+                self.etiquetas.append((x, y, texto))
+
+        for agentes in (1_000, 20_000, 1_000_000):
+            h = _Espia()
+            _componer_hud(h, 123456, 1.07, agentes)
+            px, py, pw, ph = h.paneles[0]
+            for x, y, texto in h.etiquetas:
+                derecha = x + len(texto) * HUD_AVANCE * h.px_em
+                assert derecha <= px + pw + 1e-9, (
+                    f"con {agentes} agentes, {texto!r} llega a {derecha:.2f} px y el panel "
+                    f"acaba en {px + pw:.2f}"
+                )
+                assert y + h.px_em * HUD_INTERLINEA <= py + ph + 1e-9
+            assert (px, py) <= HUD_ORIGEN
+
     def test_la_caja_es_superconjunto_de_todos_los_glifos(self) -> None:
         """La caja estaba **declarada a ojo** en (0, 0, 0,646, 0,700) y la tinta
         real ocupa 0,655 × 0,775: recortaba media anchura de trazo por tres

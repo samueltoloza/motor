@@ -110,8 +110,15 @@ def bloque() -> dict:
         window_config=None,
         headless=True,
     )
-    for sistema in (g.necesidades, g.decidir, g.asignar_objetivos, g.mover, g.colisionar,
-                    g.recolectar, g.colorear):
+    for sistema in (
+        g.necesidades,
+        g.decidir,
+        g.asignar_objetivos,
+        g.mover,
+        g.colisionar,
+        g.recolectar,
+        g.colorear,
+    ):
         engine.add_system(sistema)
     # El programador de rebanadas es un SINGLETON de modulo creado al importar:
     # su cursor sobrevive de un bloque al siguiente, asi que el bloque 2 no
@@ -173,9 +180,12 @@ def main() -> dict:
         b = bloque()
         b["t_s"] = round(time.perf_counter() - t0, 1)
         bloques.append(b)
-        print(f"  bloque {len(bloques):3d} t={b['t_s']:7.1f}s "
-              f"sim {b['sim_p50_ms']:.4f} total {b['total_p50_ms']:.4f} "
-              f"sonda {b['sonda_ms']:.5f}", flush=True)
+        print(
+            f"  bloque {len(bloques):3d} t={b['t_s']:7.1f}s "
+            f"sim {b['sim_p50_ms']:.4f} total {b['total_p50_ms']:.4f} "
+            f"sonda {b['sonda_ms']:.5f}",
+            flush=True,
+        )
     sonda_despues = sonda()
 
     sims = [b["sim_p50_ms"] for b in bloques]

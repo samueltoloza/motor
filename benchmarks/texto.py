@@ -29,6 +29,20 @@ from engine.runtime import Engine
 from engine.text import Fuente
 from engine.text import fuente as fmod
 
+# Contador REAL de atlas construidos, de cualquier `Fuente`. El criterio E leia
+# `generaciones_atlas` de un overlay, que vale 1 por construccion porque el motor
+# llama a `build()` una vez por feature: no podia fallar.
+ATLAS_CONSTRUIDOS: list[int] = []
+_construir_original = Fuente.construir_atlas
+
+
+def _construir_contando(self, celda_px, **kw):
+    ATLAS_CONSTRUIDOS.append(celda_px)
+    return _construir_original(self, celda_px, **kw)
+
+
+Fuente.construir_atlas = _construir_contando
+
 ANCHO, ALTO = 1280, 720
 PX_EM = 24
 ORIGEN = (16.0, 12.0)
@@ -339,12 +353,86 @@ def criterio_d(arnes: Arnes) -> dict:
 # -- criterio E ---------------------------------------------------------------
 
 
-def criterio_e(arnes: Arnes) -> dict:
-    atlas = arnes.fuente.construir_atlas(32)["atlas"]
+def criterio_e(arnes: Arnes, construidos_al_montar: int) -> dict:
+    """Cuenta los atlas que se construyen DE VERDAD, y dibuja los tres cuerpos.
+
+    `generaciones_atlas` de un overlay vale 1 por construccion. El observable
+    honrado es: cuantas veces se llamo a `construir_atlas` mientras se dibujaban
+    los tres cuerpos, y si el mismo atlas sirve para los tres.
+    """
+    antes = len(ATLAS_CONSTRUIDOS)
+    for px in (16, 24, 32):
+        arnes.hud.px_em = px
+        arnes.frame(
+            lambda h: (
+                h.limpiar(),
+                h.panel_rect(0, 0, ANCHO, ALTO),
+                h.label(*ORIGEN, "REC 000123"),
+            ),
+            leer=False,
+        )
+    arnes.hud.px_em = PX_EM
+    durante = len(ATLAS_CONSTRUIDOS) - antes
+    atlas = _construir_original(arnes.fuente, 32)["atlas"]
+    tinta = float((atlas > 127).mean())
     return {
-        "generaciones_de_atlas": arnes.hud.generaciones_atlas,
-        "fraccion_de_tinta_del_atlas": round(float((atlas > 127).mean()), 6),
-        "cumple": arnes.hud.generaciones_atlas == 1 and float((atlas > 127).mean()) > 0.0,
+        "atlas_construidos_al_montar": construidos_al_montar,
+        "atlas_construidos_al_dibujar_tres_cuerpos": durante,
+        "generaciones_de_atlas_del_overlay": arnes.hud.generaciones_atlas,
+        "fraccion_de_tinta_del_atlas": round(tinta, 6),
+        "cumple": construidos_al_montar == 1 and durante == 0 and tinta > 0.0,
+    }
+
+
+# -- criterio A (barrido) -----------------------------------------------------
+
+
+def criterio_a_barrido(arnes: Arnes) -> dict:
+    """El barrido que el informe afirmaba y el repositorio no podia producir.
+
+    Las siete llamadas a `criterio_a()` del repositorio usaban la MISMA cadena,
+    `'SIM 1.07 MS'`, que tiene 9 componentes. El informe publicaba «3 cadenas x 3
+    cuerpos» y «9/9 y 12/12»: ninguna de las dos cosas era ejecutable. Aqui se
+    barren tres cadenas de conteo distinto por tres cuerpos.
+    """
+    f = arnes.fuente
+    filas = []
+    for texto in ("SIM 1.07 MS", "FPS 60 | 100%", "AGENTES 20000"):
+        for px in (16, 24, 32):
+            arnes.hud.px_em = px
+            img, _, _ = arnes.frame(
+                lambda h, t=texto: (
+                    h.limpiar(),
+                    h.panel_rect(0, 0, ANCHO, ALTO),
+                    h.label(*ORIGEN, t),
+                )
+            )
+            r = criterio_a(img, texto, f, origen_px=ORIGEN, px_em=px)
+            filas.append(
+                {
+                    "texto": texto,
+                    "px_em": px,
+                    "a1_px": round(r["a1_px"], 4),
+                    "a1_p50_px": round(r["a1_p50_px"], 4),
+                    "a2_manchas": r["a2_manchas"],
+                    "a2_esperadas": r["a2_esperadas"],
+                    "a2_ok": r["a2_ok"],
+                    "a3_masa": round(r["a3_masa"], 4),
+                    "a3_cociente_mediano": round(r["a3_cociente_mediano"], 4),
+                }
+            )
+    arnes.hud.px_em = PX_EM
+    a1 = [x["a1_px"] for x in filas]
+    a3 = [x["a3_masa"] for x in filas]
+    return {
+        "filas": filas,
+        "cadenas": 3,
+        "cuerpos": 3,
+        "conteos_de_componentes": sorted({x["a2_esperadas"] for x in filas}),
+        "a1_max_px": round(max(a1), 4),
+        "a1_p50_px": round(float(np.median(a1)), 4),
+        "a3_max": round(max(a3), 4),
+        "a2_todas_ok": all(x["a2_ok"] for x in filas),
     }
 
 
@@ -470,12 +558,14 @@ def main() -> dict:
     configure_logging()
     arnes = Arnes()
     try:
+        construidos_al_montar = len(ATLAS_CONSTRUIDOS)
         salida = {
             "adaptador": arnes.engine.gfx.adapter.name,
             "px_em": PX_EM,
             "estado_termico": "no controlado; portatil pasivo",
+            "A": criterio_a_barrido(arnes),
             "B": criterio_b(arnes),
-            "E": criterio_e(arnes),
+            "E": criterio_e(arnes, construidos_al_montar),
             "F": criterio_f(arnes),
             "G_saboteadores": saboteadores_g(arnes),
             "D": criterio_d(arnes),

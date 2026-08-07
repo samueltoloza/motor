@@ -29,28 +29,45 @@ pasiva. Estado térmico: **no controlado** salvo donde se dice lo contrario.
 
 | # | Criterio | Medido | ¿Cumple? |
 |---|---|---|---|
-| **A1** | Texto donde dice la métrica | máx **0,69–0,91 px** sobre 3 cadenas × 3 cuerpos | **Sí** |
-| **A2** | Las piezas que dice la fuente | 9/9 y 12/12 a 16, 24 y 32 px/em | **Sí** |
-| **A3** | *(añadido, ver §4)* masa de tinta | nulo **0,048–0,090** | **Sí** |
+| **A1** | Texto donde dice la métrica | máx **0,9089 px** sobre 3 cadenas × 3 cuerpos | **Sí** *(rehecho)* |
+| **A2** | Las piezas que dice la fuente | **9/9 y 12/12**, las 9 filas | **Sí** *(rehecho)* |
+| **A3** | *(añadido, ver §4)* masa de tinta | máx **0,0984** | **Sí** *(rehecho)* |
 | **B** | Un draw, no uno por glifo | draws **1** a 10/100/1.000 glifos | **Sí** |
 | **C** | El coste cabe en «resto» | sobrecoste pareado **0,3058 ms** p50 | **Sí** *(rehecho)* |
 | **D** | Asignación bajo techo | pico **4.242 B** p50, máx 11.637 B | **Sí** |
-| **E** | El atlas se construye una vez | **1** generación, tinta del atlas 0,1596 | **Sí** |
+| **E** | El atlas se construye una vez | **1** al montar, **0** al dibujar tres cuerpos | **Sí** *(rehecho)* |
 | **F** | El instrumento nace con su sabotaje | tres corrupciones, cazadas | **Sí** |
-| **G** | El slice lo usa y se lee | 600 frames, 301 valores, **0 desajustes** | **Sí** |
+| **G** | El slice lo usa y se lee | 600 frames, 301 valores, **0 desajustes**; ON/OFF 0,5208 ms | **Sí** *(rehecho)* |
 | **H** | Línea base en frío | **la puerta falla en las dos corridas** | **NO** |
 
-### A — el texto es correcto
+### A — el texto es correcto  *(rehecho tras la revisión adversarial)*
+
+**El barrido que este informe afirmaba no existía.** Las siete llamadas a
+`criterio_a()` del repositorio usaban la MISMA cadena, `SIM 1.07 MS`, que tiene 9
+componentes; «3 cadenas × 3 cuerpos» y «9/9 y 12/12» eran las dos inejecutables,
+porque ninguna cadena de 12 aparecía en ningún test ni banco. Ahora el barrido
+existe y está en el artefacto:
+
+| cadena | px/em | A1 máx | A2 | A3 | cociente mediano |
+|---|---|---|---|---|---|
+| `SIM 1.07 MS` | 16 / 24 / 32 | 0,902 / 0,730 / 0,909 | **9/9** | 0,0895 / 0,0484 / 0,0646 | 0,932 / 0,950 / 0,958 |
+| `FPS 60 \| 100%` | 16 / 24 / 32 | 0,871 / 0,719 / 0,793 | **12/12** | 0,0984 / 0,0518 / 0,0475 | 0,924 / 0,943 / 0,948 |
+| `AGENTES 20000` | 16 / 24 / 32 | 0,907 / 0,738 / 0,693 | **12/12** | 0,0726 / 0,0541 / 0,0476 | 0,898 / 0,927 / 0,942 |
+
+A1 máximo sobre las nueve filas: **0,9089 px**, mediana 0,7932. A3 máximo
+**0,0984**. El panel había predicho por simulación independiente un suelo de
+**0,70–1,06 px** para A1, y las nueve medidas caen dentro.
 
 A1 usa como referente `pluma + centroide analítico` y asigna la tinta por la
 **caja del glifo**, que son las dos prescripciones que el panel tuvo que añadir.
-Medido 0,69–0,91 px de máximo; el panel había predicho por simulación
-independiente un suelo de **0,70–1,06 px**, y la medida real cae dentro.
+A2 cuenta manchas **8-conexas** contra la suma de componentes **declarada**, con
+umbral en cobertura 0,5 y no «cualquier cosa sobre el fondo»: A1 es un momento y
+quiere pesos blandos, A2 es topología, y la topología de una forma de campo de
+distancias está definida en 0,5.
 
-A2 cuenta manchas **8-conexas** contra la suma de componentes **declarada** en la
-tabla. Umbral en cobertura 0,5 y no «cualquier cosa sobre el fondo»: A1 es un
-momento y quiere pesos blandos, A2 es topología, y la topología de una forma de
-campo de distancias está definida en 0,5.
+La tercera cadena es `AGENTES 20000` a propósito: es la línea que produce el
+slice **con su configuración por defecto**, y era justo el caso que ningún
+instrumento pisaba.
 
 ### B — un draw
 
@@ -132,6 +149,21 @@ mejor vectorizado del panel. El techo se declara **ahora que el camino está
 elegido**, en 16 KB por frame, y no antes: fijarlo antes habría sido elegir el
 camino con el techo.
 
+### E — el atlas se construye una vez  *(rehecho)*
+
+| observable | valor |
+|---|---|
+| atlas construidos al montar | **1** |
+| atlas construidos al dibujar 16, 24 y 32 px/em | **0** |
+| `generaciones_atlas` del overlay | 1 |
+| fracción de tinta del atlas | 0,159566 |
+
+La versión anterior leía `generaciones_atlas` de **un** overlay, que vale 1 por
+construcción porque el motor llama a `build()` una vez por feature. Ahora se
+cuentan las llamadas reales a `construir_atlas` de cualquier `Fuente`, y se
+dibujan los tres cuerpos con el mismo overlay: **cero atlas nuevos** es lo que de
+verdad dice que el byte codifica distancia y no cobertura.
+
 ### F — los tres sabotajes, diciendo cuál caza cuál
 
 Regla de la Fase 7: la que no separa por 2× **en el estadístico que el criterio
@@ -148,9 +180,12 @@ draws 1 · tinta 0,001238.
 solo A1». A3 también lo caza, a 192,5×. Más sensibilidad no es un problema, pero
 la afirmación queda falsada.
 
-### G — el slice lo usa y se lee
+### G — el slice lo usa y se lee  *(coste ON/OFF añadido)*
 
-Corrida real del slice con `--capturar`, 1.000 agentes, 600 frames tras warmup:
+Corrida real del slice con `--capturar`, 1.000 agentes, 600 frames tras warmup.
+Artefactos: [`fase9-slice-hud-on.json`](fase9-slice-hud-on.json),
+[`fase9-slice-hud-sin-captura.json`](fase9-slice-hud-sin-captura.json) y
+[`fase9-slice-hud-off.json`](fase9-slice-hud-off.json).
 
 - **600 frames leídos · 301 valores distintos · 0 desajustes.**
 
@@ -169,6 +204,40 @@ Con solo la tasa pasa el congelado; con solo los valores distintos pasa el
 desfasado. **Los números del HUD son los del frame N−1** por construcción: se
 compone antes del `step` porque lo contrario retrasa el present un frame, y el
 criterio compara contra el contador leído en ese mismo instante.
+
+#### El coste ON/OFF, con tres brazos y no dos
+
+| observable (p50, ms) | HUD + `--capturar` | HUD | sin HUD |
+|---|---|---|---|
+| `python_total` | 4,0713 | 3,2925 | 2,7717 |
+| `sim` | 2,8917 | 2,1901 | 1,9610 |
+| `extract` | 0,2213 | 0,1866 | 0,0959 |
+| `render_cpu` | 0,6619 | 0,7854 | 0,5589 |
+| `gpu_cobertura` | 1,9983 | 1,0000 | 1,0000 |
+| `instancias_total` | 618.007 | 618.006 | 600.000 |
+
+**Hacen falta tres brazos.** La primera versión de esta medida comparó
+`--capturar` contra `--sin-hud` y publicó **1,2996 ms**: eso no es el coste del
+HUD, es el coste del HUD **más el del instrumento**, que abre un frame entero
+adicional con lectura fuera de pantalla por iteración. El instrumento solo cuesta
+**0,7788 ms**, más que el HUD. Medir el aparato y llamarlo efecto es exactamente
+lo que la revisión adversarial vino a buscar.
+
+Con el brazo correcto, `python_total` sube **0,5208 ms**. Pero esta comparación es
+**entre procesos distintos y sin parear**, y tiene su propia medida de cuánto vale
+eso: `sim` —que el HUD no toca— difiere **0,2291 ms** entre las dos corridas. Ese
+número es el suelo de ruido de la comparación, y hay que restarlo mentalmente.
+
+Lo atribuible al HUD son las dos partidas que de verdad toca: `extract` +0,0907 y
+`render_cpu` +0,2265, es decir **0,3172 ms**, coherente con los **0,2684 ms** que
+el criterio C mide **pareado y dentro del mismo proceso**. La cifra que se toma
+como buena es la de C; esta sirve para comprobar que el orden de magnitud
+sobrevive al slice completo, no para sustituirla.
+
+`gpu_cobertura` vuelve a **1,0000** sin `--capturar`: el 1,998 era enteramente el
+instrumento, y con `--capturar` sigue estándolo —el pase se excluye ya del
+desglose por pase, pero sus muestras se siguen contando en la cobertura—. Queda
+declarado en §5.
 
 ## 3. Criterio H — **NO OBTENIDO**
 
@@ -291,37 +360,45 @@ Doce defectos, ninguno detectado razonando y todos por medir.
   Lo que no se ejerce es el present, no la composición.
 - **Sin mezcla alfa.** El texto se compone contra un panel opaco porque la RHI no
   la expone. Un HUD translúcido necesita ampliar la RHI, no el texto.
+- **`gpu_cobertura` vale ~2,0 en modo `--capturar`.** El pase del instrumento ya
+  se excluye del desglose por pase, pero sus muestras se siguen contando en la
+  cobertura. Ninguna cifra del criterio G descansa sobre tiempos de GPU.
+- **El ON/OFF del slice no está pareado**: son dos procesos distintos, y `sim`
+  —que el HUD no toca— difiere 0,2291 ms entre ellos. La cifra pareada es la del
+  criterio C.
+- **`__main__.py` del slice parsea `sys.argv` al importar**, así que un test que
+  lo importe tiene que salvar y restaurar `sys.argv`. La configuración debería
+  leerse en `main()`.
 - **Sin caché por cadena**, medido en el diseño: con 0 % de líneas variables
   empata (1,025, dentro del nulo) y con 100 % —que es lo que un HUD es— pierde
   **6,997×**.
 
-## 6. Revisión adversarial — LA FASE NO ESTÁ CERRADA
+## 6. Revisión adversarial y lo que se rehízo
 
-El paso 4 del proceso corrió después de escribir todo lo anterior y **lo
-desmiente en parte**: [](fase9-revision.md), 54 hallazgos
-confirmados tras refutación con código ejecutado.
+El paso 4 del proceso corrió sobre el commit `5efa423`:
+[`fase9-revision.md`](fase9-revision.md), catorce agentes, **54 hallazgos
+confirmados** tras refutación con código ejecutado.
 
-El veredicto separa dos cosas y conviene no borrar la partición: **la
-implementación aguanta; el aparato de medida y este informe, no.** Los ataques
-más serios contra el motor salieron refutados con número, y las 64 cifras de
-este informe que tienen artefacto detrás cuadran **al último dígito**. Lo que no
-aguanta es la fila de criterios: **A, C, E y G hay que reabrirlos.**
+El veredicto separaba dos cosas y conviene no borrar la partición: **la
+implementación aguantó; el aparato de medida y este informe, no.** Los ataques
+más serios contra el motor salieron refutados con número, y las 64 cifras que
+tenían artefacto detrás cuadraban al último dígito. Lo que no aguantaba era la
+fila de criterios.
 
-- **A** publica «3 cadenas × 3 cuerpos» y «12/12» que el repositorio **no puede
-  producir**: las 7 llamadas a  usan la misma cadena.
-- **C** ~~publica su cifra titular como resta de dos lotes consecutivos~~ —
-  **REHECHO**, ver §2. Cifra pareada 0,3058 ms, nulo en 0,9823, crudos
-  publicados. Salió además un sesgo propio: 9 rondas no permiten inversión de
-  orden equilibrada.
-- **E** lo guarda un test cuyo arnés monta **un atlas por cuerpo** mientras el
-  assert lee un contador que vale 1 por construcción.
-- **G** se marca «Sí» sin el coste ON/OFF que su propia redacción exige.
+**Rehecho desde entonces:**
 
-Y un patrón que se repite siete veces: **instrumentos que no pueden fallar**.
- pasa con .
-
-La sección 2 de este informe queda **en suspenso** hasta que se rehaga lo de
-arriba. Las secciones 3, 4 y 5 siguen en pie.
+| qué | estaba | está |
+|---|---|---|
+| **A** | 7 llamadas con la MISMA cadena; «3×3» y «12/12» inejecutables | barrido real de 3 cadenas × 3 cuerpos, conteos {9, 12} |
+| **C** | resta de dos lotes consecutivos (§4 lo prohíbe) | pareado, crudos publicados, y con ello salió un sesgo propio: 9 rondas no permiten inversión equilibrada |
+| **E** | contador que vale 1 por construcción | llamadas reales a `construir_atlas`: 1 al montar, **0** al dibujar tres cuerpos |
+| **los 7 instrumentos** | uno pasaba con `ANCHURA_TRAZO = −1,0` | reescritos, y **verificados por mutación** |
+| **`'B'`** | segmento duplicado, A3 al 89 % del umbral con texto sano | dos trazos abiertos; test que prohíbe repetir segmento |
+| **panel del HUD** | ancho fijo de 11 celdas; con 20.000 agentes se salía +12,32 px | ancho de la línea más larga; test que lo exige |
+| **redimensionado** | `ancho`/`alto` solo en `__init__`; se deformaba sin aviso | `surface_size` público en L0 y seguimiento en `extract()` |
+| **`instances`** | el motor leía un atributo que el overlay no publicaba | publicado; 18.000 instancias por corrida dejan de perderse |
+| **descartes** | `label()` volvía en silencio al llenarse | contador `descartes` |
+| **G** | marcado «Sí» sin coste ON/OFF ni artefacto | tres brazos, tres artefactos, y el instrumento medido aparte (0,7788 ms) |
 
 ## 7. Estado
 
