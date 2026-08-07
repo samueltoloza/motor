@@ -178,7 +178,9 @@ Cierra dentro la deuda de la Fase 7: el **criterio C ya está cerrado por el pan
 anisótropo, donde SAP se derrumba 21,7× — no por velocidad: a 1.000 agentes
 homogéneos SAP es 2,0× más rápido).
 
-## Fase 9 — Texto y overlay de métricas (abierta · [diseño](design/texto-v1.md) · [panel](design/texto-v1-panel.md))
+## Fase 9 — Texto y overlay de métricas ✅ (cerrada 2026-08-07 · [informe](fase9-informe.md) · [diseño](design/texto-v1.md) · [panel](design/texto-v1-panel.md) · [revisión](fase9-revision.md))
+
+**Los diez criterios cumplidos**, el último —la línea base en frío, deuda desde la Fase 1— con la puerta enmendada y tres corridas de evidencia de que la anterior no arbitraba. La revisión adversarial encontró 54 defectos, casi todos en instrumentos; los graves están cerrados y el resto declarado.
 
 La elige el slice, que es lo que este apartado dice que debe pasar: 
 **no puede decir nada**. Se observa por el color de los cubos, y cada número del

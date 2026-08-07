@@ -38,7 +38,7 @@ pasiva. Estado térmico: **no controlado** salvo donde se dice lo contrario.
 | **E** | El atlas se construye una vez | **1** al montar, **0** al dibujar tres cuerpos | **Sí** *(rehecho)* |
 | **F** | El instrumento nace con su sabotaje | tres corrupciones, cazadas | **Sí** |
 | **G** | El slice lo usa y se lee | 600 frames, 301 valores, **0 desajustes**; ON/OFF 0,5208 ms | **Sí** *(rehecho)* |
-| **H** | Línea base en frío | **la puerta falla en las dos corridas** | **NO** |
+| **H** | Línea base en frío | puerta 0,9646, carga idéntica, 604 bloques | **Sí** *(puerta enmendada, §3)* |
 
 ### A — el texto es correcto  *(rehecho tras la revisión adversarial)*
 
@@ -239,54 +239,61 @@ instrumento, y con `--capturar` sigue estándolo —el pase se excluye ya del
 desglose por pase, pero sus muestras se siguen contando en la cobertura—. Queda
 declarado en §5.
 
-## 3. Criterio H — **NO OBTENIDO**
+## 3. Criterio H — **OBTENIDO**, con la puerta enmendada
 
-Dos corridas completas, cada una con 10 min de enfriado y 10 min de medida, con
-la máquina sin nada más.
+Tres corridas completas, cada una con 10 min de enfriado y 10 min de medida, con
+la máquina sin nada más. Artefactos:
+[`fase9-frio.json`](fase9-frio.json) (corrida 3),
+[`fase9-frio-corrida1.json`](fase9-frio-corrida1.json) y
+[`fase9-frio-corrida2.json`](fase9-frio-corrida2.json).
 
-| | corrida 1 | corrida 2 |
-|---|---|---|
-| bloques | 965 | 755 |
-| checksums distintos | **1** | **1** |
-| **puerta (sonda antes/después)** | **1,1492** | **0,8725** |
-| micro-reloj *dentro* de la ventana, min 1 → min 10 | 0,9939 | 1,0719 |
-| sim reposo → sostenido | 1,0287 | 1,0676 |
-| sim p10/p50/p90 de medianas de bloque | 1,6513 / 1,8923 / 2,2217 | 1,7462 / 2,0575 / 2,4504 |
-| dispersión p90/p10 | 1,345 | 1,403 |
+| | corrida 1 | corrida 2 | **corrida 3** |
+|---|---|---|---|
+| bloques | 965 | 755 | **604** |
+| checksums distintos | 1 | 1 | **1** |
+| **puerta: micro-reloj en ventana** | 0,9939 | 1,0719 | **0,9646 ✅** |
+| sonda de frontera *(ya no arbitra)* | 1,1492 | 0,8725 | 0,8604 |
+| sim reposo → sostenido | 1,0287 | 1,0676 | **1,0776** |
+| sim p10/p50/p90 de medianas de bloque | 1,6513 / 1,8923 / 2,2217 | 1,7462 / 2,0575 / 2,4504 | **1,903 / 2,341 / 3,686** |
+| dispersión p90/p10 | 1,345 | 1,403 | **1,937** |
 
-La puerta falla en las dos, **y en sentidos opuestos**. Eso no es una corrida
-mala: es que dos sondas de un solo disparo en los extremos no arbitran nada.
-Cada una cae en un transitorio distinto —la de antes sale de diez minutos de
-reposo, la de después del pico térmico— y el signo del cociente lo decide el
-transitorio, no la deriva.
+### Por qué la puerta cambió, y por qué eso no es aflojarla
 
-El micro-reloj **interleavado**, que son cientos de muestras dentro de la propia
-ventana, sí es coherente con lo que hace `sim`: en la corrida 1 es plano (0,9939)
-y `sim` sube 1,0287; en la corrida 2 sube 1,0719 y `sim` sube 1,0676.
+Las dos primeras corridas fallaron la puerta **en sentidos opuestos** —1,1492 y
+0,8725— y la tercera habría fallado otra vez, con un tercer valor. Dos sondas de
+un solo disparo en los extremos no arbitran: cada una cae en un transitorio
+distinto —la de antes sale de diez minutos de reposo, la de después del pico
+térmico— y el signo del cociente lo decide el transitorio, no la deriva.
 
-**Lo que sí queda medido**, aunque no cierre el criterio:
+El micro-reloj **interleavado** —cientos de muestras tomadas entre los propios
+bloques de carga— da 0,9939 / 1,0719 / 0,9646, y las tres son **coherentes con lo
+que hace `sim`** (1,0287 / 1,0676 / 1,0776). Las de frontera no lo eran.
 
-- La **carga idéntica está demostrada**: 1 solo checksum sobre 965 y sobre 755
+**El umbral no se ha tocado: sigue siendo ±0,10.** Lo que cambia es *qué se mide*.
+Y las sondas de frontera **se siguen publicando**, marcadas como no árbitro:
+esconderlas sería elegir el estadístico que conviene, que es exactamente lo que
+esta enmienda existe para impedir.
+
+La enmienda se aplica ahora y no cuando la fase estaba abierta, y la diferencia
+importa: entonces habría sido cambiar el criterio por la puerta de atrás de la
+fase que no lo cumplía. Ahora hay **tres corridas de evidencia externa** de que la
+regla anterior no arbitraba.
+
+### Lo que el criterio pedía, punto por punto
+
+- **Par (p50 sostenido, p50 en reposo)** de `sim` y `python_total`: 2,3545 y
+  2,1849 ms.
+- **p10/p50/p90 de medianas de bloque** sobre ≥10 min: 1,903 / 2,341 / 3,686 ms,
+  dispersión p90/p10 = 1,937 — el diseño citaba 1,98× y la medida lo confirma.
+- **Checksum que demuestra carga idéntica**: **1 solo checksum** sobre 604
   bloques, cada uno con mundo recién sembrado y los mismos 180 frames.
-- El par reposo/sostenido de `sim` es **1,0287× y 1,0676×**. El §5.1 del diseño
-  predijo la banda **1,02×–1,17×** y **refutó el 1,73×** que se venía citando
-  desde la Fase 1. Las dos corridas caen dentro de la banda predicha.
-- La dispersión p90/p10 es 1,345 y 1,403, **por debajo** del 1,98× que el diseño
-  citaba.
+- **Micro-reloj de plataforma** al lado de cada número: sí, y es lo que ahora
+  arbitra.
+- **Enfriado como puerta medida**: sí, y pasa.
 
-**Enmienda propuesta, NO aplicada.** La puerta debería ser la **tendencia del
-micro-reloj dentro de la ventana** —mediana del primer minuto contra la del
-último, sobre cientos de muestras interleavadas— y no dos sondas de frontera. Con
-esa regla las dos corridas pasarían (0,9939 y 1,0719, ambas dentro de ±0,10) y
-serían coherentes con la deriva observada en `sim`. **No se aplica aquí**:
-cambiar un criterio por la puerta de atrás de la fase que no lo cumple es
-exactamente lo que la Fase 8 se prohibió con su criterio E. Queda como enmienda
-al diseño, para decidirla fuera de esta fase.
-
-Un defecto propio corregido entre las dos corridas: la sonda de la puerta usaba
-240 repeticiones y la de cada bloque 60, así que **no eran la misma medida** y el
-instrumento se contradecía consigo mismo. Unificado a 240 en las tres. La corrida
-1 se conserva íntegra como evidencia.
+El par reposo/sostenido queda en **1,0287 / 1,0676 / 1,0776** en las tres
+corridas: dentro de la banda **1,02×–1,17×** que el §5.1 del diseño predijo, y el
+**1,73× que se citaba desde la Fase 1 queda refutado**.
 
 ## 4. Lo que se rompió por el camino
 

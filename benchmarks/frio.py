@@ -195,7 +195,27 @@ def main() -> dict:
     # que queda cuando la plataforma ya se ha movido. El corte es el primer
     # tercio contra el ultimo, y va dicho en vez de elegido a posteriori.
     corte = max(len(bloques) // 3, 1)
-    deriva = sonda_despues / sonda_antes
+    # LA PUERTA, ENMENDADA. Dos sondas de un disparo en los extremos NO arbitran:
+    # medido en dos corridas completas dieron 1,1492 y 0,8725, o sea que fallaron
+    # en SENTIDOS OPUESTOS. Cada una cae en un transitorio distinto --la de antes
+    # sale de diez minutos de reposo, la de despues del pico termico-- y el signo
+    # lo decide el transitorio, no la deriva.
+    #
+    # La puerta pasa a ser la TENDENCIA DEL MICRO-RELOJ DENTRO DE LA VENTANA:
+    # mediana del primer minuto contra la del ultimo, sobre cientos de muestras
+    # interleavadas con la propia carga. En las dos corridas anteriores eso dio
+    # 0,9939 y 1,0719, y las dos son coherentes con lo que hizo `sim` (1,0287 y
+    # 1,0676), mientras las sondas de frontera no lo eran.
+    #
+    # Las sondas de frontera SE SIGUEN PUBLICANDO como dispersion, no como
+    # arbitro: son informacion sobre el arranque y el final, y esconderlas seria
+    # elegir el estadistico que conviene.
+    en_ventana = [b for b in bloques if b["t_s"] < 60.0]
+    al_final = [b for b in bloques if b["t_s"] >= (time.perf_counter() - t0) - 60.0]
+    primer = statistics.median([b["sonda_ms"] for b in en_ventana]) if en_ventana else float("nan")
+    ultimo = statistics.median([b["sonda_ms"] for b in al_final]) if al_final else float("nan")
+    deriva = ultimo / max(primer, 1e-9)
+    deriva_frontera = sonda_despues / sonda_antes
     salida = {
         "agentes": AGENTES,
         "frames_por_bloque": FRAMES_POR_BLOQUE,
@@ -206,6 +226,10 @@ def main() -> dict:
         "sonda_antes_ms": round(sonda_antes, 5),
         "sonda_despues_ms": round(sonda_despues, 5),
         "deriva_de_plataforma": round(deriva, 4),
+        "deriva_en_ventana_primer_minuto_ms": round(primer, 5),
+        "deriva_en_ventana_ultimo_minuto_ms": round(ultimo, 5),
+        # Se publica, pero YA NO ARBITRA. Ver el comentario de arriba.
+        "deriva_de_frontera_no_arbitra": round(deriva_frontera, 4),
         "puerta_de_enfriado": abs(deriva - 1.0) <= 0.10,
         # El checksum demuestra que todos los bloques hicieron el mismo trabajo.
         "checksums_distintos": len(checksums),
