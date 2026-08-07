@@ -117,33 +117,124 @@
  },
  "D": {
   "pico_por_frame_bytes_p50": 4242,
-  "pico_por_frame_bytes_max": 11637,
+  "pico_por_frame_bytes_max": 11565,
   "neto_por_frame_bytes_p50": 288,
   "frames": 60
  },
  "C": {
-  "rondas": 9,
+  "rondas": 10,
   "frames_por_ronda": 40,
-  "on_p50_ms": 0.7003,
-  "off_p50_ms": 0.4581,
-  "sobrecoste_p50_ms": 0.2422,
-  "media_geometrica_on_off": 1.6246,
+  "sobrecoste_pareado_p50_ms": 0.3058,
+  "sobrecoste_pareado_p10_p90_ms": [
+   0.2501,
+   0.3322
+  ],
+  "sobrecoste_pareado_media_ms": 0.2973,
+  "sobrecoste_por_lotes_p50_ms": 0.294,
+  "on_p50_ms": 0.7297,
+  "off_p50_ms": 0.4357,
+  "media_geometrica_on_off": 1.6833,
   "ic95_on_off": [
-   1.4247,
-   1.7952
+   1.6246,
+   1.7387
   ],
-  "media_geometrica_nulo": 0.9593,
+  "media_geometrica_nulo": 0.9823,
+  "nulo_pareado_p50_ms": -0.0191,
+  "nulo_pareado_p10_p90_ms": [
+   -0.0823,
+   0.0406
+  ],
   "ic95_nulo": [
-   0.913,
-   1.0105
+   0.9148,
+   1.0551
   ],
-  "control_positivo": 4.5412,
-  "p10_p50_p90_on_off": [
-   1.3709,
-   1.7718,
-   1.8672
+  "p10_p50_p90_cociente": [
+   1.546,
+   1.7216,
+   1.7755
+  ],
+  "tasa_de_falsos_positivos": 0.0,
+  "suelo_de_deteccion": [
+   {
+    "lineas_extra": 1,
+    "cociente_geometrico": 1.1209,
+    "diferencia_p50_ms": 0.0799,
+    "separado_del_nulo": true
+   },
+   {
+    "lineas_extra": 2,
+    "cociente_geometrico": 1.0652,
+    "diferencia_p50_ms": 0.1004,
+    "separado_del_nulo": false
+   },
+   {
+    "lineas_extra": 4,
+    "cociente_geometrico": 1.361,
+    "diferencia_p50_ms": 0.2479,
+    "separado_del_nulo": true
+   }
   ],
   "nulo_en_1_00_mas_menos_0_10": true,
-  "solapa_con_el_nulo": false
+  "solapa_con_el_nulo": false,
+  "crudos_on_ms": [
+   0.7095,
+   0.7202,
+   0.6894,
+   0.6948,
+   0.7391,
+   0.70625,
+   0.7427,
+   0.79145,
+   0.7492,
+   0.78705
+  ],
+  "crudos_off_ms": [
+   0.4057,
+   0.4325,
+   0.4388,
+   0.44935,
+   0.4182,
+   0.3984,
+   0.4315,
+   0.4395,
+   0.48535,
+   0.45705
+  ],
+  "crudos_cocientes": [
+   1.74883,
+   1.6652,
+   1.5711,
+   1.54623,
+   1.76734,
+   1.77272,
+   1.72121,
+   1.8008,
+   1.54363,
+   1.72202
+  ],
+  "crudos_nulo_a_ms": [
+   0.4552,
+   0.4248,
+   0.4263,
+   0.5971,
+   0.4917,
+   0.46385,
+   0.44895,
+   0.5327,
+   0.47135,
+   0.44015
+  ],
+  "crudos_nulo_b_ms": [
+   0.42265,
+   0.4525,
+   0.50775,
+   0.48385,
+   0.50535,
+   0.43815,
+   0.5388,
+   0.50365,
+   0.49595,
+   0.47565
+  ]
  }
 }

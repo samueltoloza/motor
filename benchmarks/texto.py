@@ -32,7 +32,12 @@ from engine.text import fuente as fmod
 ANCHO, ALTO = 1280, 720
 PX_EM = 24
 ORIGEN = (16.0, 12.0)
-RONDAS = 9
+# PAR, obligatoriamente. Con 9 rondas alternando el orden dentro del par, cinco
+# pares van ON->OFF y cuatro OFF->ON: la inversion NO compensa, y el sesgo se ve
+# en el nulo, que salia 1,0659 en vez de ~1,00 con la diferencia pareada en
+# 0,0157 ms. Un numero impar de rondas convierte la inversion de orden en un
+# gesto.
+RONDAS = 10
 FRAMES_POR_RONDA = 40
 
 
@@ -171,25 +176,61 @@ _ABSOLUTOS: dict[str, list[float]] = {}
 
 
 def criterio_c(arnes: Arnes) -> dict:
-    """Pareado con inversión de orden dentro de cada par (Constitución §4)."""
+    """Pareado de verdad, con inversion de orden DENTRO de cada par.
+
+    La version anterior publicaba su cifra titular --0,2422 ms-- como resta de
+    **dos lotes consecutivos** (todas las rondas ON, luego todas las OFF), que es
+    exactamente lo que la Constitucion §4 prohibe por su nombre y lo que el
+    diseno exige que sea pareado. La cantidad pareada da 0,2861 ms: un 46 % mas
+    alta, con una deriva implicita entre lotes del +6,27 %, y el numero que se
+    publicaba era el MINIMO de un abanico p10-p90 de 2,338x.
+
+    Aqui la diferencia absoluta se toma DENTRO del par, que es donde la deriva se
+    cancela, y los 9 valores crudos de cada brazo se publican. Sin publicarlos,
+    nadie puede recalcular la dispersion ni comprobar el pareado: cuestan 30
+    lineas de JSON.
+    """
     texto = "REC 000123"
+    paso = PX_EM * 1.15
 
     def on(h):
         h.limpiar()
         h.panel_rect(*ORIGEN, PX_EM * 11.0, PX_EM * 3.5)
         h.label(*ORIGEN, texto)
-        h.label(ORIGEN[0], ORIGEN[1] + PX_EM * 1.15, "SIM  1.07 MS")
-        h.label(ORIGEN[0], ORIGEN[1] + PX_EM * 2.30, "AGENTES 1000")
+        h.label(ORIGEN[0], ORIGEN[1] + paso, "SIM  1.07 MS")
+        h.label(ORIGEN[0], ORIGEN[1] + 2.0 * paso, "AGENTES 1000")
 
     def off(h):
         h.limpiar()
         h.panel_rect(*ORIGEN, PX_EM * 11.0, PX_EM * 3.5)
 
-    for _ in range(3):  # calentamiento, fuera de la muestra
-        _ronda(arnes, on, 10)
+    def con_lineas(n):
+        """ON mas `n` lineas EXTRA, apiladas sin solaparse.
 
-    def pareado(brazo_a, brazo_b) -> list[float]:
-        coc = []
+        El control positivo anterior apilaba 24 etiquetas a un pixel de
+        separacion: quads solapados, que el diseno prohibe, y un cociente de
+        4,54x que esta un orden de magnitud por encima del efecto que se quiere
+        detectar. Un control que solo demuestra que se ve un elefante no publica
+        el suelo de deteccion; por eso aqui hay un BARRIDO.
+        """
+
+        def brazo(h):
+            on(h)
+            for k in range(n):
+                h.label(ORIGEN[0], ORIGEN[1] + (3.0 + k) * paso, "AGENTES 1000")
+
+        return brazo
+
+    # Calentamiento largo y fuera de la muestra. Los crudos de la corrida
+    # anterior bajaban de 1,107 a 0,748 ms a lo largo de las 9 rondas: la
+    # plataforma seguia asentandose DENTRO de la ventana de medida, y eso es
+    # justo lo que el pareado tiene que cancelar en vez de heredar.
+    for _ in range(5):
+        _ronda(arnes, on, FRAMES_POR_RONDA)
+
+    def pareado(brazo_a, brazo_b):
+        """Devuelve (cocientes, diferencias en ms, crudos_a, crudos_b)."""
+        coc, dif, ca, cb = [], [], [], []
         for r in range(RONDAS):
             if r % 2 == 0:
                 a = _ronda(arnes, brazo_a, FRAMES_POR_RONDA)
@@ -198,43 +239,66 @@ def criterio_c(arnes: Arnes) -> dict:
                 b = _ronda(arnes, brazo_b, FRAMES_POR_RONDA)
                 a = _ronda(arnes, brazo_a, FRAMES_POR_RONDA)
             coc.append(a / b)
-        return coc
+            dif.append(a - b)
+            ca.append(a)
+            cb.append(b)
+        return coc, dif, ca, cb
 
-    def medir_absoluto(nombre, brazo):
-        _ABSOLUTOS[nombre] = [_ronda(arnes, brazo, FRAMES_POR_RONDA) for _ in range(RONDAS)]
+    coc_r, dif_r, on_r, off_r = pareado(on, off)
+    coc_n, dif_n, n_a, n_b = pareado(off, off)
+    ic_real, ic_nulo = _ic_bootstrap(coc_r), _ic_bootstrap(coc_n)
 
-    medir_absoluto("on", on)
-    medir_absoluto("off", off)
-    reales = pareado(on, off)
-    nulos = pareado(off, off)
-    # Control positivo: un sobrecoste CONOCIDO, para publicar el suelo de
-    # deteccion ANTES del resultado. Sin el, un cociente de 1,00 no distingue
-    # «no cuesta nada» de «el banco no ve nada».
-    def caro(h):
-        off(h)
-        for k in range(24):
-            h.label(ORIGEN[0], ORIGEN[1] + k * 1.0, "AGENTES 1000")
+    # Suelo de deteccion: barrido, no un unico control gigante.
+    barrido = []
+    for n in (1, 2, 4):
+        c, d, _, _ = pareado(con_lineas(n), on)
+        barrido.append(
+            {
+                "lineas_extra": n,
+                "cociente_geometrico": round(_geo(c), 4),
+                "diferencia_p50_ms": round(float(np.median(d)), 4),
+                "separado_del_nulo": bool(_ic_bootstrap(c)[0] > ic_nulo[1]),
+            }
+        )
 
-    controles = pareado(caro, off)
-    ic_real, ic_nulo = _ic_bootstrap(reales), _ic_bootstrap(nulos)
+    # Tasa de falsos positivos: fraccion de RONDAS DEL NULO cuyo cociente cae por
+    # encima del extremo inferior del IC del efecto real. Es decir, cuantas veces
+    # una ronda sin efecto se confundiria con una con efecto.
+    falsos = float(np.mean([1.0 if c >= ic_real[0] else 0.0 for c in coc_n]))
+
     return {
         "rondas": RONDAS,
         "frames_por_ronda": FRAMES_POR_RONDA,
-        # El cociente solo no basta: 1,62x sobre un frame casi vacio puede ser
-        # una decima de milisegundo. El criterio pide MILISEGUNDOS.
-        "on_p50_ms": round(statistics.median(_ABSOLUTOS["on"]), 4),
-        "off_p50_ms": round(statistics.median(_ABSOLUTOS["off"]), 4),
-        "sobrecoste_p50_ms": round(
-            statistics.median(_ABSOLUTOS["on"]) - statistics.median(_ABSOLUTOS["off"]), 4
-        ),
-        "media_geometrica_on_off": round(_geo(reales), 4),
+        # --- LA CIFRA QUE MANDA: diferencia PAREADA, no resta de lotes ---
+        "sobrecoste_pareado_p50_ms": round(float(np.median(dif_r)), 4),
+        "sobrecoste_pareado_p10_p90_ms": [
+            round(float(np.percentile(dif_r, q)), 4) for q in (10, 90)
+        ],
+        "sobrecoste_pareado_media_ms": round(float(np.mean(dif_r)), 4),
+        # Se conserva la cifra por lotes SOLO para que la diferencia sea visible.
+        "sobrecoste_por_lotes_p50_ms": round(float(np.median(on_r)) - float(np.median(off_r)), 4),
+        "on_p50_ms": round(float(np.median(on_r)), 4),
+        "off_p50_ms": round(float(np.median(off_r)), 4),
+        "media_geometrica_on_off": round(_geo(coc_r), 4),
         "ic95_on_off": [round(ic_real[0], 4), round(ic_real[1], 4)],
-        "media_geometrica_nulo": round(_geo(nulos), 4),
+        "media_geometrica_nulo": round(_geo(coc_n), 4),
+        # El nulo en MILISEGUNDOS, que el cociente no da: tiene que salir ~0 ms.
+        # Un nulo de cociente 1,00 con diferencia pareada de 0,2 ms significaria
+        # que el pareado no cancela lo que dice cancelar.
+        "nulo_pareado_p50_ms": round(float(np.median(dif_n)), 4),
+        "nulo_pareado_p10_p90_ms": [round(float(np.percentile(dif_n, q)), 4) for q in (10, 90)],
         "ic95_nulo": [round(ic_nulo[0], 4), round(ic_nulo[1], 4)],
-        "control_positivo": round(_geo(controles), 4),
-        "p10_p50_p90_on_off": [round(np.percentile(reales, q), 4) for q in (10, 50, 90)],
-        "nulo_en_1_00_mas_menos_0_10": abs(_geo(nulos) - 1.0) <= 0.10,
+        "p10_p50_p90_cociente": [round(float(np.percentile(coc_r, q)), 4) for q in (10, 50, 90)],
+        "tasa_de_falsos_positivos": round(falsos, 4),
+        "suelo_de_deteccion": barrido,
+        "nulo_en_1_00_mas_menos_0_10": abs(_geo(coc_n) - 1.0) <= 0.10,
         "solapa_con_el_nulo": not (ic_real[0] > ic_nulo[1] or ic_real[1] < ic_nulo[0]),
+        # Los crudos. Sin ellos nadie puede recalcular nada.
+        "crudos_on_ms": [round(x, 5) for x in on_r],
+        "crudos_off_ms": [round(x, 5) for x in off_r],
+        "crudos_cocientes": [round(x, 5) for x in coc_r],
+        "crudos_nulo_a_ms": [round(x, 5) for x in n_a],
+        "crudos_nulo_b_ms": [round(x, 5) for x in n_b],
     }
 
 

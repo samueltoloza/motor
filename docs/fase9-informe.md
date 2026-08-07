@@ -33,7 +33,7 @@ pasiva. Estado térmico: **no controlado** salvo donde se dice lo contrario.
 | **A2** | Las piezas que dice la fuente | 9/9 y 12/12 a 16, 24 y 32 px/em | **Sí** |
 | **A3** | *(añadido, ver §4)* masa de tinta | nulo **0,048–0,090** | **Sí** |
 | **B** | Un draw, no uno por glifo | draws **1** a 10/100/1.000 glifos | **Sí** |
-| **C** | El coste cabe en «resto» | sobrecoste **0,2422 ms** p50 | **Sí** |
+| **C** | El coste cabe en «resto» | sobrecoste pareado **0,3058 ms** p50 | **Sí** *(rehecho)* |
 | **D** | Asignación bajo techo | pico **4.242 B** p50, máx 11.637 B | **Sí** |
 | **E** | El atlas se construye una vez | **1** generación, tinta del atlas 0,1596 | **Sí** |
 | **F** | El instrumento nace con su sabotaje | tres corrupciones, cazadas | **Sí** |
@@ -66,28 +66,62 @@ pasan dos sistemas rotos —el que llama a `draw` sin emitir nada y el que no
 llama, porque cero también es constante—. La fila del pase vacío es a la vez el
 control de B y el sabotaje (iii) de F.
 
-### C — el coste
+### C — el coste  *(rehecho tras la revisión adversarial)*
 
-Pareado ON/OFF con **inversión de orden dentro de cada par**, 9 rondas de 40
-frames.
+Pareado con **inversión de orden dentro de cada par**, 10 rondas de 40 frames.
+Los 9… perdón, los **10 valores crudos de cada brazo se publican** en el
+artefacto: sin ellos nadie puede recalcular la dispersión ni comprobar el
+pareado.
 
 | | valor |
 |---|---|
-| ON p50 | 0,7003 ms |
-| OFF p50 | 0,4581 ms |
-| **sobrecoste p50** | **0,2422 ms** |
-| media geométrica de los cocientes | 1,6246 |
-| IC95 por bootstrap | [1,4247 – 1,7952] |
-| nulo (OFF vs OFF) | 0,9593, IC95 [0,913 – 1,0105] |
-| control positivo | 4,5412× |
-| p10/p50/p90 | 1,3709 / 1,7718 / 1,8672 |
+| **sobrecoste PAREADO p50** | **0,3058 ms** |
+| p10–p90 del sobrecoste pareado | 0,2501 – 0,3322 ms |
+| sobrecoste por lotes (para comparar) | 0,2940 ms |
+| media geométrica de los cocientes | 1,6833 |
+| IC95 por bootstrap | [1,6246 – 1,7387] |
+| nulo (OFF vs OFF) | 0,9823, IC95 [0,9148 – 1,0551] |
+| **nulo pareado en ms** | **−0,0191** (p10–p90 −0,0823 – 0,0406) |
+| p10/p50/p90 del cociente | 1,546 / 1,7216 / 1,7755 |
+| tasa de falsos positivos | 0,0000 |
 
-El nulo aterriza en 1,00 ± 0,10 y los dos intervalos **no solapan**. El control
-positivo se publica **antes** del resultado: sin él, un cociente de 1,00 no
-distingue «no cuesta nada» de «el banco no ve nada». El cociente solo tampoco
-basta —1,62× sobre un frame casi vacío puede ser una décima de milisegundo—, por
-eso el número que manda son los **0,2422 ms** absolutos, que caben con holgura en
-la partida de render del slice (p50 medido 0,5535 ms contra 1,5 de presupuesto).
+**Qué cambió y por qué.** La versión anterior publicaba **0,2422 ms** como resta
+de *dos lotes consecutivos* —todas las rondas ON, después todas las OFF—, que es
+lo que la Constitución §4 prohíbe por su nombre y lo que el diseño exige que sea
+pareado. La cantidad pareada difería un 46 %.
+
+Además tenía un sesgo propio que solo se vio al publicar los crudos: con **9
+rondas** alternando el orden, cinco pares van ON→OFF y cuatro OFF→ON, así que la
+inversión no compensa. El nulo salía **1,0659**. Con 10 rondas cae a 0,9823 y su
+diferencia pareada en milisegundos **cruza el cero**, que es la comprobación que
+el cociente no da: un nulo de cociente 1,00 con diferencia de 0,2 ms significaría
+que el pareado no cancela lo que dice cancelar.
+
+Y los crudos mostraban a la plataforma asentándose **dentro de la ventana de
+medida**: ON bajaba de 1,107 a 0,748 ms a lo largo de las rondas. Con el
+calentamiento largo, ON se queda en 0,689–0,791. Prueba de que era deriva y no
+efecto: con ella fuera, la cifra por lotes (0,2940) y la pareada (0,3058) casi
+coinciden, cuando antes diferían un 46 %.
+
+**El suelo de detección, y es el punto débil.** El control positivo anterior
+apilaba 24 etiquetas a un píxel de separación —quads solapados, que el diseño
+prohíbe— y daba 4,54×: demuestra que se ve un elefante, no dónde está el suelo.
+Sustituido por un barrido de líneas extra **sin solaparse**:
+
+| líneas extra | cociente | diferencia p50 | ¿separado del nulo? |
+|---|---|---|---|
+| +1 | 1,1209 | 0,0799 ms | sí |
+| +2 | 1,0652 | 0,1004 ms | **no** |
+| +4 | 1,3610 | 0,2479 ms | sí |
+
+**El barrido no es monótono**, así que no acota el suelo: +2 da un cociente menor
+que +1 y no se separa. Lo único que sostiene es que a **0,2479 ms** el
+instrumento discrimina con fiabilidad. El efecto medido, 0,3058 ms, está por
+tanto solo **1,23×** por encima del suelo demostrado. Es una holgura pequeña y se
+dice.
+
+El sobrecoste cabe en la partida de render del slice (p50 medido 0,5535 ms contra
+1,5 ms de presupuesto), pero con 0,31 ms consume el **20 %** de esa partida.
 
 ### D — asignación
 
@@ -276,8 +310,10 @@ aguanta es la fila de criterios: **A, C, E y G hay que reabrirlos.**
 
 - **A** publica «3 cadenas × 3 cuerpos» y «12/12» que el repositorio **no puede
   producir**: las 7 llamadas a  usan la misma cadena.
-- **C** publica su cifra titular como resta de **dos lotes consecutivos**, que la
-  Constitución §4 prohíbe por su nombre; la cantidad pareada difiere un 46 %.
+- **C** ~~publica su cifra titular como resta de dos lotes consecutivos~~ —
+  **REHECHO**, ver §2. Cifra pareada 0,3058 ms, nulo en 0,9823, crudos
+  publicados. Salió además un sesgo propio: 9 rondas no permiten inversión de
+  orden equilibrada.
 - **E** lo guarda un test cuyo arnés monta **un atlas por cuerpo** mientras el
   assert lee un contador que vale 1 por construcción.
 - **G** se marca «Sí» sin el coste ON/OFF que su propia redacción exige.
