@@ -69,9 +69,8 @@ control de B y el sabotaje (iii) de F.
 ### C — el coste  *(rehecho tras la revisión adversarial)*
 
 Pareado con **inversión de orden dentro de cada par**, 10 rondas de 40 frames.
-Los 9… perdón, los **10 valores crudos de cada brazo se publican** en el
-artefacto: sin ellos nadie puede recalcular la dispersión ni comprobar el
-pareado.
+Los **10 valores crudos de cada brazo se publican** en el artefacto: sin ellos
+nadie puede recalcular la dispersión ni comprobar el pareado.
 
 | | valor |
 |---|---|
