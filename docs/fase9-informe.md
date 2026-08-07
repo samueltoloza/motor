@@ -262,7 +262,33 @@ Doce defectos, ninguno detectado razonando y todos por medir.
   empata (1,025, dentro del nulo) y con 100 % —que es lo que un HUD es— pierde
   **6,997×**.
 
-## 6. Estado
+## 6. Revisión adversarial — LA FASE NO ESTÁ CERRADA
+
+El paso 4 del proceso corrió después de escribir todo lo anterior y **lo
+desmiente en parte**: [](fase9-revision.md), 54 hallazgos
+confirmados tras refutación con código ejecutado.
+
+El veredicto separa dos cosas y conviene no borrar la partición: **la
+implementación aguanta; el aparato de medida y este informe, no.** Los ataques
+más serios contra el motor salieron refutados con número, y las 64 cifras de
+este informe que tienen artefacto detrás cuadran **al último dígito**. Lo que no
+aguanta es la fila de criterios: **A, C, E y G hay que reabrirlos.**
+
+- **A** publica «3 cadenas × 3 cuerpos» y «12/12» que el repositorio **no puede
+  producir**: las 7 llamadas a  usan la misma cadena.
+- **C** publica su cifra titular como resta de **dos lotes consecutivos**, que la
+  Constitución §4 prohíbe por su nombre; la cantidad pareada difiere un 46 %.
+- **E** lo guarda un test cuyo arnés monta **un atlas por cuerpo** mientras el
+  assert lee un contador que vale 1 por construcción.
+- **G** se marca «Sí» sin el coste ON/OFF que su propia redacción exige.
+
+Y un patrón que se repite siete veces: **instrumentos que no pueden fallar**.
+ pasa con .
+
+La sección 2 de este informe queda **en suspenso** hasta que se rehaga lo de
+arriba. Las secciones 3, 4 y 5 siguen en pie.
+
+## 7. Estado
 
 Nueve de diez criterios cumplidos con números ejecutados. El décimo no se cierra
 y no se afloja: se declara, se explica con las dos corridas que lo demuestran, y
