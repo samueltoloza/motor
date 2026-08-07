@@ -43,9 +43,18 @@ import numpy as np
 # construcción** — que es obligatorio porque la RHI no mezcla alfa y el segundo
 # quad borraría la tinta antialiaseada del primero (medido: 1 px de solape mueve
 # el centroide 0,18 px; 3 px lo mueven 1,61).
-AVANCE = 0.714
-ANCHO_CAJA = 0.646
-ALTO_CAJA = 0.700
+# 0,86 y no 0,714. El hueco entre tintas de glifos contiguos era 0,059 em, que
+# a 16 px son 0,94 px: MENOS QUE EL PASO ENTRE CENTROS DE PIXEL, asi que ningun
+# centro de pixel cae en el hueco y los glifos se tocan aunque el umbral sea
+# perfecto. Medido: 'SIM 1.07 MS' daba 5 manchas de 9 a 16 y a 24 px, y el
+# barrido de umbral (2 %, 10 %, 25 %, 50 %, 75 % del recorrido) daba 5 en las
+# cinco. Con 0,86 el hueco es 0,205 em = 3,3 px a 16 px.
+AVANCE = 0.86
+
+# Origen vertical de la celda, en em desde la linea de base. La celda es
+# cuadrada de lado AVANCE y tiene que CONTENER la tinta: con el origen en 0 los
+# trazos de la base y de la tapa salian a media anchura, recortados por el borde.
+CELDA_Y0 = -0.08
 ANCHURA_TRAZO = 0.075  # en em; con suelo de 1,0 px al rasterizar
 
 # Cuerpo mínimo, medido por el panel: por debajo de 16 px_em el conteo de
@@ -112,10 +121,25 @@ TRAZOS: dict[str, tuple[tuple[tuple[float, float], ...], ...]] = {
     "P": (((_X0, _Y0), (_X0, _Y2), (_X2, _Y2), (_X2, _Y1), (_X0, _Y1)),),
     "Q": (
         ((_X0, _Y0), (_X0, _Y2), (_X2, _Y2), (_X2, _Y0), (_X0, _Y0)),
-        ((_X1, _Y0 + 0.16), (_X2 + 0.02, _Y0 - 0.06)),
+        ((_X1, _Y0 + 0.16), (_X2, _Y0)),
     ),
     "R": (((_X0, _Y0), (_X0, _Y2), (_X2, _Y2), (_X2, _Y1), (_X0, _Y1), (_X2, _Y0)),),
-    "S": (((_X2, _Y2), (_X0, _Y2), (_X0, _Y1), (_X2, _Y1), (_X2, _Y0), (_X0, _Y0)),),
+    # La S llevaba la MISMA geometria que el 5, byte a byte. Lo caza el chequeo
+    # de colisiones, no la vista: en un HUD "5 MS" y "S MS" salian identicos.
+    # Se distingue con los dos ganchos terminales, que es lo que separa una S de
+    # un 5 en cualquier fuente de trazos.
+    "S": (
+        (
+            (_X2, _Y2 - 0.12),
+            (_X2, _Y2),
+            (_X0, _Y2),
+            (_X0, _Y1),
+            (_X2, _Y1),
+            (_X2, _Y0),
+            (_X0, _Y0),
+            (_X0, _Y0 + 0.12),
+        ),
+    ),
     "T": (((_X0, _Y2), (_X2, _Y2)), ((_X1, _Y2), (_X1, _Y0))),
     "U": (((_X0, _Y2), (_X0, _Y0), (_X2, _Y0), (_X2, _Y2)),),
     "V": (((_X0, _Y2), (_X1, _Y0), (_X2, _Y2)),),
@@ -124,7 +148,7 @@ TRAZOS: dict[str, tuple[tuple[tuple[float, float], ...], ...]] = {
     "Y": (((_X0, _Y2), (_X1, _Y1), (_X2, _Y2)), ((_X1, _Y1), (_X1, _Y0))),
     "Z": (((_X0, _Y2), (_X2, _Y2), (_X0, _Y0), (_X2, _Y0)),),
     ".": (((_X1, _Y0), (_X1, _Y0 + 0.04)),),
-    ",": (((_X1, _Y0 + 0.06), (_X1 - 0.06, _Y0 - 0.08)),),
+    ",": (((_X1, _Y0 + 0.10), (_X1 - 0.06, _Y0)),),
     ":": (((_X1, _Y1 - 0.16), (_X1, _Y1 - 0.12)), ((_X1, _Y1 + 0.12), (_X1, _Y1 + 0.16))),
     "%": (
         ((_X0, _Y0), (_X2, _Y2)),
@@ -135,7 +159,7 @@ TRAZOS: dict[str, tuple[tuple[tuple[float, float], ...], ...]] = {
     "-": (((_X0 + 0.04, _Y1), (_X2 - 0.04, _Y1)),),
     "(": (((_X1 + 0.08, _Y2), (_X1 - 0.10, _Y1), (_X1 + 0.08, _Y0)),),
     ")": (((_X1 - 0.08, _Y2), (_X1 + 0.10, _Y1), (_X1 - 0.08, _Y0)),),
-    "|": (((_X1, _Y0 - 0.04), (_X1, _Y2 + 0.04)),),
+    "|": (((_X1, _Y0), (_X1, _Y2)),),
 }
 
 # Número de componentes conexas por glifo. **Se DECLARA y se VERIFICA contra el
@@ -169,6 +193,78 @@ def _segmentos(char: str) -> np.ndarray:
     return np.asarray(segs, dtype=np.float64).reshape(-1, 4)
 
 
+def _caja_de_tinta() -> tuple[float, float, float, float]:
+    """La caja de tinta, **derivada de los trazos**, no declarada a ojo.
+
+    Derivarla es seguro y declararla no lo era: sale de `TRAZOS`, que son los
+    datos de diseno, no del rasterizador. (`COMPONENTES` es el caso contrario y
+    por eso SI va declarado: derivarlo del rasterizador haria que el criterio A2
+    se verificase a si mismo.) Declarada valia (0, 0, 0,646, 0,700) y la tinta
+    real ocupa 0,655 x 0,775 em: recortaba media anchura de trazo por tres lados,
+    y ese recorte sesga el centroide MEDIDO, que es exactamente lo que A1 mide.
+
+    Es una caja UNICA para todos los glifos --la fuente es de paso fijo-- y por
+    tanto un superconjunto de cada uno, que es lo que la regla de asignacion de
+    tinta del criterio A necesita para no robarle tinta al vecino.
+    """
+    w = ANCHURA_TRAZO * 0.5
+    xs: list[float] = []
+    ys: list[float] = []
+    for char in _ORDEN:
+        if not TRAZOS.get(char):
+            continue
+        seg = _segmentos(char)
+        xs += [seg[:, 0].min() - w, seg[:, 2].min() - w, seg[:, 0].max() + w, seg[:, 2].max() + w]
+        ys += [seg[:, 1].min() - w, seg[:, 3].min() - w, seg[:, 1].max() + w, seg[:, 3].max() + w]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+CAJA_X0, CAJA_Y0, ANCHO_CAJA, ALTO_CAJA = _caja_de_tinta()
+
+
+def _area_de_trazo(char: str) -> float:
+    """Area del trazo del glifo, en em cuadrados. **Geometria cerrada.**
+
+    Es la suma de las longitudes de los segmentos de `TRAZOS`. No toca el campo
+    de distancias, asi que sirve de referente independiente para la tercera
+    clausula del criterio A --la masa de tinta--, que existe porque las dos
+    primeras tienen un punto ciego demostrado: `0` y `O` difieren en una
+    diagonal entera y sus centroides COINCIDEN exactamente en (0,35, 0,35) por
+    simetria, asi que A1 daba cociente 1,00x en los tres cuerpos, y como ambos
+    son de una pieza A2 tampoco los distingue. Por longitud se separan 3,47
+    contra 2,56 em, un 36 %.
+    """
+    if not TRAZOS.get(char):
+        return 0.0
+    w = ANCHURA_TRAZO
+    area = 0.0
+    for poli in TRAZOS[char]:
+        p = np.asarray(poli, dtype=np.float64)
+        largo = float(np.hypot(*(p[1:] - p[:-1]).T).sum())
+        # Rectangulo del trazo MAS los dos casquetes de extremo, que juntos
+        # suman un disco. Sin los casquetes la referencia es pesima para trazos
+        # cortos: el punto `.` mide 0,04 em de largo y sus extremos aportan mas
+        # area que el trazo, asi que su cociente salia 2,5 veces el del resto y
+        # SATURABA el maximo de A3 --nulo 1,49 y ciego al glifo cambiado, porque
+        # el peor glifo era el mismo en el caso sano y en el corrupto--.
+        area += largo * w + np.pi * (w * 0.5) ** 2
+    return float(area)
+
+
+# Las dos invariantes del rediseno, comprobadas al importar en vez de confiadas a
+# un comentario. Las dos estaban rotas antes y ninguna dio un error: la primera
+# se veia como trazos finos y la segunda como manchas fusionadas.
+assert CELDA_Y0 <= CAJA_Y0 and CAJA_Y0 + ALTO_CAJA <= CELDA_Y0 + AVANCE, (
+    f"la celda [{CELDA_Y0}, {CELDA_Y0 + AVANCE}] no contiene la tinta "
+    f"[{CAJA_Y0}, {CAJA_Y0 + ALTO_CAJA}]: los trazos del borde saldran recortados"
+)
+assert (AVANCE - ANCHO_CAJA) * PX_EM_MINIMO >= 2.0, (
+    f"hueco entre glifos {(AVANCE - ANCHO_CAJA) * PX_EM_MINIMO:.2f} px a "
+    f"{PX_EM_MINIMO} px/em: por debajo de 2 px las manchas conexas se fusionan"
+)
+
+
 def _centroide_analitico(char: str) -> tuple[float, float]:
     """Centroide del trazo: media de los puntos medios ponderada por longitud.
 
@@ -182,7 +278,7 @@ def _centroide_analitico(char: str) -> tuple[float, float]:
     """
     s = _segmentos(char)
     if len(s) == 0:
-        return (AVANCE * 0.5, ALTO_CAJA * 0.5)
+        return (AVANCE * 0.5, CAJA_Y0 + ALTO_CAJA * 0.5)
     medios = np.column_stack(((s[:, 0] + s[:, 2]) * 0.5, (s[:, 1] + s[:, 3]) * 0.5))
     largos = np.hypot(s[:, 2] - s[:, 0], s[:, 3] - s[:, 1])
     total = largos.sum()
@@ -197,19 +293,32 @@ def _centroide_analitico(char: str) -> tuple[float, float]:
 class Fuente:
     """Trazos, métricas y atlas. Sin GPU, sin assets, sin dependencias nuevas."""
 
-    __slots__ = ("avance", "caja", "centroides", "componentes", "n_glifos", "orden")
+    __slots__ = (
+        "anchura_trazo",
+        "areas",
+        "avance",
+        "caja",
+        "celda_y0",
+        "centroides",
+        "componentes",
+        "n_glifos",
+        "orden",
+    )
 
     def __init__(self) -> None:
         self.orden = _ORDEN
         self.n_glifos = len(_ORDEN)
         self.avance = AVANCE
+        self.celda_y0 = CELDA_Y0
+        self.anchura_trazo = ANCHURA_TRAZO
+        self.areas = {c: _area_de_trazo(c) for c in _ORDEN}
         # Caja del glifo, en em, relativa a la pluma. **Es la regla de asignación
         # de tinta a glifo del criterio A1**, y no es un detalle: con la banda
         # [pluma, pluma+avance) el suelo del nulo es 3,06–6,16 px y el criterio
         # caza 5 de 12; con la caja, 0,70–0,78 px y caza 12 de 12 con margen de
         # 7,8× a 16,2×. Las cajas de glifos contiguos no se solapan (0,646 em
         # contra 0,714 de avance).
-        self.caja = (0.0, 0.0, ANCHO_CAJA, ALTO_CAJA)
+        self.caja = (CAJA_X0, CAJA_Y0, ANCHO_CAJA, ALTO_CAJA)
         self.centroides = np.array([_centroide_analitico(c) for c in _ORDEN], dtype=np.float64)
         self.componentes = np.array([COMPONENTES[c] for c in _ORDEN], dtype=np.int32)
 
@@ -236,6 +345,10 @@ class Fuente:
             salida.append((i * AVANCE + cx, cy))
         return np.asarray(salida, dtype=np.float64).reshape(-1, 2)
 
+    def area_de(self, texto: str) -> np.ndarray:
+        """Area de trazo de cada glifo no vacio de la cadena, en em cuadrados."""
+        return np.asarray([self.areas[c] for c in texto if c != " "], dtype=np.float64)
+
     # -- atlas ---------------------------------------------------------------
 
     def construir_atlas(self, celda_px: int, *, columnas: int = 8, rango_em: float = 0.14) -> dict:
@@ -257,7 +370,7 @@ class Fuente:
         # Muestreo en el CENTRO del píxel, en coordenadas em de la celda.
         t = (np.arange(celda_px, dtype=np.float64) + 0.5) / celda_px
         ex = t * AVANCE
-        ey = (1.0 - t) * AVANCE  # y hacia arriba; la fila 0 es la parte alta
+        ey = CELDA_Y0 + (1.0 - t) * AVANCE  # y hacia arriba; la fila 0 es la alta
         gx, gy = np.meshgrid(ex, ey)
         px = gx.ravel()
         py = gy.ravel()
@@ -292,10 +405,10 @@ class Fuente:
         """
         n = len(texto)
         ancho = round(n * AVANCE * px_em) + 2 * margen
-        alto = round(ALTO_CAJA * px_em) + 2 * margen
+        alto = round(AVANCE * px_em) + 2 * margen  # la celda, no la caja
         img = np.zeros((alto, ancho), dtype=np.float64)
         xs = (np.arange(ancho, dtype=np.float64) + 0.5 - margen) / px_em
-        ys = (alto - margen - 0.5 - np.arange(alto, dtype=np.float64)) / px_em
+        ys = CELDA_Y0 + AVANCE - (np.arange(alto, dtype=np.float64) + 0.5 - margen) / px_em
         gx, gy = np.meshgrid(xs, ys)
         # Anchura de trazo con suelo de 1,0 px: sin él, a 8 px seis glifos
         # (E F H I L T) nunca alcanzan cobertura 0,5 (máximo medido 0,459).
