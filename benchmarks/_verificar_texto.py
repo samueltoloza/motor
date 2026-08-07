@@ -145,7 +145,7 @@ def criterio_a(
     esperados = np.column_stack(
         (
             ox + esperados_em[:, 0] * px_em,
-            # El alto de la celda es  em, no el de la caja: es lo que
+            # El alto de la celda es `avance` em, no el de la caja: es lo que
             # el quad cubre. Confundirlos mete un sesgo que crece con el cuerpo.
             oy + (fuente.avance - esperados_em[:, 1]) * px_em,
         )
