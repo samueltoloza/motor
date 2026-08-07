@@ -27,8 +27,13 @@ Se dice aquí porque un release que la esconde miente:
 - **El número de agentes sostenible no está resuelto.** El barrido de la Fase 6b
   (`benchmarks/s13_cierre.py`, 3 rondas round-robin con enfriado) sale **no
   monótono** —5.000 agentes midieron menos que 4.000— y los tres saltos entre
-  escalas caen **por debajo del ruido propio del control nulo (1,39 ms)**. Lo
-  publicable es un **rango de 2.000 a 5.000 agentes** en la máquina de
+  escalas caen por debajo del ruido del control nulo. **RETRACTADO**: el
+  umbral de 1,39 ms no es estable —dos puntos de carga idéntica midieron 0,0950
+  y 0,2790 ms— y la regla que lo usa pierde potencia al añadir rondas. Lo
+  publicable **no era un rango medido** sino los extremos del barrido,
+  `min(ESCALAS)`–`max(ESCALAS)`. La escala declarada del motor es la de la
+  Fase 7: **1.000 agentes en un mundo de 220×220**. Lo que decía este párrafo
+  era «2.000 a 5.000 agentes» en la máquina de
   referencia, no un número. El «~4.000» del informe de Fase 6 **no se reproduce**.
 - **Los presupuestos absolutos no son normativos**: portátil de refrigeración
   pasiva sin control térmico. Lo que viaja son los cocientes pareados.

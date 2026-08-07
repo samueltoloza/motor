@@ -670,3 +670,59 @@ class TestRegresionesAdversariales5c:
         ).end()
         frame.finish()
         capas.destroy()
+
+
+def test_una_entrada_de_staging_que_no_desmapea_se_retira_del_anillo() -> None:
+    """Un fallo transitorio envenenaba el anillo de forma **permanente**.
+
+    `unmap()` estaba dentro del `try` de `_collect_timings`, así que si
+    `read_mapped` fallaba el buffer se quedaba mapeado y la entrada volvía al
+    pool como `'free'`. Todo `map_async` posterior sobre ella fallaba. Medido
+    con anillo y buffers reales, con **un solo** fallo inyectado: 11 usos, 0
+    unmaps, **1** muestra resuelta y `_timings_dropped` = 11 — pérdida silenciosa
+    del 100 % de las muestras de GPU durante el resto del proceso.
+
+    Este test no necesita GPU: comprueba la máquina de estados del anillo.
+    """
+    import engine.rhi._wgpu as w
+
+    class _BufRoto:
+        def __init__(self):
+            self.unmaps = 0
+
+        def read_mapped(self, *a):
+            raise RuntimeError("lectura fallida")
+
+        def unmap(self):
+            self.unmaps += 1
+            raise RuntimeError("ya estaba desmapeado")
+
+    class _Promesa:
+        _state = "fulfilled"
+
+        def sync_wait(self):
+            return None
+
+    ctx = w.WgpuGraphicsContext.__new__(w.WgpuGraphicsContext)
+    buf = _BufRoto()
+    entrada = {
+        "state": "inflight",
+        "promise": _Promesa(),
+        "buffer": buf,
+        "labels": ("escena",),
+        "frame": 1,
+    }
+    ctx._ts_staging = [entrada]
+    ctx._timings_dropped = 0
+    ctx._staging_quemadas = 0
+    ctx._ts_period = 1.0
+    ctx._timings = w.GpuTimings(frame_index=-1, ms={})
+    ctx._timings_pending = __import__("collections").deque()
+    ctx._collect_timings()
+
+    assert buf.unmaps == 1, "no se intentó desmapear: el buffer queda mapeado para siempre"
+    assert entrada["state"] == "quemada", f"la entrada volvió al pool como {entrada['state']!r}"
+    assert ctx._staging_quemadas == 1
+    assert w.WgpuGraphicsContext._take_free_staging(ctx) is None, (
+        "una entrada que no se pudo desmapear se sigue repartiendo"
+    )

@@ -167,7 +167,16 @@ def main() -> int:
             print("5. el camino de GPU: ventana y un frame dibujado, desde el wheel")
             try:
                 proceso_gpu = _correr(
-                    [str(py), "-m", "games.colonia", AGENTES_GPU], cwd=neutro, env=entorno
+                    # `--sin-hud` NO es comodidad: el HUD emite un draw por
+                    # frame el solo, asi que con el encendido `draws_total`
+                    # nunca baja de `frames` y el testigo de dibujo se satura.
+                    # Medido: con `InstancedMeshFeature.render` convertido en
+                    # no-op y 400 agentes, este ataque pasaba con
+                    # draws_total=600 e instancias_total=257.401, o sea
+                    # APROBANDO UNA COLONIA INVISIBLE.
+                    [str(py), "-m", "games.colonia", AGENTES_GPU, "--sin-hud"],
+                    cwd=neutro,
+                    env=entorno,
                 )
                 gpu = json.loads(proceso_gpu.stdout.strip().splitlines()[-1])
             except subprocess.CalledProcessError as e:
@@ -207,10 +216,20 @@ def main() -> int:
         # en el color de limpieza. El motor abre el pass «escena»
         # incondicionalmente, así que hay timestamps aunque no se dibuje nada.
         print(f"   draws / instancias     : {gpu['draws_total']} / {gpu['instancias_total']:,}")
-        if gpu["draws_total"] <= 0:
-            problemas.append("0 draw calls: el slice abrió el pass pero NO dibujó nada")
-        if gpu["instancias_total"] <= 0:
-            problemas.append("0 instancias emitidas: no se envió geometría")
+        # UN DRAW POR FRAME COMO MINIMO, no «más de cero». Con `--sin-hud` el
+        # unico que dibuja es la malla, asi que `draws_total >= frames` es un
+        # testigo real. `> 0` lo satisface un solo draw en 600 frames.
+        if gpu["draws_total"] < gpu["frames"]:
+            problemas.append(
+                f"{gpu['draws_total']} draws en {gpu['frames']} frames: el slice abrió el "
+                "pass y no dibujó la escena"
+            )
+        # `instancias_total` NO es testigo de dibujo y nunca lo fue: suma
+        # `feature.instances`, que se rellena en EXTRACT. Con `render` muerto da
+        # 600 frames x 400 agentes exactos. Se publica como cobertura de
+        # extract, no como prueba de que algo llegó a la pantalla.
+        if gpu["instancias_total"] < gpu["frames"]:
+            problemas.append("extract no emitió geometría en algún frame")
     if problemas:
         print("\nFALLO: " + "; ".join(problemas))
         return 1

@@ -306,6 +306,13 @@ def main() -> dict:
                 ts_overflow = max(ts_overflow, engine.gfx.last_frame_stats.timestamp_overflow)
                 if i >= WARMUP:
                     for muestra in lote:
+                        # El frame del instrumento del criterio G no cuenta
+                        # como frame del motor: si entra en `gpu_vistos`, la
+                        # cobertura publica 199,83 % y el guardián «sin muestras
+                        # no hay veredicto» queda sobre la variable equivocada.
+                        if all(e.startswith("hud-captura") for e in muestra.ms):
+                            gpu_captura += 1
+                            continue
                         if muestra.frame_index in gpu_vistos:
                             gpu_duplicadas += 1
                             continue

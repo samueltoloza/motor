@@ -353,3 +353,35 @@ separa «no hay efecto» de «el instrumento está sordo».
 - **Sabotajes ejecutados, no razonados**: tres contra el criterio A, uno contra
   el manifiesto del wheel, y el orden inverso de pytest que antes fallaba 3 de 3
   y ahora pasa 3 de 3.
+
+
+## 12. Revisión adversarial, ejecutada con retraso — y lo que se arregló
+
+El paso 4 del proceso no se hizo al cerrar esta fase. Se hizo el **2026-08-07**:
+[`fase6b-revision.md`](fase6b-revision.md), catorce agentes, **39 hallazgos
+confirmados** tras refutación con código ejecutado.
+
+**La respuesta al encargo principal.** Este informe admitía dos veces haber
+verificado sus propios arreglos (§8, y el criterio F: «el arreglo lo verifiqué
+yo»). El veredicto del tercero es más incómodo que «los arreglos eran falsos»:
+eran **correctos y estrechos**. Cada uno atado al síntoma que lo motivó, ninguno
+atado a la clase de fallo que su documentación reclama.
+
+**Arreglado:**
+
+| qué | estaba | está |
+|---|---|---|
+| criterio **F**, ataque 5 | **aprobaba una colonia invisible**: con `render` en no-op daba `draws_total=600`, cero problemas, porque el HUD de la Fase 9 satura el contador él solo | corre con `--sin-hud` y exige `draws >= frames`. `instancias_total` se degrada a cobertura de *extract*: **nunca fue testigo de dibujo** |
+| anillo de staging | `unmap()` dentro del `try`: **un** fallo transitorio lo envenenaba para siempre (11 usos, 0 unmaps, 1 muestra) | `unmap()` en `finally`, entrada marcada `quemada`, contador `gpu_staging_quemadas`, y un test sin GPU que lo cubre |
+| guardián del veredicto | `gpu_vistos` contaba el frame del instrumento: cobertura 199,83 % | el pase `hud-captura` no entra en `gpu_vistos` |
+| `s13_cierre.py` | la Fase 7 encendió la física y el banco no se enteró: medía otro motor y el barrido da hoy `escalas_que_cumplen = []` | pasa `--sin-fisica`, con el checksum que lo demuestra (12.708 / 3.177,0 idéntico al árbol de cierre) |
+| ROADMAP y CHANGELOG | **publicaban los dos críticos ya retractados**, y el CHANGELOG viaja en el sdist | retractados donde se leen, no solo aquí |
+
+**Lo que NO se ha rehecho, y por qué.** El **criterio D** requiere corridas con
+ventana para volver a medirse y su veredicto de cabecera —«p99 no publicable en 6
+de 6»— sale TRUE en **2 de 21** hoy: no es determinista y el listón dispersa 3,6
+veces más que la señal. **Queda retirado de facto**: la cifra de este informe no
+debe citarse hasta rehacerlo con el calibrador arreglado y los estados térmicos
+emparejados. El **criterio E** sigue fallado, pero por una causa distinta de la
+publicada: la regla es **anticonvergente** —potencia 85,8 % con `n`=2 y 0,1 % con
+`n`=50— así que ni más rondas ni mejor control térmico lo arreglarían.

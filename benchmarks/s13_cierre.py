@@ -65,7 +65,16 @@ if "--rapido" in sys.argv:
 def _corre(agentes: int) -> dict:
     """Una corrida headless en su propio proceso. El JSON va en la última línea."""
     salida = subprocess.run(
-        [sys.executable, "-m", "games.colonia", str(agentes), "--headless"],
+        # `--sin-fisica` es OBLIGATORIO aqui, no una opcion. La Fase 7 encendio
+        # la fisica en el slice y este banco no se entero: desde entonces mide un
+        # motor DISTINTO del que produjo la tabla del §4 del informe de la 6b.
+        # Medido: el arbol de 0c11f67 a 4.000 agentes da 12.708 recolecciones y
+        # 3.177,0 almacenado; HEAD con --sin-fisica da lo MISMO byte a byte; HEAD
+        # por defecto da 12.171 / 1.017,0. Y el barrido de hoy con fisica devuelve
+        # `escalas_que_cumplen = []`, o sea que el veredicto se ha invertido sin
+        # que nadie lo anotara. Con este flag el banco vuelve a comparar contra su
+        # propia tabla; medir CON fisica es otra pregunta y necesita otra tabla.
+        [sys.executable, "-m", "games.colonia", str(agentes), "--headless", "--sin-fisica"],
         cwd=RAIZ,
         capture_output=True,
         text=True,

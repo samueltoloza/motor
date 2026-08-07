@@ -526,6 +526,7 @@ class WgpuGraphicsContext(GraphicsContext):
         "_last_stats",
         "_queue",
         "_size",
+        "_staging_quemadas",
         "_surface_format",
         "_timings",
         "_timings_dropped",
@@ -573,6 +574,9 @@ class WgpuGraphicsContext(GraphicsContext):
         self._timings = GpuTimings()
         self._timings_pending: deque[GpuTimings] = deque()
         self._timings_dropped = 0
+        # Entradas del anillo retiradas por no poder desmapearse. Sin este
+        # contador, agotar el anillo es indistinguible de no medir nada.
+        self._staging_quemadas = 0
 
         if FeatureBit.TIMESTAMP_QUERY in self._adapter_desc.features:
             self._ts_query_set = self._device.create_query_set(type="timestamp", count=_TS_QUERIES)
@@ -654,6 +658,16 @@ class WgpuGraphicsContext(GraphicsContext):
         quien mide tiene que poder pegarlo al informe sin tocar `_ts_period`.
         """
         return self._ts_period
+
+    @property
+    def gpu_staging_quemadas(self) -> int:
+        """Entradas del anillo de staging retiradas por fallo al desmapear.
+
+        Si esto crece, el instrumento de GPU se esta quedando sin anillo y las
+        muestras se pierden **antes** de resolverse, o sea sin incrementar
+        `gpu_timings_dropped`.
+        """
+        return self._staging_quemadas
 
     @property
     def gpu_timings_dropped(self) -> int:
@@ -1073,10 +1087,10 @@ class WgpuGraphicsContext(GraphicsContext):
                     labels[i]: (ticks[i * 2 + 1] - ticks[i * 2]) * self._ts_period / 1e6
                     for i in range(len(labels))
                 }
-                buf.unmap()
             except Exception:
                 _log.exception("fallo resolviendo timestamps de GPU; se descarta la muestra")
                 self._timings_dropped += 1
+                ms = None
             else:
                 muestra = GpuTimings(frame_index=entry["frame"], ms=ms)
                 # La cola se queda con TODAS las muestras resueltas, incluidas
@@ -1092,7 +1106,22 @@ class WgpuGraphicsContext(GraphicsContext):
                     self._timings_dropped += 1
                 if entry["frame"] > self._timings.frame_index:
                     self._timings = muestra
-            entry["state"] = "free"
+            # `unmap()` va en `finally` y NO dentro del `try`. Estaba dentro, asi
+            # que un unico fallo transitorio de `read_mapped` dejaba el buffer
+            # MAPEADO para siempre; la entrada volvia al pool como 'free' y todo
+            # `map_async` posterior sobre ella fallaba. Medido con anillo y
+            # buffers reales, un solo fallo inyectado: 11 usos, 0 unmaps, UNA
+            # muestra resuelta y `_timings_dropped` = 11. Perdida silenciosa del
+            # 100 % de las muestras de GPU el resto del proceso, y el unico
+            # sintoma era un contador que el ataque 5 exige que valga cero.
+            quemada = False
+            try:
+                buf.unmap()
+            except Exception:
+                _log.exception("no se pudo desmapear el buffer de timestamps; se retira")
+                quemada = True
+                self._staging_quemadas += 1
+            entry["state"] = "quemada" if quemada else "free"
             entry["promise"] = None
             entry["labels"] = ()
             entry["frame"] = -1
