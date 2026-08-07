@@ -221,14 +221,31 @@ class TestAtlas:
         esperadas = fmod.ANCHURA_TRAZO / fmod.AVANCE * self.CELDA
         assert filas < esperadas * 0.75, f"{filas} filas: debería estar recortada, no completa"
 
-    def test_el_atlas_no_depende_del_cuerpo(self) -> None:
-        """Criterio E: el byte codifica la DISTANCIA, no la cobertura, así que un
-        único atlas sirve para todos los cuerpos. Es la razón de que se construya
-        una vez y no una por tamaño."""
-        f = Fuente()
-        a = f.construir_atlas(32)
-        assert a["atlas"].shape == (a["filas"] * 32, a["columnas"] * 32)
-        assert a["n_glifos"] == f.n_glifos
+    def _tinta_del_cero(self, celda: int) -> float:
+        a = Fuente().construir_atlas(celda)
+        k = fmod._ORDEN.index("0")
+        fila, col = divmod(k, a["columnas"])
+        cel = a["atlas"][fila * celda : (fila + 1) * celda, col * celda : (col + 1) * celda]
+        return float((cel > 127).mean())
+
+    def test_la_forma_codificada_converge_con_la_celda(self) -> None:
+        """Criterio E: el byte codifica la DISTANCIA, no la cobertura, así que la
+        FORMA que el atlas guarda no depende de la resolución de la celda.
+
+        La versión anterior comprobaba `a["atlas"].shape == (filas*32, cols*32)`
+        y `a["n_glifos"] == f.n_glifos`: las dos son la misma expresión que
+        construye el objeto, o sea que comparaba un array consigo mismo y no
+        podía fallar.
+        """
+        f64, f128 = self._tinta_del_cero(64), self._tinta_del_cero(128)
+        assert abs(f64 - f128) / f128 < 0.02, f"64px {f64:.5f} contra 128px {f128:.5f}"
+
+    def test_control_el_estadistico_si_distingue_resoluciones(self) -> None:
+        """El control del anterior. Si el estadístico fuese insensible, la
+        convergencia de arriba sería vacía. A celda 16 la forma **sí** difiere
+        —0,363 contra 0,332, un 9 %— porque a esa resolución el borde no cabe."""
+        f16, f128 = self._tinta_del_cero(16), self._tinta_del_cero(128)
+        assert abs(f16 - f128) / f128 > 0.05, f"16px {f16:.5f} contra 128px {f128:.5f}"
 
 
 class TestRasterizadorCpu:
@@ -237,12 +254,38 @@ class TestRasterizadorCpu:
         assert img.min() >= 0.0 and img.max() <= 1.0
 
     def test_el_suelo_de_anchura_salva_los_glifos_finos_a_ocho_pixeles(self) -> None:
-        """Sin suelo de 1,0 px en la anchura de trazo, a 8 px/em seis glifos
-        (E F H I L T) **nunca alcanzan cobertura 0,5**: máximo medido 0,459, o
-        sea que a ese cuerpo desaparecen."""
+        """A 8 px/em, **todos** los glifos alcanzan cobertura 0,5. Sin el suelo,
+        `.` se queda en 0,403 y desaparece.
+
+        La versión anterior de este test decía «seis glifos (E F H I L T) nunca
+        alcanzan 0,5, máximo medido 0,459» y **las dos mitades eran falsas**: sin
+        suelo esos seis dan 0,78 y 0,66, y el único glifo que cae por debajo es
+        el punto. Peor: el test **pasaba con `ANCHURA_TRAZO = −1,0`**, porque a
+        8 px/em `semi = max(w/2, 0.5/px_em)` vale 0,0625 para todo w ≤ 0,125, o
+        sea que su observable era *literalmente independiente* de la magnitud que
+        decía controlar. Su control está justo debajo.
+        """
         f = Fuente()
-        for c in "EFHILT":
-            assert f.rasterizar(c, 8).max() >= 0.5, f"{c!r} no llega a media cobertura a 8 px/em"
+        for c in fmod._ORDEN:
+            if not fmod.TRAZOS.get(c):
+                continue
+            assert f.rasterizar(c, 8).max() >= 0.5, f"{c!r} no llega a media cobertura"
+
+    def test_control_sin_el_suelo_el_punto_desaparece(self) -> None:
+        """El control del anterior: con la anchura desnuda —sin el suelo de
+        1,0 px— el punto se queda en 0,403 y no se ve. Sin este test, el de
+        arriba pasaría aunque el suelo no existiera."""
+        semi = fmod.ANCHURA_TRAZO * 0.5
+        px_em, margen = 8, 2
+        lado = round(fmod.AVANCE * px_em) + 2 * margen
+        xs = (np.arange(lado, dtype=np.float64) + 0.5 - margen) / px_em
+        filas = (np.arange(lado, dtype=np.float64) + 0.5 - margen) / px_em
+        ys = fmod.CELDA_Y0 + fmod.AVANCE - filas
+        gx, gy = np.meshgrid(xs, ys)
+        d = fmod._distancia_a_segmentos(gx.ravel(), gy.ravel(), fmod._segmentos("."))
+        sin_suelo = float(np.clip(0.5 + (semi - d) * px_em, 0.0, 1.0).max())
+        assert sin_suelo < 0.5, f"sin suelo el punto da {sin_suelo:.4f}: el control no controla"
+        assert Fuente().rasterizar(".", px_em).max() >= 0.5
 
 
 # -- verificador del criterio A, contra verdad conocida -----------------------
@@ -280,27 +323,41 @@ class TestVerificadorContraVerdadConocida:
         for (mx, my), (cx, cy) in zip(medidos, centros, strict=True):
             assert np.hypot(mx - cx, my - cy) < 0.02, f"leyó ({mx:.3f}, {my:.3f}) de ({cx}, {cy})"
 
-    def test_control_un_desplazamiento_conocido_se_lee_entero(self) -> None:
-        """Si el mapeo em→píxel de la caja estuviera mal, el test anterior podría
-        pasar por compensación. Aquí el disco se mueve una cantidad conocida y el
-        instrumento tiene que leer **esa** cantidad, no otra."""
+    def test_control_un_sesgo_en_el_mapeo_lo_ve_el_criterio(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """El control de verdad del mapeo em→píxel, y el anterior no lo era.
+
+        La versión anterior movía el DISCO una cantidad conocida y comprobaba que
+        la resta medido−esperado la reflejaba. Eso no puede fallar: mover el disco
+        deja la resta invariante ante cualquier sesgo del mapeo, porque la ventana
+        de medida se mueve con el error. Medido: el error valía
+        **0,0122984137 px, idéntico** para desplazamientos de 0 a 8 px y para
+        `tapa_em` ∈ {0,7375; 0,775; 0,78; 0,86}, con tolerancia 0,02. Cuatro
+        mutaciones del mapeo —incluidos sesgos de 5 px— pasaban la suite entera.
+
+        Aquí se hace al revés: la tinta se queda donde el referente analítico dice,
+        y se corrompe **el mapeo del verificador**. Si A1 no crece, no controla.
+        """
         f = Fuente()
-        centros = _cajas(f, self.TEXTO, self.OX, self.OY, self.PX)
-        img = _lienzo(120, 260)
-        for cx, cy in centros:
-            _disco_suave(img, cx + 3.0, cy - 2.0, 5.0)
-        medidos = centroides_de_tinta(
-            img,
-            self.TEXTO,
-            origen_px=(self.OX, self.OY),
-            px_em=self.PX,
-            avance_em=f.avance,
-            caja_em=f.caja,
-            tapa_em=f.celda_y0 + f.avance,
+        px_em = 32.0
+        ox, oy = 30.0, 20.0
+        texto = "AB CD"
+        tapa = f.celda_y0 + f.avance
+        esperados = f.centroide_de(texto)
+        img = _lienzo(140, 280)
+        for cx, cy in esperados:
+            _disco_suave(img, ox + cx * px_em, oy + (tapa - cy) * px_em, 5.0)
+        sano = criterio_a(img, texto, f, origen_px=(ox, oy), px_em=px_em)
+        assert sano["a1_px"] < 0.15, f"con la tinta en su sitio A1 da {sano['a1_px']:.4f} px"
+
+        sesgo_em = 0.15
+        monkeypatch.setattr(f, "celda_y0", f.celda_y0 + sesgo_em)
+        roto = criterio_a(img, texto, f, origen_px=(ox, oy), px_em=px_em)
+        assert roto["a1_px"] > sesgo_em * px_em * 0.8, (
+            f"un sesgo de {sesgo_em * px_em:.1f} px en el mapeo da A1 {roto['a1_px']:.4f}: "
+            "el criterio no ve el error que dice medir"
         )
-        for (mx, my), (cx, cy) in zip(medidos, centros, strict=True):
-            assert mx - cx == pytest.approx(3.0, abs=0.02)
-            assert my - cy == pytest.approx(-2.0, abs=0.02)
 
     def test_la_masa_medida_es_el_area_del_disco(self) -> None:
         """En em cuadrados, que es la unidad en la que A3 compara contra el área
@@ -320,6 +377,35 @@ class TestVerificadorContraVerdadConocida:
         )
         esperada = np.pi * radio**2 / self.PX**2
         assert masas == pytest.approx(esperada, rel=0.015)
+
+    def test_el_cociente_mediano_de_masa_ve_una_deriva_global(self) -> None:
+        """`a3_cociente_mediano` existe porque A3 **normaliza por la mediana** y
+        es por tanto ciego a una corrupción que engorde TODOS los trazos por
+        igual. Hasta ahora ese campo no lo leía nadie —ni un test, ni el banco—,
+        o sea que el punto ciego seguía abierto con el remedio ya escrito.
+        """
+        f = Fuente()
+        texto = self.TEXTO
+        tapa = f.celda_y0 + f.avance
+        medidos = []
+        for radio in (5.0, 6.5):
+            img = _lienzo(120, 260)
+            for cx, cy in _cajas(f, texto, self.OX, self.OY, self.PX):
+                _disco_suave(img, cx, cy, radio)
+            masas = masas_de_tinta(
+                img,
+                texto,
+                origen_px=(self.OX, self.OY),
+                px_em=self.PX,
+                avance_em=f.avance,
+                caja_em=f.caja,
+                tapa_em=tapa,
+            )
+            medidos.append(float(np.median(masas / f.area_de(texto))))
+        cociente = medidos[1] / medidos[0]
+        assert cociente == pytest.approx((6.5 / 5.0) ** 2, rel=0.05), (
+            f"la mediana pasa de {medidos[0]:.4f} a {medidos[1]:.4f}: no sigue al área"
+        )
 
     def test_las_manchas_se_cuentan_una_por_disco(self) -> None:
         img, centros = self._imagen()
@@ -393,17 +479,21 @@ class TestCriterioAConGpu:
         from engine.runtime import Engine
 
         ancho, alto = 800, 220
+        PX_INICIAL = TestCriterioAConGpu.CUERPOS[0]
         engine = Engine(
             EngineConfig(app_name="texto-test", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
             window_config=WindowConfig(title="texto-test", width=ancho, height=alto),
             headless=False,
         )
-        overlays = {
-            px: TextOverlayFeature(engine.gfx, ancho=ancho, alto=alto, px_em=px)
-            for px in TestCriterioAConGpu.CUERPOS
-        }
-        for ov in overlays.values():
-            engine.add_feature(ov)
+        # UN SOLO overlay para los tres cuerpos, y el cuerpo se cambia en
+        # caliente. El arnes anterior creaba uno por cuerpo --tres `Fuente`, tres
+        # atlas construidos-- que es literalmente la NEGACION del criterio E, y
+        # aun asi el test pasaba, porque leia `generaciones_atlas` de un solo
+        # overlay y el motor llama a `build()` una vez por feature: valia 1 por
+        # construccion.
+        ov = TextOverlayFeature(engine.gfx, ancho=ancho, alto=alto, px_em=PX_INICIAL)
+        engine.add_feature(ov)
+        overlays = {px: ov for px in TestCriterioAConGpu.CUERPOS}
         engine.start(scene=lambda w: None)
         destino = OffscreenTarget(
             engine.gfx, ancho=ancho, alto=alto, formato=engine.gfx.surface_format, label="texto"
@@ -417,7 +507,7 @@ class TestCriterioAConGpu:
         )
 
         def dibujar(px: int, emitir) -> tuple[np.ndarray, int]:
-            ov = overlays[px]
+            ov.px_em = px
             img, draws = None, 0
             for _ in range(4):
                 ov.limpiar()
@@ -502,17 +592,39 @@ class TestCriterioAConGpu:
         finally:
             engine.close()
 
-    def test_un_solo_draw_y_un_solo_atlas(self) -> None:
-        """Criterios B y E. El observable de E es «se construyó **exactamente
-        una** vez»: `regeneraciones == 0` lo satisface también un atlas que no se
-        construye nunca, y ese sistema entrega texto invisible."""
+    def test_un_solo_draw_y_un_solo_atlas(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Criterios B y E, contados donde de verdad se construyen los atlas.
+
+        El observable de E es «se construyó **exactamente una** vez»:
+        `regeneraciones == 0` lo satisface también un atlas que no se construye
+        nunca, y ese sistema entrega texto invisible. Pero leer
+        `generaciones_atlas` de UN overlay tampoco vale: el motor llama a
+        `build()` una vez por feature, así que ese contador da 1 por
+        construcción. Aquí se cuentan las llamadas reales a `construir_atlas` de
+        **cualquier** `Fuente`, y se dibujan los tres cuerpos con el mismo atlas.
+        """
+        llamadas = []
+        original = Fuente.construir_atlas
+
+        def contando(self_, celda_px, **kw):
+            llamadas.append(celda_px)
+            return original(self_, celda_px, **kw)
+
+        monkeypatch.setattr(Fuente, "construir_atlas", contando)
         engine, overlays, dibujar = self._arnes()
         try:
-            _, draws = dibujar(24, lambda ov: ov.label(self.OX, self.OY, self.TEXTO))
-            assert draws == 1, f"{draws} draws para una cadena"
+            for px in self.CUERPOS:
+                _, draws = dibujar(px, lambda ov: ov.label(self.OX, self.OY, self.TEXTO))
+                assert draws == 1, f"{draws} draws a {px} px/em"
             ov = overlays[24]
-            assert ov.generaciones_atlas == 1, f"{ov.generaciones_atlas} generaciones de atlas"
+            assert len(llamadas) == 1, f"{len(llamadas)} atlas construidos: {llamadas}"
+            assert ov.generaciones_atlas == 1
             # panel + los glifos no vacíos, y nada más: los espacios no se emiten.
-            assert ov.instancias == 1 + sum(1 for c in self.TEXTO if c != " ")
+            esperadas = 1 + sum(1 for c in self.TEXTO if c != " ")
+            assert ov.instancias == esperadas
+            # El motor lee `instances`, no `instancias`. Sin este assert el
+            # contador que publica el slice puede quedarse en cero sin que nadie
+            # se entere, y con el el sabotaje (iii) se vuelve invisible.
+            assert ov.instances == esperadas
         finally:
             engine.close()

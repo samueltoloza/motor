@@ -143,6 +143,7 @@ class TextOverlayFeature(RenderFeature):
         "ancho",
         "color",
         "generaciones_atlas",
+        "instances",
         "instancias",
         "panel",
         "px_em",
@@ -174,6 +175,12 @@ class TextOverlayFeature(RenderFeature):
         self._cfg = np.zeros(16, dtype=np.float32)
         self._n = 0
         self.instancias = 0
+        # El motor lee `instances` (ingles), no `instancias`. Publicar solo el
+        # segundo hacia que `instancias_total` del slice contase CERO del HUD
+        # --18.000 instancias perdidas en 600 frames-- y con ello el sabotaje
+        # (iii) de esta fase, «abrio el pase y no emitio nada», quedaba
+        # indistinguible de un HUD sano en el JSON.
+        self.instances = 0
         # Contador del criterio E. `regeneraciones == 0` lo satisface un atlas
         # que no se construye NUNCA, y ese sistema entrega texto invisible; el
         # observable correcto es «se construyo exactamente una vez».
@@ -307,6 +314,7 @@ class TextOverlayFeature(RenderFeature):
         vivos = self._inst[: self._n]
         gfx.write_buffer(self._sb, np.ascontiguousarray(vivos))
         self.instancias = self._n
+        self.instances = self._n
         return int(vivos.nbytes + self._cfg.nbytes)
 
     def render(self, render_pass: RenderPass) -> None:

@@ -271,6 +271,7 @@ def main() -> dict:
     gpu_por_label: dict[str, list[float]] = {}
     gpu_vistos: set[int] = set()
     gpu_duplicadas = 0
+    gpu_captura = 0
     ts_overflow = 0
     # El criterio 2 se mide SOBRE LA CORRIDA, no al final. `_ultimo` solo guarda
     # la última marca por fila, así que una hambruna transitoria se borra en
@@ -309,6 +310,15 @@ def main() -> dict:
                             continue
                         gpu_vistos.add(muestra.frame_index)
                         for etiqueta, ms in muestra.ms.items():
+                            # El pase de captura del criterio G es del
+                            # INSTRUMENTO, no del motor. Contarlo inflaba
+                            # `gpu_total_p50_ms` un 29,5 % y dejaba
+                            # `gpu_cobertura` en 1,98 (198 %), o sea que el
+                            # veredicto «manda la CPU» lo decidia el aparato de
+                            # medir. Se excluye y se cuenta aparte.
+                            if etiqueta.startswith("hud-captura"):
+                                gpu_captura += 1
+                                continue
                             gpu_por_label.setdefault(etiqueta, []).append(ms)
             if i < WARMUP:
                 continue
@@ -378,6 +388,7 @@ def main() -> dict:
                     "hud_desajustes": captura.desajustes,
                     "hud_tasa_desajuste": round(captura.desajustes / max(captura.leidos, 1), 4),
                     "hud_ejemplos_fallo": captura.fallos,
+                    "hud_muestras_gpu_excluidas": gpu_captura,
                 }
             ),
             "frames": len(sim),
