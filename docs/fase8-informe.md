@@ -364,3 +364,38 @@ existe `GraphicsContext` sin superficie en esta RHI, y el diseño lo declara. Lo
 tiempos de GPU vienen de los timestamps de la RHI, por pase. Ningún absoluto es
 normativo por sí solo; lo son los cocientes con su control nulo publicado, las
 verificaciones contra teoría cerrada y los hechos estructurales.*
+
+
+## 8. Criterio E, revisado otra vez (2026-08-07) — **sigue NO OBTENIDO, y ahora se sabe por qué**
+
+Al arreglar el criterio C de la Fase 9 salió un sesgo que este banco tenía
+igual, y peor: **7 rondas es impar**, así que de los pares alternados cuatro van
+(con, sin) y tres (sin, con) — la inversión de orden no compensa. Y el **nulo
+nunca se invertía**: `na, nb` iban siempre en el mismo orden, o sea que su
+cociente medía el sesgo posicional en vez de cancelarlo. Por eso salía 0,9682,
+un 3,2 % sistemático **del mismo orden que la contención que se busca**.
+
+Corregido —8 rondas, nulo invertido, crudos publicados— y vuelto a medir:
+
+| | p10 | p50 | p90 |
+|---|---|---|---|
+| control nulo (sin contra sin) | **0,8759** | 0,9651 | **1,1186** |
+| contención (con contra sin) | 0,8815 | 0,9323 | 1,0787 |
+
+El criterio **sigue no obtenido**, pero la conclusión cambia de naturaleza. Antes
+el nulo parecía estrecho (0,9494–0,9870) y el solape se leía como «el efecto es
+pequeño». Con el sesgo fuera, **el nulo ocupa ±12 %** y el efecto buscado es del
+orden del 7 %: no es que el efecto sea pequeño, es que **este banco no tiene
+resolución para verlo**. Los crudos del nulo lo enseñan sin estadística: 1,062 ·
+0,986 · 0,972 · 0,807 · 0,953 · 1,252 · 0,905 · 0,958.
+
+La causa está declarada en el propio protocolo del banco: **rompe el
+muestra-a-muestra de la Constitución §4.2** y parea por bloques, porque la
+barrera de GPU obliga a cerrar el motor entre ramas. Un pareado por bloques
+hereda toda la deriva que ocurre dentro del bloque. Obtener este criterio exige
+alternar **frame a frame** con la feature encendida y apagada, que es un cambio
+de diseño del banco y no un ajuste de constantes.
+
+**Lo que no cambia**: el ×4 de la Fase 4 no se reproduce, y esa sigue siendo la
+conclusión que importa. Lo que se retira es la lectura «la contención es del
+9 %»: no está medida.

@@ -281,10 +281,15 @@ def contencion(*, frames: int = 200) -> dict:
     # inversion, o sea que el calentamiento y la deriva termica entraban
     # enteros en el cociente y siempre con el mismo signo. La revision
     # adversarial lo marco como «no obtenido con la resolucion declarada».
-    rondas = 7
+    # PAR, obligatoriamente. Con 7 rondas alternando, cuatro pares van (con, sin)
+    # y tres (sin, con): la inversion NO compensa y queda sesgo posicional. Es el
+    # mismo defecto que en el criterio C de la Fase 9, donde mover de 9 a 10
+    # rondas llevo el nulo de 1,0659 a 0,9823.
+    rondas = 8
     cocientes, nulos, con_ms, sin_ms = [], [], [], []
     for r in range(rondas):
-        if r % 2 == 0:
+        directo = r % 2 == 0
+        if directo:
             a, b = rama(True), rama(False)
         else:
             b, a = rama(False), rama(True)
@@ -295,7 +300,12 @@ def contencion(*, frames: int = 200) -> dict:
         con_ms.append(a["cpu_sim_p50_ms"])
         sin_ms.append(b["cpu_sim_p50_ms"])
         if None not in (na["cpu_sim_p50_ms"], nb["cpu_sim_p50_ms"]):
-            nulos.append(na["cpu_sim_p50_ms"] / max(nb["cpu_sim_p50_ms"], 1e-9))
+            # EL NULO TAMBIEN SE INVIERTE. Antes el cociente era siempre
+            # posicion-1 / posicion-2, asi que media el sesgo posicional en vez
+            # de cancelarlo: por eso salia 0,9682 en vez de ~1,00, y ese 3,2 %
+            # sistematico es del mismo orden que la contencion que se busca.
+            x, y = na["cpu_sim_p50_ms"], nb["cpu_sim_p50_ms"]
+            nulos.append((x / max(y, 1e-9)) if directo else (y / max(x, 1e-9)))
 
     def resumen(xs):
         if not xs:
@@ -327,6 +337,12 @@ def contencion(*, frames: int = 200) -> dict:
         ),
         "nulo_sin_vs_sin": nulo,
         "contencion_x": cont,
+        # Los crudos. Sin ellos nadie puede recalcular el pareado ni ver el sesgo.
+        "crudos_con_ms": [round(x, 5) for x in con_ms],
+        "crudos_sin_ms": [round(x, 5) for x in sin_ms],
+        "crudos_cocientes": [round(x, 5) for x in cocientes],
+        "crudos_nulos": [round(x, 5) for x in nulos],
+        "rondas": rondas,
         "cpu_con_gargantua_ms": resumen(con_ms),
         "cpu_sin_gargantua_ms": resumen(sin_ms),
         "obtenido": obtenido,
