@@ -1,0 +1,149 @@
+{
+ "adaptador": "Intel(R) Iris(R) Plus Graphics",
+ "px_em": 24,
+ "estado_termico": "no controlado; portatil pasivo",
+ "B": {
+  "filas": [
+   {
+    "glifos": 10,
+    "lineas": 1,
+    "glifos_no_vacios": 10,
+    "draws": 1,
+    "instancias": 11,
+    "tinta": 0.001507
+   },
+   {
+    "glifos": 100,
+    "lineas": 2,
+    "glifos_no_vacios": 100,
+    "draws": 1,
+    "instancias": 101,
+    "tinta": 0.017216
+   },
+   {
+    "glifos": 1000,
+    "lineas": 18,
+    "glifos_no_vacios": 1000,
+    "draws": 1,
+    "instancias": 1001,
+    "tinta": 0.171977
+   }
+  ],
+  "pase_vacio": {
+   "draws": 1,
+   "instancias": 1,
+   "tinta": 0.0
+  },
+  "cumple": true
+ },
+ "E": {
+  "generaciones_de_atlas": 1,
+  "fraccion_de_tinta_del_atlas": 0.159566,
+  "cumple": true
+ },
+ "F": {
+  "nulo": {
+   "a1_px": 0.7301,
+   "a2_manchas": 9,
+   "a3_masa": 0.0484,
+   "draws": 1,
+   "tinta": 0.001238
+  },
+  "i_indice_desplazado": {
+   "caza": "A1",
+   "a1_px": 8.472,
+   "a1_cociente": 11.603,
+   "a2_manchas": 9,
+   "a2_esperadas": 9,
+   "a2_cociente": 1.0,
+   "a3_masa": 9.3093,
+   "a3_cociente": 192.513,
+   "draws": 1,
+   "tinta": 0.00114
+  },
+  "ii_avance_cero": {
+   "caza": "A2",
+   "a1_px": 0.6122,
+   "a1_cociente": 0.838,
+   "a2_manchas": 1,
+   "a2_esperadas": 9,
+   "a2_cociente": 0.111,
+   "a3_masa": Infinity,
+   "a3_cociente": Infinity,
+   "draws": 1,
+   "tinta": 0.000197
+  },
+  "iii_quad_vacio": {
+   "caza": "B",
+   "a1_px": Infinity,
+   "a1_cociente": Infinity,
+   "a2_manchas": 0,
+   "a2_esperadas": 9,
+   "a2_cociente": 0.111,
+   "a3_masa": Infinity,
+   "a3_cociente": Infinity,
+   "draws": 1,
+   "tinta": 0.0
+  },
+  "i_cazada": true,
+  "ii_cazada": true,
+  "iii_cazada": true
+ },
+ "G_saboteadores": {
+  "sano": {
+   "frames": 120,
+   "valores_distintos": 120,
+   "desajustes": 0,
+   "tasa": 0.0
+  },
+  "congelado": {
+   "frames": 120,
+   "valores_distintos": 1,
+   "desajustes": 119,
+   "tasa": 0.9917
+  },
+  "desfasado": {
+   "frames": 120,
+   "valores_distintos": 119,
+   "desajustes": 119,
+   "tasa": 0.9917
+  },
+  "equivocado": {
+   "frames": 120,
+   "valores_distintos": 120,
+   "desajustes": 120,
+   "tasa": 1.0
+  }
+ },
+ "D": {
+  "pico_por_frame_bytes_p50": 4242,
+  "pico_por_frame_bytes_max": 11637,
+  "neto_por_frame_bytes_p50": 288,
+  "frames": 60
+ },
+ "C": {
+  "rondas": 9,
+  "frames_por_ronda": 40,
+  "on_p50_ms": 0.7003,
+  "off_p50_ms": 0.4581,
+  "sobrecoste_p50_ms": 0.2422,
+  "media_geometrica_on_off": 1.6246,
+  "ic95_on_off": [
+   1.4247,
+   1.7952
+  ],
+  "media_geometrica_nulo": 0.9593,
+  "ic95_nulo": [
+   0.913,
+   1.0105
+  ],
+  "control_positivo": 4.5412,
+  "p10_p50_p90_on_off": [
+   1.3709,
+   1.7718,
+   1.8672
+  ],
+  "nulo_en_1_00_mas_menos_0_10": true,
+  "solapa_con_el_nulo": false
+ }
+}
