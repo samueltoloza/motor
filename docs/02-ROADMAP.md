@@ -178,7 +178,7 @@ Cierra dentro la deuda de la Fase 7: el **criterio C ya está cerrado por el pan
 anisótropo, donde SAP se derrumba 21,7× — no por velocidad: a 1.000 agentes
 homogéneos SAP es 2,0× más rápido).
 
-## Fase 9 — Texto y overlay de métricas (abierta · [diseño](design/texto-v1.md))
+## Fase 9 — Texto y overlay de métricas (abierta · [diseño](design/texto-v1.md) · [panel](design/texto-v1-panel.md))
 
 La elige el slice, que es lo que este apartado dice que debe pasar: 
 **no puede decir nada**. Se observa por el color de los cubos, y cada número del
