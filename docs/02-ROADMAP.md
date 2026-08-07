@@ -205,7 +205,20 @@ Cierra dentro, como primera tarea, la **línea base en máquina fría**: lleva o
 fases pendiente, y sin ella todos los presupuestos absolutos del proyecto están
 medidos en caliente, contra lo que exige la Constitución §4.1.
 
-## Fase 10+ — Expansión por plugins (orden según lo que el slice demande)
+## Fase 10 — «El jugador entra en el slice» (abierta · [diseño v2](design/fase10-v2.md) · [panel](design/fase10-v1-panel.md))
+
+**Once subsistemas**, alcance elegido por el director conociendo el historial de
+fases grandes. El panel encontró **tres bloqueantes** antes de escribir una línea:
+el pase de escena no tenía nada detrás (sombras, PBR y post-proceso no tenían
+dónde ejecutarse), seis de diez criterios no tenían umbral, y el criterio de
+presupuesto tenía el veredicto predeterminado. Los tres están enmendados en la v2,
+que además añade dos subsistemas que la v1 omitía: **pases y destino de escena**, y
+**iluminación** —la única luz del motor era una constante dentro de un string WGSL—.
+
+Se difiere por **unidad**, no por subsistema: `U1 = {pases, sombras, PBR,
+post-proceso, iluminación}` comparte pipeline y no se puede partir.
+
+## Fase 11+ — Expansión por plugins (orden según lo que el slice demande)
 
 Audio espacial, animación + graph, partículas GPU-driven, UI, render avanzado (Forward+/clustered, sombras, PBR/IBL, post-proceso), networking, editor (el editor llega **después** de que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar es el modo de muerte clásico), visual scripting, terrain.
 
