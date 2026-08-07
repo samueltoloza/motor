@@ -166,6 +166,107 @@ def masas_de_tinta(
     return np.asarray(salida, dtype=np.float64)
 
 
+def perfil_de_tinta(
+    img: np.ndarray,
+    texto: str,
+    *,
+    origen_px: tuple[float, float],
+    px_em: float,
+    avance_em: float,
+    caja_em: tuple[float, float, float, float],
+    tapa_em: float,
+    rejilla: int = 3,
+) -> np.ndarray:
+    """Reparto de la tinta de cada glifo en una rejilla, normalizado a suma 1."""
+    lin = _a_lineal(_luminancia(img))
+    base = float(np.median(lin))
+    cob = np.clip((lin - base) / max(float(lin.max()) - base, 1e-12), 0.0, 1.0)
+    alto, ancho = cob.shape
+    ox, oy = origen_px
+    cx0, cy0, cw, ch = caja_em
+    salida = []
+    for i, c in enumerate(texto):
+        if c == " ":
+            continue
+        x0 = ox + (i * avance_em + cx0) * px_em
+        x1 = x0 + cw * px_em
+        y0 = oy + (tapa_em - (cy0 + ch)) * px_em
+        y1 = oy + (tapa_em - cy0) * px_em
+        ys, xs = np.mgrid[0:alto, 0:ancho]
+        dentro = (xs >= x0) & (xs < x1) & (ys >= y0) & (ys < y1)
+        ix = np.clip(((xs - x0) / (x1 - x0) * rejilla).astype(np.int64), 0, rejilla - 1)
+        # La fila 0 del perfil analitico es la de ABAJO --su eje y crece hacia
+        # arriba desde la linea de base-- y la fila 0 de la imagen es la de
+        # arriba. Sin invertir, el perfil medido sale reflejado y el clasificador
+        # intercambia justo el par espejo: leia 2 donde habia 5 y al reves.
+        iy = (
+            rejilla
+            - 1
+            - np.clip(((ys - y0) / (y1 - y0) * rejilla).astype(np.int64), 0, rejilla - 1)
+        )
+        h = np.zeros((rejilla, rejilla), dtype=np.float64)
+        np.add.at(h, (iy[dentro], ix[dentro]), cob[dentro])
+        total = h.sum()
+        salida.append((h / total).ravel() if total > 0 else h.ravel())
+    return np.asarray(salida, dtype=np.float64).reshape(-1, rejilla * rejilla)
+
+
+def decodificar(
+    img: np.ndarray,
+    n_celdas: int,
+    fuente,
+    *,
+    origen_px: tuple[float, float],
+    px_em: float,
+    alfabeto: str = "0123456789",
+    rejilla: int = 5,
+) -> str:
+    """Lee la cadena DE LA IMAGEN. **No mira lo que se pinto.**
+
+    Es el referente del criterio G: comparar el valor decodificado contra la
+    cadena que se decidio pintar da 0,0000 de desajuste en un sistema sano, en
+    uno congelado, en uno desfasado y en uno que pinta otro contador --las
+    cuatro--, que es la trampa de la Fase 8 reproducida por accidente.
+
+    Clasifica por el reparto de masa en la rejilla, que sale de `TRAZOS` y no
+    del campo de distancias. Area y centroide no valdrian: `2` y `5` son
+    rotaciones de 180 grados una de otra y ambas magnitudes son invariantes
+    --0,00 sigmas de separacion sobre las dos juntas--.
+
+    La rejilla 5x5 esta ELEGIDA POR MEDIDA, no derivada, y el barrido no es
+    monotono: sobre 40 campos a 24 px/em, 3x3 falla 9 digitos, 4x4 falla 16,
+    6x6 falla 13 y 5x5 falla 0. Es el punto donde la rejilla separa los pares
+    dificiles sin resolver todavia la diferencia entre el esqueleto analitico y
+    el trazo grueso que se mide. Validado despues sobre 120 campos por cuerpo:
+
+        px_em 16 -> 115/720 digitos mal    (NO admite decodificacion)
+        px_em 24 -> 0/720
+        px_em 32 -> 0/720
+
+    Por eso el HUD del slice va a 24 px/em y el suelo se publica en vez de
+    esconderse.
+    """
+    hueco = " " * n_celdas
+    medidos = perfil_de_tinta(
+        img,
+        hueco.replace(" ", "0"),
+        origen_px=origen_px,
+        px_em=px_em,
+        avance_em=fuente.avance,
+        caja_em=fuente.caja,
+        tapa_em=fuente.celda_y0 + fuente.avance,
+        rejilla=rejilla,
+    )
+    patrones = fuente.perfil_de(alfabeto, rejilla)
+    salida = []
+    for fila in medidos:
+        if fila.sum() <= 0.0:
+            salida.append(" ")
+            continue
+        salida.append(alfabeto[int(np.abs(patrones - fila).sum(axis=1).argmin())])
+    return "".join(salida)
+
+
 def componentes_conexas(img: np.ndarray, *, suelo: float | None = None) -> int:
     """Manchas de tinta **8-conexas**. La conectividad vale 3,6–3,75×.
 

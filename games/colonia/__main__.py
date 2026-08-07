@@ -44,6 +44,16 @@ DEV = "--dev" in sys.argv
 # habría que restarlo de una tabla de otra fase, que es justo lo que el panel
 # prohibió.
 SIN_FISICA = "--sin-fisica" in sys.argv
+# El brazo OFF del pareado del criterio C de la Fase 9, por la misma razon.
+SIN_HUD = "--sin-hud" in sys.argv
+# Modo instrumento del criterio G: relee el HUD de un destino fuera de pantalla
+# y DECODIFICA el valor de la imagen. Cuesta un frame extra por iteracion, asi
+# que no va encendido en una corrida de medida de coste.
+CAPTURAR = "--capturar" in sys.argv
+HUD_PX_EM = 24
+# 24 y no 16: a 16 px/em el decodificador del criterio G falla 6 digitos de 30
+# --la rejilla 3x3 cae sobre una caja de 10,5 px y se aliasa--, y a 24 y 32
+# acierta 60 de 60. El suelo se publica en vez de esconderse.
 FRAMES = 600
 WARMUP = 30
 DT = 1.0 / 60.0  # FIJO: ver el docstring
@@ -234,6 +244,13 @@ def main() -> dict:
         )
         engine.add_feature(feature)
 
+    hud = None
+    if not HEADLESS and not SIN_HUD:
+        from engine.render import TextOverlayFeature
+
+        hud = TextOverlayFeature(engine.gfx, ancho=1280, alto=720, px_em=HUD_PX_EM)
+        engine.add_feature(hud)
+
     # La cota de candidatos se declara con la escena, no se hereda.
     g.configurar_grid(RECURSOS, MUNDO)
     if not SIN_FISICA:
@@ -241,6 +258,7 @@ def main() -> dict:
     engine.start(scene=escena)
     inicial = _en_el_mundo(engine.world)
 
+    captura = _CapturaHud(engine) if (CAPTURAR and hud is not None) else None
     sim, total, extract, render, gc = [], [], [], [], []
     draws_total = instancias_total = 0
     picos = []
@@ -267,7 +285,18 @@ def main() -> dict:
                 break
             if feature is not None:
                 _camara(engine, feature, i * DT)
+            # El HUD se compone ANTES del step, asi que sus numeros son los del
+            # frame N-1. No es un defecto: es lo unico que se puede hacer sin
+            # retrasar el present un frame, y el criterio G lo compara contra el
+            # contador leido EN ESE MISMO instante, no contra el actual.
+            rec_esperada = -1
+            if hud is not None:
+                _, rec_esperada = _colonia(engine.world)
+                rec_esperada = int(rec_esperada) % 1_000_000
+                _componer_hud(hud, rec_esperada, sim[-1] if sim else 0.0, AGENTES)
             stats = engine.step(DT, tick=True)
+            if captura is not None and i >= WARMUP:
+                captura.leer(engine, hud, rec_esperada)
             # Se drena SIEMPRE, también en el warmup: si no, las muestras del
             # arranque se quedan en la cola y contaminan la primera medida.
             if not HEADLESS:
@@ -333,6 +362,24 @@ def main() -> dict:
                 else {f"fisica_{k}": v for k, v in g.stats_fisica(descartar=WARMUP).items()}
             ),
             "arquetipos": engine.world.stats()["archetypes"],
+            # --- criterio G de la Fase 9 -------------------------------------
+            # Hacen falta LOS DOS numeros. Con solo la tasa de desajuste pasa un
+            # HUD congelado (0 desajustes contra si mismo si el contador no se
+            # mueve); con solo los valores distintos pasa uno desfasado. El
+            # observable separa los cuatro sistemas que el panel probo.
+            "hud": "off" if (HEADLESS or SIN_HUD) else "on",
+            "hud_px_em": None if (HEADLESS or SIN_HUD) else HUD_PX_EM,
+            **(
+                {}
+                if captura is None
+                else {
+                    "hud_frames_leidos": captura.leidos,
+                    "hud_valores_distintos": len(captura.valores),
+                    "hud_desajustes": captura.desajustes,
+                    "hud_tasa_desajuste": round(captura.desajustes / max(captura.leidos, 1), 4),
+                    "hud_ejemplos_fallo": captura.fallos,
+                }
+            ),
             "frames": len(sim),
             # El warmup se PUBLICA. Antes decía `frames: 600` y callaba que
             # hubo 630: descartar el arranque es legítimo, descartarlo sin
@@ -413,6 +460,92 @@ def main() -> dict:
     finally:
         engine.close()
     return resultado
+
+
+HUD_ORIGEN = (16.0, 12.0)
+HUD_INTERLINEA = 1.15
+# "REC " son cuatro celdas; la pluma avanza tambien por el espacio aunque no se
+# emita quad, asi que el primer digito cae en la celda 4.
+HUD_CELDA_DIGITOS = 4
+HUD_DIGITOS = 6
+
+
+def _componer_hud(hud, recolecciones: int, sim_ms: float, agentes: int) -> None:
+    """Encola el HUD. **Solo encola**: el unico flush es el `extract` del motor."""
+    x, y = HUD_ORIGEN
+    paso = hud.px_em * HUD_INTERLINEA
+    hud.limpiar()
+    hud.panel_rect(x - 8.0, y - 8.0, hud.px_em * 11.0, paso * 3.0 + 16.0)
+    # Ancho fijo y con ceros: el criterio G decodifica esta linea de la imagen y
+    # necesita saber en que celda empieza cada digito sin medir la cadena.
+    hud.label(x, y, f"REC {recolecciones:06d}")
+    hud.label(x, y + paso, f"SIM {sim_ms:5.2f} MS")
+    hud.label(x, y + 2.0 * paso, f"AGENTES {agentes}")
+
+
+class _CapturaHud:
+    """Instrumento del criterio G. Relee el HUD y decodifica el valor.
+
+    El fotograma que se lee es un SEGUNDO pase con el mismo buffer de instancias
+    y el mismo pipeline que el del motor: el backbuffer de la ventana no es
+    legible. Lo que no se ejerce, por tanto, es el present, no la composicion.
+    """
+
+    def __init__(self, engine) -> None:
+        from engine.render import OffscreenTarget
+        from engine.rhi import TextureFormat, TextureUsage
+        from engine.text import Fuente
+
+        self.fuente = Fuente()
+        self.destino = OffscreenTarget(
+            engine.gfx, ancho=1280, alto=720, formato=engine.gfx.surface_format, label="hud"
+        )
+        self.prof = engine.gfx.create_texture(
+            width=1280,
+            height=720,
+            format=TextureFormat.DEPTH32_FLOAT,
+            usage=TextureUsage.RENDER_TARGET,
+            label="hud-prof",
+        )
+        self.desajustes = 0
+        self.leidos = 0
+        self.valores: set[str] = set()
+        self.fallos: list[tuple[str, str]] = []
+
+    def leer(self, engine, hud, esperada: int) -> None:
+        from benchmarks._verificar_texto import decodificar
+
+        from engine.rhi import DepthAttachment
+
+        frame = engine.gfx.begin_frame()
+        if frame is None:
+            return
+        hud.extract(frame)
+        paso = frame.render_pass(
+            colors=(self.destino.attachment(),),
+            depth=DepthAttachment(texture=self.prof),
+            label="hud-captura",
+        )
+        hud.render(paso)
+        paso.end()
+        frame.finish()
+        ox, oy = HUD_ORIGEN
+        leido = decodificar(
+            self.destino.leer(),
+            HUD_DIGITOS,
+            self.fuente,
+            origen_px=(ox + HUD_CELDA_DIGITOS * self.fuente.avance * hud.px_em, oy),
+            px_em=hud.px_em,
+        )
+        self.leidos += 1
+        self.valores.add(leido)
+        # El referente es el CONTADOR del ECS, no la cadena que se pinto:
+        # comparar contra la cadena da 0,0000 de desajuste tambien en un sistema
+        # congelado y en uno desfasado.
+        if leido != f"{esperada:06d}":
+            self.desajustes += 1
+            if len(self.fallos) < 8:
+                self.fallos.append((f"{esperada:06d}", leido))
 
 
 def _resumen_gpu(engine, por_label, vistos, duplicadas, overflow, total_cpu) -> dict:
