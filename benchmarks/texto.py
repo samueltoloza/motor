@@ -69,9 +69,9 @@ class Arnes:
         self.engine.start(scene=lambda w: None)
         self.destino = OffscreenTarget(
             self.engine.gfx,
-            ancho=ANCHO,
-            alto=ALTO,
-            formato=self.engine.gfx.surface_format,
+            width=ANCHO,
+            height=ALTO,
+            format=self.engine.gfx.surface_format,
             label="banco",
         )
         self.prof = self.engine.gfx.create_texture(
@@ -100,7 +100,7 @@ class Arnes:
         paso.end()
         frame.finish()
         ms = (time.perf_counter() - t0) * 1e3
-        return (self.destino.leer().copy() if leer else None), frame.draws, ms
+        return (self.destino.read().copy() if leer else None), frame.draws, ms
 
     def cerrar(self) -> None:
         self.engine.close()

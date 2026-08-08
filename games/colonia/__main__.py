@@ -544,9 +544,7 @@ def main() -> dict:
         # dispersión del listón. Ahora se evalúa con la cola p10 y con la p90 y
         # solo se publica si las dos coinciden; si no, `None` y el motivo.
         p10, _, p90 = resultado["suelo_cola_p10_p50_p90_ms"]
-        resultado.update(
-            publicabilidad(margen, p10, p90, resultado["suelo_calibracion_convergio"])
-        )
+        resultado.update(publicabilidad(margen, p10, p90, resultado["suelo_calibracion_convergio"]))
         resultado["cola_suelo_ms"] = round(cola_suelo, 4)
     finally:
         engine.close()
@@ -602,7 +600,7 @@ class _CapturaHud:
 
         self.fuente = Fuente()
         self.destino = OffscreenTarget(
-            engine.gfx, ancho=1280, alto=720, formato=engine.gfx.surface_format, label="hud"
+            engine.gfx, width=1280, height=720, format=engine.gfx.surface_format, label="hud"
         )
         self.prof = engine.gfx.create_texture(
             width=1280,
@@ -635,7 +633,7 @@ class _CapturaHud:
         frame.finish()
         ox, oy = HUD_ORIGEN
         leido = decodificar(
-            self.destino.leer(),
+            self.destino.read(),
             HUD_DIGITOS,
             self.fuente,
             origen_px=(ox + HUD_CELDA_DIGITOS * self.fuente.avance * hud.px_em, oy),

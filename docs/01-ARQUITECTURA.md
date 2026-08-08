@@ -109,3 +109,4 @@ Asignación de los módulos objetivo del proyecto a capas (los no listados deriv
 | ECS | Arquetipos sin chunks, columnas numpy SoA, API de queries dual (columnar/entidad), command buffers, change detection gruesa | [ADR-0004](adr/ADR-0004-ecs.md) |
 | Concurrencia | Scheduler declarativo por read/write sets con ejecutores intercambiables; secuencial determinista como contrato hoy | [ADR-0005](adr/ADR-0005-concurrencia.md) |
 | Modos | Desarrollo (dinamismo total) vs Rendimiento (disciplinas GC/slots), ambos de primera clase | [ADR-0006](adr/ADR-0006-modos-ejecucion.md) |
+| Audio | `sounddevice` (PortAudio) tras `AudioDevice`; mezcla en el hilo del frame y **callback de copia**; invariante: ningún retenedor atómico del GIL con el flujo abierto | [ADR-0007](adr/ADR-0007-audio.md) |

@@ -13,25 +13,35 @@ import numpy as np
 
 from engine.core.log import get_logger
 from engine.ecs import World
+from engine.light import Light, LightKind, LightSet, wgsl_lighting
 from engine.render.feature import RenderFeature
 from engine.render.materials import MAX_SIZE_CLASSES, MaterialTable
+from engine.render.passes import RenderDestination
+from engine.render.pbr import WGSL_BRDF, WGSL_SAMPLING, BrdfLut, PbrParams, wgsl_pbr
+from engine.render.shadow import ShadowMap, shadow_wgsl
+from engine.render.vertex import (
+    GEOMETRY_LAYOUTS,
+    VERTEX_FLOATS,
+    WGSL_INSTANCE_WORLD,
+)
 from engine.rhi import (
+    AddressMode,
     BindGroupLayoutDesc,
     Binding,
     BindingType,
     BufferUsage,
+    CompareFunction,
     CullMode,
     DepthState,
+    FilterMode,
     Frame,
     IndexFormat,
     PipelineDesc,
     RenderPass,
+    SamplerDesc,
     ShaderStage,
-    TextureFormat,
+    TextureSampleType,
     TextureViewDesc,
-    VertexAttribute,
-    VertexBufferLayout,
-    VertexFormat,
     ViewDimension,
 )
 
@@ -46,8 +56,34 @@ MAX_TABLES_PER_STREAM = 8  # cada write_buffer extra cuesta 12–20 µs medidos
 # 5b metió una malla de 8 floats por vértice en el pipeline de stride 24 y
 # cubrió 4.096 de 4.096 píxeles **sin excepción y sin aviso**, solo con un
 # color distinto. Ahora la constante es explícita y `_validar_malla` la exige.
-VERTEX_FLOATS = 8  # posición(3) + normal(3) + uv(2)
-VERTEX_STRIDE = VERTEX_FLOATS * 4
+
+# El buffer de luces va detrás de los arrays de albedo, que ocupan los slots
+# 3 … 3+MAX_SIZE_CLASSES-1 del grupo 0. Detrás van los tres de la sombra.
+SLOT_LIGHTS = 3 + MAX_SIZE_CLASSES
+SLOT_SHADOW = SLOT_LIGHTS + 1
+SLOT_PBR = SLOT_SHADOW + 3
+
+
+def default_light_set() -> LightSet:
+    """La luz que había antes, ahora como dato en vez de como constante WGSL.
+
+    El shader hacía `0.25 + 0.75 * max(dot(n, normalize(vec3f(0.4, 0.85,
+    0.35))), 0.0)`. Aquí eso es ambiente 0,25 y **una** direccional de
+    intensidad 0,75 viajando en sentido contrario a aquel vector. La igualdad no
+    es aproximada y hay un test que la fija: cambiar la iluminación de sitio no
+    puede cambiar de paso lo que se ve, o la fase estaría metiendo dos cambios
+    dentro de uno.
+    """
+    lights = LightSet(ambient=(0.25, 0.25, 0.25))
+    lights.add(
+        Light(
+            kind=LightKind.DIRECTIONAL,
+            direction=(-0.4, -0.85, -0.35),
+            color=(1.0, 1.0, 1.0),
+            intensity=0.75,
+        )
+    )
+    return lights
 
 
 # El WGSL se genera porque el número de clases de tamaño es un eje del shader
@@ -63,9 +99,28 @@ def _shader() -> str:
         f"        case {i}u: {{ base = textureSample(albedo{i}, muestreador, in.uv, capa); }}"
         for i in range(MAX_SIZE_CLASSES)
     )
+    # La iluminación se genera desde `engine.light`, que es donde vive
+    # `MAX_LIGHTS`. Antes esto era **una constante dentro de este string**
+    # (`normalize(vec3f(0.4, 0.85, 0.35))`): el motor entero tenía una luz, no
+    # tenía buffer de luces, y ninguna caía con la distancia.
+    iluminacion = wgsl_lighting(group=0, binding=SLOT_LIGHTS)
+    # Los bindings de sombra existen SIEMPRE, y con `enabled=0` el factor vale
+    # 1: un pipeline y un layout, no dos caminos de shader que diverjan. El mapa
+    # de relleno es de 1×1, así que el coste de tenerlo apagado es un téxel.
+    sombra = shadow_wgsl(group=0, binding=SLOT_SHADOW)
+    geometria = WGSL_INSTANCE_WORLD
+    # El PBR entra SIEMPRE en el shader, y se apaga con un uniforme. Generar
+    # dos programas —uno con PBR y otro sin— sería tener dos caminos que
+    # divergen, y el que menos se ejecuta es el que se rompe sin que nadie lo
+    # note; es la misma razón por la que los bindings de sombra existen aunque
+    # no haya mapa.
+    pbr = WGSL_SAMPLING + WGSL_BRDF + wgsl_pbr(group=0, binding=SLOT_PBR)
     return f"""
 struct Camera {{
     view_proj: mat4x4f,
+    // La posición del ojo. La necesita el especular: sin ella, `V` habría que
+    // reconstruirlo de la matriz inversa dentro del fragment.
+    eye: vec4f,
 }}
 @group(0) @binding(0) var<uniform> cam: Camera;
 // La tabla la lee el FRAGMENT, no el vertex: los storage buffers en la etapa
@@ -74,6 +129,18 @@ struct Camera {{
 @group(0) @binding(1) var<storage, read> materiales: array<u32>;
 @group(0) @binding(2) var muestreador: sampler;
 {bindings}
+{iluminacion}
+{sombra}
+{pbr}
+{geometria}
+
+struct PbrParams {{
+    metallic: f32,
+    roughness: f32,
+    enabled: f32,
+    pad: f32,
+}}
+@group(0) @binding({SLOT_PBR + 2}) var<uniform> pbr_params: PbrParams;
 
 struct VSIn {{
     @location(0) pos: vec3f,
@@ -85,18 +152,22 @@ struct VSIn {{
 struct VSOut {{
     @builtin(position) clip: vec4f,
     @location(0) uv: vec2f,
-    @location(1) shade: f32,
+    @location(1) world: vec3f,
     @location(2) @interpolate(flat) slot: u32,
+    @location(3) normal: vec3f,
 }}
 
 @vertex
 fn vs(in: VSIn) -> VSOut {{
-    let world = in.pos * 0.5 + in.ipos;
-    let light = normalize(vec3f(0.4, 0.85, 0.35));
+    let world = instance_world(in.pos, in.ipos);
     var out: VSOut;
     out.clip = cam.view_proj * vec4f(world, 1.0);
     out.uv = in.uv;
-    out.shade = 0.25 + 0.75 * max(dot(in.normal, light), 0.0);
+    // El sombreado se hace en el FRAGMENT desde que hay luces de punto: una
+    // caída 1/d² evaluada por vértice e interpolada linealmente **no es** 1/d²,
+    // y el criterio C10 mide exactamente esa diferencia.
+    out.world = world;
+    out.normal = in.normal;
     out.slot = in.islot;
     return out;
 }}
@@ -113,7 +184,26 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
 {ramas}
         default: {{}}
     }}
-    return vec4f(base.rgb * in.shade, 1.0);
+    let n = normalize(in.normal);
+    let sombra_f = shadow_factor(in.world, n);
+    if (pbr_params.enabled > 0.5) {{
+        // Con PBR, la irradiancia de cada luz pasa por la BRDF en vez de
+        // multiplicar el albedo a pelo.
+        let v = normalize(cam.eye.xyz - in.world);
+        var color = base.rgb * light_ambient();
+        let cuenta = light_count();
+        for (var i: u32 = 0u; i < cuenta; i = i + 1u) {{
+            let e = light_irradiance(i, in.world, n) * sombra_f;
+            let l = light_direction_to(i, in.world);
+            color = color + pbr_shade(
+                n, v, l, e, base.rgb, pbr_params.metallic, pbr_params.roughness
+            );
+        }}
+        return vec4f(color, 1.0);
+    }}
+    // La sombra multiplica la luz DIRECTA, no el ambiente.
+    let shade = light_ambient() + sombra_f * lighting_direct(in.world, n);
+    return vec4f(base.rgb * shade, 1.0);
 }}
 """
 
@@ -190,6 +280,7 @@ class _Grupo:
 
     __slots__ = (
         "capacity",
+        "entidades",
         "handle",
         "ib",
         "index_count",
@@ -238,6 +329,7 @@ class _Grupo:
         self.query = None
         self.instance_vb = None
         self.material_vb = None
+        self.entidades = None
 
 
 def cube_mesh() -> MeshData:
@@ -291,15 +383,25 @@ class InstancedMeshFeature(RenderFeature):
         "_gfx",
         "_grupos",
         "_layout",
+        "_light_buffer",
         "_material_component",
         "_materials",
         "_materials_generation",
         "_materials_own",
+        "_pbr_dirty",
+        "_pbr_lut",
+        "_pbr_ub",
+        "_pick_entities",
         "_pipeline",
         "_position_component",
+        "_shadow_sampler",
+        "_shadow_ub",
         "_ub",
         "instances",
+        "lights",
         "mesh_uploads",
+        "pbr",
+        "shadow",
         "tables",
     )
 
@@ -311,6 +413,9 @@ class InstancedMeshFeature(RenderFeature):
         *,
         material_component: type | None = None,
         materials: MaterialTable | None = None,
+        lights: LightSet | None = None,
+        shadow: ShadowMap | None = None,
+        pick_entities: bool = False,
     ) -> None:
         """``meshes`` es una malla suelta o una secuencia de ``MeshGroup``.
 
@@ -326,8 +431,37 @@ class InstancedMeshFeature(RenderFeature):
         **6 de 12 instancias con el material equivocado** y 3 entidades
         desaparecidas, de forma determinista. Sin él, todas las instancias usan
         el material 0.
+
+        ``lights`` es el conjunto de luces que este pase evalúa. Sin él se crea
+        el **equivalente exacto** de la luz constante que vivía dentro del WGSL
+        —direccional, misma dirección, ambiente 0,25 y peso 0,75—: la fase
+        cambia de dónde sale la luz, no cómo se ve la escena que ya existía. Es
+        deliberado: si el fotograma cambiase, las comparaciones contra las
+        imágenes de las Fases 5c y 6 dejarían de decir nada.
         """
         self._gfx = gfx
+        self.lights = lights if lights is not None else default_light_set()
+        self._light_buffer = None
+        # Sin sombra, un mapa de 1×1 apagado. Un solo pipeline y un solo layout:
+        # dos caminos de shader según haya sombras o no serían dos programas que
+        # divergen, y el que menos se ejecuta es el que se rompe sin que nadie
+        # lo note.
+        self.shadow = shadow if shadow is not None else ShadowMap(gfx, size=1)
+        if shadow is None:
+            self.shadow.enabled = False
+        self._shadow_ub = None
+        # El PBR nace apagado: encenderlo cambia lo que se ve, y esta fase no
+        # puede cambiar de paso las imágenes contra las que se comparan las
+        # Fases 5c y 6. `enable_pbr()` es explícito por eso.
+        self.pbr: PbrParams | None = None
+        self._pbr_lut = None
+        self._pbr_ub = None
+        self._pbr_dirty = True
+        # Con `pick_entities`, la extracción anota además qué entidad ocupa cada
+        # fila del stream de instancias. Es la MISMA iteración que escribe las
+        # posiciones, y por eso la fila i del buffer y la entidad i son la misma:
+        # una segunda query «igual» no garantizaría el mismo orden de tablas.
+        self._pick_entities = bool(pick_entities)
         self._position_component = position_component
         self._material_component = material_component
         self._materials = materials
@@ -336,7 +470,7 @@ class InstancedMeshFeature(RenderFeature):
         self.instances = 0
         self.tables = 0
         self.mesh_uploads = 0
-        self._camera = np.zeros(16, dtype=np.float32)
+        self._camera = np.zeros(20, dtype=np.float32)
 
         grupos = meshes if isinstance(meshes, (list, tuple)) else [MeshGroup(mesh=meshes)]
         if not grupos:
@@ -432,7 +566,7 @@ class InstancedMeshFeature(RenderFeature):
         )
         return escritos
 
-    def build(self, world: World, color_format: TextureFormat) -> None:
+    def build(self, world: World, destino: RenderDestination) -> None:
         gfx = self._gfx
         if self._materials is None:
             # Sin tabla, el bind group seguiría necesitando sus recursos: una
@@ -444,9 +578,43 @@ class InstancedMeshFeature(RenderFeature):
             usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
             label="camara",
         )
+        # Storage y no uniform: el bucle del fragment indexa con una variable, y
+        # eso en un uniform obliga al compilador a desenrollar MAX_LIGHTS ramas.
+        self._light_buffer = gfx.create_buffer(
+            size=self.lights.nbytes,
+            usage=BufferUsage.STORAGE | BufferUsage.COPY_DST,
+            label="luces",
+        )
+        self._shadow_ub = gfx.create_buffer(
+            size=self.shadow.params.nbytes,
+            usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
+            label="sombra-params",
+        )
+        self._pbr_ub = gfx.create_buffer(
+            size=16,
+            usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
+            label="pbr-params",
+        )
+        self._shadow_sampler = gfx.create_sampler(
+            SamplerDesc(
+                filter=FilterMode.LINEAR,
+                mip_filter=FilterMode.NEAREST,
+                address_u=AddressMode.CLAMP_TO_EDGE,
+                address_v=AddressMode.CLAMP_TO_EDGE,
+                # El comparador del hardware: con él, el borde tiene la
+                # resolución del téxel y no la del bit.
+                compare=CompareFunction.LESS_EQUAL,
+            )
+        )
         self._layout = BindGroupLayoutDesc(
             bindings=(
-                Binding(slot=0, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.VERTEX),
+                Binding(
+                    slot=0,
+                    type=BindingType.UNIFORM_BUFFER,
+                    # También en FRAGMENT desde el PBR: el especular necesita la
+                    # posición del ojo, que viaja en este mismo uniforme.
+                    visibility=ShaderStage.VERTEX | ShaderStage.FRAGMENT,
+                ),
                 Binding(
                     slot=1, type=BindingType.STORAGE_BUFFER_RO, visibility=ShaderStage.FRAGMENT
                 ),
@@ -460,38 +628,47 @@ class InstancedMeshFeature(RenderFeature):
                     )
                     for i in range(MAX_SIZE_CLASSES)
                 ),
+                Binding(
+                    slot=SLOT_LIGHTS,
+                    type=BindingType.STORAGE_BUFFER_RO,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
+                Binding(
+                    slot=SLOT_SHADOW,
+                    type=BindingType.UNIFORM_BUFFER,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
+                Binding(
+                    slot=SLOT_SHADOW + 1,
+                    type=BindingType.TEXTURE_2D,
+                    visibility=ShaderStage.FRAGMENT,
+                    sample_type=TextureSampleType.DEPTH,
+                ),
+                Binding(
+                    slot=SLOT_SHADOW + 2,
+                    type=BindingType.SAMPLER_COMPARISON,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
+                Binding(
+                    slot=SLOT_PBR, type=BindingType.TEXTURE_2D, visibility=ShaderStage.FRAGMENT
+                ),
+                Binding(
+                    slot=SLOT_PBR + 1, type=BindingType.SAMPLER, visibility=ShaderStage.FRAGMENT
+                ),
+                Binding(
+                    slot=SLOT_PBR + 2,
+                    type=BindingType.UNIFORM_BUFFER,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
             )
         )
         self._rebuild_bind_group()
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
                 shader_wgsl=SHADER,
-                vertex_layouts=(
-                    VertexBufferLayout(
-                        stride=VERTEX_STRIDE,
-                        attributes=(
-                            VertexAttribute(location=0, format=VertexFormat.FLOAT32X3, offset=0),
-                            VertexAttribute(location=1, format=VertexFormat.FLOAT32X3, offset=12),
-                            VertexAttribute(location=2, format=VertexFormat.FLOAT32X2, offset=24),
-                        ),
-                    ),
-                    VertexBufferLayout(
-                        stride=12,
-                        per_instance=True,
-                        attributes=(
-                            VertexAttribute(location=3, format=VertexFormat.FLOAT32X3, offset=0),
-                        ),
-                    ),
-                    VertexBufferLayout(
-                        stride=4,
-                        per_instance=True,
-                        attributes=(
-                            VertexAttribute(location=4, format=VertexFormat.UINT32, offset=0),
-                        ),
-                    ),
-                ),
+                vertex_layouts=GEOMETRY_LAYOUTS,
                 bind_layouts=(self._layout,),
-                color_formats=(color_format,),
+                color_formats=destino.color_formats,
                 depth=DepthState(),
                 cull=CullMode.BACK,
                 label="instanced-mesh",
@@ -505,7 +682,7 @@ class InstancedMeshFeature(RenderFeature):
             componentes = (self._position_component,)
             if self._material_component is not None:
                 componentes += (self._material_component,)
-            grupo.query = world.query(*componentes, with_tags=tags)
+            grupo.query = world.query(*componentes, with_tags=tags, entities=self._pick_entities)
             self._grow(grupo, self._required_capacity(grupo))
 
     def _rebuild_bind_group(self) -> None:
@@ -523,7 +700,19 @@ class InstancedMeshFeature(RenderFeature):
         )
         self._bind_group = self._gfx.create_bind_group(
             self._layout,
-            (self._ub, materiales.table, materiales.sampler, *arrays),
+            (
+                self._ub,
+                materiales.table,
+                materiales.sampler,
+                *arrays,
+                self._light_buffer,
+                self._shadow_ub,
+                (self.shadow.texture, TextureViewDesc()),
+                self._shadow_sampler,
+                (self._lut().texture, TextureViewDesc()),
+                self._lut().sampler,
+                self._pbr_ub,
+            ),
             label="instanced-mesh",
         )
         self._materials_generation = materiales.generation
@@ -561,6 +750,15 @@ class InstancedMeshFeature(RenderFeature):
             usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
             label=f"{grupo.nombre}-instancias-material",
         )
+        # La tabla de entidades acompaña al buffer: es la traducción
+        # «fila del stream → entidad» que el picking necesita para responder
+        # con algo que el juego entienda, y crecer una sin la otra dejaría
+        # identificadores apuntando a filas que ya no existen.
+        entidades = np.zeros(capacity, dtype=np.int64)
+        if grupo.entidades is not None:
+            previas = min(len(grupo.entidades), capacity)
+            entidades[:previas] = grupo.entidades[:previas]
+        grupo.entidades = entidades
         grupo.capacity = capacity
         _log.debug("buffer de instancias de %s redimensionado a %d", grupo.nombre, capacity)
 
@@ -569,8 +767,71 @@ class InstancedMeshFeature(RenderFeature):
         """La tabla de materiales, creada por la feature si no se le dio una."""
         return self._materials
 
-    def set_camera(self, view_proj: np.ndarray) -> None:
-        self._camera[:] = view_proj.reshape(16)
+    def set_pbr(self, params: PbrParams | None, *, eye=None) -> None:
+        """Enciende, cambia o **apaga** el PBR. `None` vuelve al camino simple.
+
+        Existe porque apagarlo era imposible desde fuera sin tocar
+        `_pbr_dirty`: el auditor de frontera del slice lo cazó en cuanto el
+        juego puso un botón para alternarlo. Un motor cuyo juego necesita
+        atributos privados para una función de su HUD tiene la API incompleta,
+        no el juego mal escrito.
+        """
+        self.pbr = params
+        self._pbr_dirty = True
+        if eye is not None:
+            self._camera[16:19] = np.asarray(eye, dtype=np.float32)[:3]
+
+    def enable_pbr(self, params: PbrParams, *, eye=None) -> None:
+        """Enciende el PBR. Debe llamarse **antes** de `build()`.
+
+        `eye` es la posición de la cámara, que el especular necesita. Se pide
+        aquí además de en `set_camera` porque encender el PBR sin ella daría un
+        especular calculado desde el origen del mundo — plausible en una escena
+        centrada, incorrecto en cualquier otra.
+        """
+        self.pbr = params
+        self._pbr_dirty = True
+        if eye is not None:
+            self._camera[16:19] = np.asarray(eye, dtype=np.float32)[:3]
+
+    def _lut(self) -> BrdfLut:
+        """La tabla BRDF, creada perezosamente: sin PBR no se paga.
+
+        Aun apagado hace falta **algo** que bindear —el layout es uno solo—, y
+        una tabla real de 512 KiB es más barata de razonar que una textura de
+        relleno que un día se muestrea de verdad sin que nadie lo note.
+        """
+        if self._pbr_lut is None:
+            self._pbr_lut = BrdfLut(self._gfx)
+        return self._pbr_lut
+
+    def _pbr_pack(self) -> np.ndarray:
+        p = self.pbr
+        if p is None:
+            return np.zeros(4, dtype=np.float32)
+        datos = p.pack()
+        datos[2] = 1.0  # `enabled`
+        return datos
+
+    @property
+    def camera(self) -> np.ndarray:
+        """El uniforme de cámara ya empaquetado (matriz + ojo).
+
+        Lo lee el pase de identificadores: dibujar la misma geometría desde otra
+        cámara sería seleccionar lo que no se ve.
+        """
+        return self._camera
+
+    def set_camera(self, view_proj: np.ndarray, eye=None) -> None:
+        """La matriz y, si se da, la posición del ojo (que el PBR necesita).
+
+        `eye` es opcional para no romper a los llamantes de antes de la Fase 10;
+        con PBR activo y sin ella, el especular se calcularía desde el origen.
+        Por eso `enable_pbr` la exige en vez de dejarla en cero.
+        """
+        self._camera[:16] = view_proj.reshape(16)
+        if eye is not None:
+            self._camera[16:19] = np.asarray(eye, dtype=np.float32)[:3]
 
     def extract(self, frame: Frame) -> int:
         """Una escritura por tabla, cada una en su offset del mismo buffer.
@@ -590,6 +851,20 @@ class InstancedMeshFeature(RenderFeature):
             self._rebuild_bind_group()
         gfx.write_buffer(self._ub, self._camera)
         written += self._camera.nbytes
+        # Las luces se suben cada frame, enteras: son 544 B y el conjunto se
+        # reconstruye por frame por diseño. Subirlas solo «cuando cambian»
+        # exigiría una versión que mantener, y una luz movida que no se sube no
+        # falla: ilumina desde donde estaba.
+        gfx.write_buffer(self._light_buffer, self.lights.data)
+        written += self.lights.nbytes
+        gfx.write_buffer(self._shadow_ub, self.shadow.pack())
+        written += int(self.shadow.params.nbytes)
+        if self._pbr_dirty:
+            # Los parámetros PBR son de escena y cambian poco: subirlos por
+            # frame gastaría un `write_buffer` de 16 B para nada.
+            gfx.write_buffer(self._pbr_ub, self._pbr_pack())
+            self._pbr_dirty = False
+            written += 16
 
         instancias = 0
         tablas = 0
@@ -601,16 +876,21 @@ class InstancedMeshFeature(RenderFeature):
 
             offset = 0
             grupo_tablas = 0
+            # Con entidades, `query` antepone la columna de entidades a las
+            # vistas de componente: todo lo demás se desplaza una posición.
+            base = 1 if self._pick_entities else 0
             for vistas in grupo.query:
-                column = vistas[0].xyz
+                column = vistas[base].xyz
                 n = len(column)
                 gfx.write_buffer(grupo.instance_vb, column, offset=offset * 12)
                 written += column.nbytes
+                if self._pick_entities:
+                    grupo.entidades[offset : offset + n] = vistas[0]
                 if con_material:
                     # MISMA tabla, MISMA iteración: es lo que garantiza que la
                     # fila i del stream de posiciones y la del de materiales son
                     # de la misma entidad.
-                    slots = vistas[1].slot
+                    slots = vistas[base + 1].slot
                     gfx.write_buffer(grupo.material_vb, slots, offset=offset * 4)
                     written += slots.nbytes
                 offset += n
@@ -644,17 +924,49 @@ class InstancedMeshFeature(RenderFeature):
         mientras el asset todavía viaja por el IOThread. Es el caso normal, no
         un error.
         """
-        dibujables = [g for g in self._grupos if g.instances and g.ib is not None]
-        if not dibujables:
-            return
         render_pass.set_pipeline(self._pipeline)
         render_pass.set_bind_group(0, self._bind_group)
+        self.draw_geometry(render_pass)
+
+    @property
+    def group_count(self) -> int:
+        """Grupos de malla declarados. **Fijo desde el constructor.**
+
+        Lo publica para que un pase que acompañe a esta geometría —el de
+        identificadores del picking— pueda dimensionar sus recursos en `build()`
+        en vez de en `extract()`, que es donde el recuento de instancias todavía
+        es el del frame anterior.
+        """
+        return len(self._grupos)
+
+    def drawable_groups(self) -> tuple:
+        """Los grupos con algo que dibujar, en orden estable de registro.
+
+        Lo expone para el pase de identificadores del picking, que necesita
+        recorrer **la misma** geometría con **otro** pipeline y con un bind
+        group propio por grupo (el identificador base va en un uniforme). Sin
+        esto, el picking tendría que duplicar el bucle y el día que un grupo
+        deje de dibujarse seguiría siendo seleccionable: un objeto invisible al
+        que se puede hacer clic.
+        """
+        return tuple(g for g in self._grupos if g.instances and g.ib is not None)
+
+    def draw_geometry(self, render_pass: RenderPass) -> int:
+        """Emite los draws **sin fijar pipeline ni bind group**. Devuelve draws.
+
+        Existe para el pase de sombras: proyectar la sombra de esta escena es
+        dibujar exactamente esta geometría con otra matriz, y duplicar el bucle
+        allí significaría que el día que un grupo deje de dibujarse aquí siga
+        proyectando sombra — un objeto invisible que tapa la luz.
+        """
+        dibujables = self.drawable_groups()
         for grupo in dibujables:
             render_pass.set_vertex_buffer(0, grupo.vb)
             render_pass.set_vertex_buffer(1, grupo.instance_vb)
             render_pass.set_vertex_buffer(2, grupo.material_vb)
             render_pass.set_index_buffer(grupo.ib, IndexFormat.UINT32)
             render_pass.draw_indexed(grupo.index_count, instances=grupo.instances)
+        return len(dibujables)
 
     def close(self) -> None:
         """Libera la tabla de materiales **solo si es suya**.

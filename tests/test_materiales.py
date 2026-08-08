@@ -17,7 +17,7 @@ import pytest
 
 from engine.assets import AssetServer
 from engine.ecs import World, component, f32, u32
-from engine.render import InstancedMeshFeature, MaterialError, MaterialTable
+from engine.render import InstancedMeshFeature, MaterialError, MaterialTable, RenderDestination
 from engine.render.instanced import MeshData
 from engine.render.materials import MAX_SIZE_CLASSES, SIN_RESOLVER
 from engine.rhi import ColorAttachment, DepthAttachment, TextureFormat, TextureUsage
@@ -203,7 +203,7 @@ class TestCriterioDieciseisMateriales:
         feature = InstancedMeshFeature(
             gfx, quad_uv(), Pos, material_component=Mat, materials=materiales
         )
-        feature.build(world, TextureFormat.RGBA8_UNORM)
+        feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
         feature.set_camera(np.eye(4, dtype=np.float32))
         data, stats = _dibuja(gfx, feature, veces=2)
 
@@ -247,7 +247,7 @@ class TestCriterioDieciseisMateriales:
         feature = InstancedMeshFeature(
             gfx, quad_uv(), Pos, material_component=Mat, materials=materiales
         )
-        feature.build(world, TextureFormat.RGBA8_UNORM)
+        feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
         feature.set_camera(np.eye(4, dtype=np.float32))
         data, stats = _dibuja(gfx, feature, veces=2)
 
@@ -304,7 +304,7 @@ class TestCriterioRecargaEnCaliente:
             feature = InstancedMeshFeature(
                 gfx, quad_uv(), Pos, material_component=Mat, materials=materiales
             )
-            feature.build(world, TextureFormat.RGBA8_UNORM)
+            feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
             feature.set_camera(np.eye(4, dtype=np.float32))
             data, _ = _dibuja(gfx, feature, veces=2)
             antes = _pixel(data, SIZE // 2 - 8, SIZE // 2 + 8)
@@ -378,7 +378,7 @@ class TestClasesDeTamano:
         feature = InstancedMeshFeature(
             gfx, quad_uv(), Pos, material_component=Mat, materials=materiales
         )
-        feature.build(world, TextureFormat.RGBA8_UNORM)
+        feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
         feature.set_camera(np.eye(4, dtype=np.float32))
         data, stats = _dibuja(gfx, feature, veces=2)
 
@@ -424,7 +424,7 @@ class TestClasesDeTamano:
         feature = InstancedMeshFeature(
             gfx, quad_uv(), Pos, material_component=Mat, materials=materiales
         )
-        feature.build(world, TextureFormat.RGBA8_UNORM)
+        feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
         feature.set_camera(np.eye(4, dtype=np.float32))
         data, stats = _dibuja(gfx, feature, veces=3)
 

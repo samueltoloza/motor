@@ -126,13 +126,17 @@ class Engine:
 
     __slots__ = (
         "_closed",
+        "_executed_passes",
         "_features",
         "_frames_since_gc",
         "_gc_ladder",
         "_headless",
         "_last_phase",
         "_quarantine",
+        "_scene_clear",
+        "_scene_hdr",
         "_scene_loaded",
+        "_sequence",
         "app",
         "assets",
         "context",
@@ -140,6 +144,7 @@ class Engine:
         "gfx",
         "input",
         "phase_stats",
+        "scene_target",
         "schedule",
         "window",
         "world",
@@ -154,6 +159,8 @@ class Engine:
         executor=None,
         gc_ladder: GcLadderConfig | None = None,
         assets_root=None,
+        scene_hdr: bool = False,
+        scene_clear: tuple[float, float, float, float] = (0.02, 0.02, 0.04, 1.0),
     ) -> None:
         config = config if config is not None else EngineConfig()
         self.app = Application(config)
@@ -172,6 +179,14 @@ class Engine:
         self.phase_stats = FrameStats(capacity=config.stats_window)
         self._last_phase = FramePhaseStats()
         self.depth = None
+        # Subsistema 0: el pase de escena deja de ser fijo. `escena` es el
+        # target offscreen HDR cuando se pide; con `None`, la escena va directa
+        # al backbuffer y el motor se comporta como antes de la Fase 10.
+        self._scene_hdr = scene_hdr
+        self._scene_clear = scene_clear
+        self.scene_target = None
+        self._sequence = None
+        self._executed_passes: tuple[tuple[str, int], ...] = ()
 
         # dev = mundo con validaciones; perf = mundo desnudo (ADR-0006).
         self.world = World(debug=config.mode is RunMode.DEV)
@@ -189,6 +204,22 @@ class Engine:
             self.gfx = create_graphics_context(self.window)
             self.window.on_resize = self._on_resize
             self.input = Input(self.window)
+            width, height = self.window.framebuffer_size
+            self._create_depth(max(width, 1), max(height, 1))
+            if scene_hdr:
+                # Se crea AQUÍ y no en `start()` a propósito: una feature de POST
+                # tiene que muestrear este target, así que necesita existir antes
+                # de que nadie construya la feature y la registre.
+                from engine.render.fullscreen import OffscreenTarget
+                from engine.rhi import TextureFormat
+
+                self.scene_target = OffscreenTarget(
+                    self.gfx,
+                    width=max(width, 1),
+                    height=max(height, 1),
+                    format=TextureFormat.RGBA16_FLOAT,
+                    label="scene-hdr",
+                )
 
         self.context = EngineContext(
             app=self.app,
@@ -215,6 +246,13 @@ class Engine:
         self.gfx.resize(width, height)
         if width > 0 and height > 0:
             self._create_depth(width, height)
+            if self.scene_target is not None:
+                self.scene_target.resize(width, height)
+            # Las features que poseen targets propios (shadow maps, buffers de
+            # ids, el bind group que muestrea la escena) tienen que enterarse:
+            # sin esto, el post seguiría leyendo la textura destruida.
+            for feature in self._features:
+                feature.resize(width, height)
 
     def _create_depth(self, width: int, height: int) -> None:
         from engine.rhi import TextureFormat, TextureUsage
@@ -226,6 +264,81 @@ class Engine:
             usage=TextureUsage.RENDER_TARGET,
             label="depth",
         )
+
+    # -- subsistema 0: secuencia declarada de pases -------------------------
+
+    def destination_for(self, stage, width: int, height: int):
+        """El `RenderDestination` de una etapa. Es lo que se hornea en el pipeline.
+
+        La SCENE va al target HDR cuando se pidió y al backbuffer cuando no;
+        POST va siempre al backbuffer y **sin profundidad**, porque un tone
+        mapping de pantalla completa no tiene nada que testear contra el z.
+        """
+        from engine.render.passes import RenderDestination, RenderStage
+        from engine.rhi import TextureFormat
+
+        if stage is RenderStage.SCENE:
+            fmt = (
+                TextureFormat.RGBA16_FLOAT
+                if self.scene_target is not None
+                else self.gfx.surface_format
+            )
+            return RenderDestination.of_color(fmt, width=width, height=height)
+        if stage is RenderStage.POST:
+            return RenderDestination.of_color(
+                self.gfx.surface_format, depth=None, width=width, height=height
+            )
+        raise ValueError(f"{stage!r} no tiene destino de motor: lo declara la feature")
+
+    def _compose_sequence(self, width: int, height: int) -> None:
+        """Construye cada feature contra el destino de SU etapa y arma el plan.
+
+        El orden importa y es este: primero se construyen —una feature de POST
+        necesita que el target de escena exista para muestrearlo, y existe desde
+        el constructor del Engine— y luego se compone. Componer antes dejaría
+        una secuencia que apunta a features a medio construir.
+        """
+        from engine.render.passes import RenderStage, compose_sequence
+
+        for feature in self._features:
+            if feature.stage is RenderStage.PRE_SCENE:
+                destination = feature.own_destination(width, height)
+                if destination is None:
+                    raise RuntimeError(
+                        f"{type(feature).__name__} declara etapa PRE_SCENE y no "
+                        f"declara destino propio: no hay dónde abrirle el pase"
+                    )
+            else:
+                destination = self.destination_for(feature.stage, width, height)
+            feature.build(self.world, destination)
+
+        self._sequence = compose_sequence(self._features)
+        if self.scene_target is not None and not any(
+            step.stage is RenderStage.POST for step in self._sequence
+        ):
+            # Sin una etapa POST, la escena se dibuja en el target HDR y nadie
+            # lo lleva al backbuffer: pantalla negra, cero draws en el
+            # backbuffer y ningún error. Es exactamente el fallo silencioso que
+            # el subsistema 0 existe para eliminar.
+            raise RuntimeError(
+                "scene_hdr=True sin ninguna feature de etapa POST: el target HDR "
+                "no llegaría nunca al backbuffer"
+            )
+
+    @property
+    def sequence(self):
+        """El plan de pases compuesto en `start()`. `None` en headless."""
+        return self._sequence
+
+    @property
+    def declared_passes(self) -> tuple[tuple[str, int], ...]:
+        """Firmas ``(label, etapa)`` del plan. Observable del criterio C0."""
+        return () if self._sequence is None else self._sequence.signatures
+
+    @property
+    def executed_passes(self) -> tuple[tuple[str, int], ...]:
+        """Firmas de los pases que de verdad se abrieron en el último frame."""
+        return self._executed_passes
 
     def load_scene(self, loader) -> None:
         """Puebla el mundo. Debe ocurrir DESPUÉS de build() y ANTES del freeze."""
@@ -251,8 +364,7 @@ class Engine:
         if not self._headless:
             width, height = self.window.framebuffer_size
             self._create_depth(max(width, 1), max(height, 1))
-            for feature in self._features:
-                feature.build(self.world, self.gfx.surface_format)
+            self._compose_sequence(max(width, 1), max(height, 1))
         # Freeze con la escena ya cargada (Constitución §6.1).
         self.app.apply_gc_policy()
         self.app.begin_frame_loop()
@@ -314,12 +426,15 @@ class Engine:
 
         extract_ms = render_wall_ms = render_cpu_ms = 0.0
         draws = 0
+        # Se vacía AQUÍ, no al final del bucle de pases. Si `begin_frame()`
+        # devuelve `None` —ventana minimizada— no se abre ningún pase y el
+        # observable conservaba el del frame anterior: el criterio C0 comparaba
+        # `executed == declared` y daba **verde sobre un frame que no ocurrió**.
+        self._executed_passes = ()
         written = instances = tables = 0
         if self.gfx is not None:
             frame = self.gfx.begin_frame()
             if frame is not None:
-                from engine.rhi import ColorAttachment, DepthAttachment, StoreOp
-
                 t0 = time.perf_counter()
                 for feature in self._features:
                     written += feature.extract(frame)
@@ -328,18 +443,7 @@ class Engine:
                 extract_ms = (time.perf_counter() - t0) * 1e3
 
                 t0 = time.perf_counter()
-                render_pass = frame.render_pass(
-                    colors=(
-                        ColorAttachment(
-                            target=frame.backbuffer, clear_value=(0.02, 0.02, 0.04, 1.0)
-                        ),
-                    ),
-                    depth=DepthAttachment(texture=self.depth, store=StoreOp.DISCARD),
-                    label="escena",
-                )
-                for feature in self._features:
-                    feature.render(render_pass)
-                render_pass.end()
+                self._execute_sequence(frame)
                 rhi_stats = frame.finish()
                 draws = rhi_stats.draws
                 render_wall_ms = (time.perf_counter() - t0) * 1e3
@@ -365,6 +469,63 @@ class Engine:
         self._last_phase = stats
         self.phase_stats.record(stats.python_total_ms / 1e3)
         return stats
+
+    def _execute_sequence(self, frame) -> None:
+        """Recorre el plan y abre exactamente los pases que declara.
+
+        Anota la firma de cada pase **ejecutado**, en orden. Es el único
+        observable que distingue «el plan dice esto» de «esto es lo que pasó»,
+        y sin él el sabotaje del criterio C0 —dos features con las etapas
+        intercambiadas— no tendría dónde delatarse.
+        """
+        from engine.render.passes import RenderStage, StageMismatch
+        from engine.rhi import ColorAttachment, DepthAttachment, StoreOp
+
+        executed: list[tuple[str, int]] = []
+        for step in self._sequence:
+            if step.stage is RenderStage.PRE_SCENE:
+                feature = step.features[0]
+                target = feature.pass_target(frame)
+                if target is None:
+                    raise StageMismatch(
+                        f"{type(feature).__name__} declaró etapa PRE_SCENE y su "
+                        f"pass_target() devolvió None: el pase declarado no se puede abrir"
+                    )
+                if target.label != step.label:
+                    # El label es la clave con la que la RHI mide el pase: si el
+                    # ejecutado no es el declarado, `gpu_total_p50_ms` suma bajo
+                    # un nombre que el plan no contiene y nadie lo nota.
+                    raise StageMismatch(
+                        f"{type(feature).__name__} declaró el pase {step.label!r} y "
+                        f"abrió {target.label!r}"
+                    )
+                render_pass = frame.render_pass(
+                    colors=target.colors, depth=target.depth, label=target.label
+                )
+            elif step.stage is RenderStage.SCENE:
+                destination = (
+                    self.scene_target.attachment(clear=self._scene_clear)
+                    if self.scene_target is not None
+                    else ColorAttachment(target=frame.backbuffer, clear_value=self._scene_clear)
+                )
+                render_pass = frame.render_pass(
+                    colors=(destination,),
+                    depth=DepthAttachment(texture=self.depth, store=StoreOp.DISCARD),
+                    label=step.label,
+                )
+            else:
+                render_pass = frame.render_pass(
+                    colors=(
+                        ColorAttachment(target=frame.backbuffer, clear_value=(0.0, 0.0, 0.0, 1.0)),
+                    ),
+                    depth=None,
+                    label=step.label,
+                )
+            for feature in step.features:
+                feature.render_in(render_pass, step.stage)
+            render_pass.end()
+            executed.append(step.signature)
+        self._executed_passes = tuple(executed)
 
     def _maybe_collect(self) -> float:
         """Peldaño 0 de la escalera: oportunista, con puerta por ESTADO.

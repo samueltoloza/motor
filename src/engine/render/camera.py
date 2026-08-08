@@ -30,6 +30,34 @@ def perspective(fov_y: float, aspect: float, near: float, far: float) -> np.ndar
     return m
 
 
+def orthographic(
+    left: float, right: float, bottom: float, top: float, near: float, far: float
+) -> np.ndarray:
+    """Proyección ortográfica con profundidad en [0, 1], misma convención.
+
+    Existe por la sombra: una luz **direccional** no tiene punto de origen, así
+    que su volumen de proyección es una caja y no un tronco. Proyectarla con
+    `perspective` mete un escorzo que no está en la física de la luz, y el borde
+    de la sombra —que es el estadístico del criterio C6— se desplaza con él.
+
+    Se verifica contra `perspective` en los dos extremos: `z = -near` va a 0 y
+    `z = -far` va a 1, exactamente igual que allí.
+    """
+    if left == right or bottom == top or near == far:
+        raise ValueError(
+            f"caja ortográfica degenerada: x[{left},{right}] y[{bottom},{top}] z[{near},{far}]"
+        )
+    m = np.zeros((4, 4), dtype=np.float32)
+    m[0, 0] = 2.0 / (right - left)
+    m[1, 1] = 2.0 / (top - bottom)
+    m[2, 2] = 1.0 / (near - far)
+    m[3, 0] = -(right + left) / (right - left)
+    m[3, 1] = -(top + bottom) / (top - bottom)
+    m[3, 2] = near / (near - far)
+    m[3, 3] = 1.0
+    return m
+
+
 def look_to(eye: np.ndarray, fwd: np.ndarray, up: np.ndarray) -> np.ndarray:
     """Vista a partir de una DIRECCIÓN, no de un punto de mira.
 

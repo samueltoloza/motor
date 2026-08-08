@@ -63,6 +63,29 @@ class EntityAllocator:
         self._generations[index] = gen
         self._free.append(index)
 
+    @property
+    def generations(self) -> list[int]:
+        """Las generaciones, en orden de índice. **No se reconstruyen solas.**
+
+        El panel contó 28.001 en el mundo del slice tras una partida: son
+        historia, no estado derivable, y un mundo cargado sin ellas reutilizaría
+        identificadores que el juego ya repartió.
+        """
+        return self._generations
+
+    @property
+    def free_list(self) -> list[int]:
+        """Los índices libres, **en orden**. Es una pila: reordenarla cambia
+        cuál se recicla primero, y con él la identidad de la siguiente
+        entidad."""
+        return self._free
+
+    def restore(self, generations, free_list, retired: int) -> None:
+        """Repuebla el asignador desde una foto. Solo para la carga."""
+        self._generations = [int(g) for g in generations]
+        self._free = [int(i) for i in free_list]
+        self.retired = int(retired)
+
     def generation_of(self, index: int) -> int:
         return self._generations[index]
 

@@ -17,6 +17,10 @@ htmlcov/
 .benchmarks/
 *.perf.json
 
+# Renders del demo y partidas guardadas — artefactos, no fuente
+/*.png
+*.mw
+
 # Editores / SO
 .vscode/
 .idea/

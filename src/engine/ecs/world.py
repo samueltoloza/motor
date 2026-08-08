@@ -5,6 +5,7 @@ Las decisiones no obvias llevan referencia a su regla.
 """
 
 import threading
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -677,6 +678,67 @@ class World:
 
     # -- introspección -----------------------------------------------------
 
+    def snapshot(self) -> WorldSnapshot:
+        """Foto **canónica** del estado del mundo. Deuda nombrada desde la Fase 6.
+
+        Canónica quiere decir que dos mundos con el mismo contenido dan la misma
+        foto aunque sus arquetipos se hayan creado en otro orden: las tablas se
+        ordenan por su firma de nombres cualificados, y dentro de cada tabla las
+        columnas por nombre de campo.
+
+        Qué entra, y por qué cada cosa (enmienda E5 del panel, con sus números):
+
+        - **`columnas[:count]`, no las columnas enteras.** Medido sobre el mundo
+          real a 20.000 agentes tras 120 frames: el **51,9 %** de los bytes está
+          por encima de `count` y es basura de swap-remove. Un checksum sobre
+          arrays completos **no converge jamás**, porque un mundo reconstruido
+          compacta.
+        - **Las entidades de cada fila**, que son la identidad.
+        - **Las versiones de change-detection**, porque `query(changed=)` se
+          comporta distinto sin ellas. Que sean irreproducibles al reconstruir
+          es un hecho del diseño, no una excusa: por eso viajan.
+        - **Las generaciones y la free-list del asignador**, en orden. La
+          free-list es una pila: reordenarla cambia qué índice se recicla, y con
+          él la identidad de la siguiente entidad.
+
+        Lo que **no** entra, y hay que decirlo: el estado que vive fuera del
+        `World`. El scratch de módulo del gameplay (`_destinos`, `_elegidos`,
+        `SliceScheduler._ultimo` = 262.144 B) sobrevive al mundo, y el panel
+        reprodujo que dos cargas con estado ECS **idéntico** y scratch distinto
+        dan el mismo checksum y divergen a los 60 frames. El mundo no es la
+        partida, y este método no promete que lo sea.
+        """
+        from engine.ecs.components import meta_by_id
+
+        tablas = []
+        for tabla in self._tables.values():
+            nombres = tuple(sorted(meta_by_id(cid).qualified_name for cid in tabla.signature))
+            columnas = {}
+            for cid, campos in tabla.columns.items():
+                qn = meta_by_id(cid).qualified_name
+                for nombre, col in sorted(campos.items()):
+                    # `.copy()` y no la vista: la foto tiene que sobrevivir a
+                    # que el mundo siga simulando, o comparar «antes y después»
+                    # compararía el después consigo mismo.
+                    columnas[f"{qn}.{nombre}"] = np.array(col[: tabla.count], copy=True)
+            versiones = {meta_by_id(cid): version for cid, version in tabla.versions.items()}
+            tablas.append(
+                _TablaSnapshot(
+                    signature=nombres,
+                    entities=np.array(tabla.entities[: tabla.count], copy=True),
+                    columns=columnas,
+                    versions={m.qualified_name: v for m, v in versiones.items()},
+                )
+            )
+        tablas.sort(key=lambda s: s.signature)
+        alloc = self._allocator
+        return WorldSnapshot(
+            tables=tuple(tablas),
+            generations=np.array(alloc.generations, dtype=np.int64),
+            free_list=np.array(alloc.free_list, dtype=np.int64),
+            retired=alloc.retired,
+        )
+
     def stats(self) -> dict[str, float | int]:
         alive = sum(t.count for t in self._tables.values())
         non_empty = [t for t in self._tables.values() if t.count]
@@ -688,6 +750,34 @@ class World:
             "skipped_commands": self._stats_skipped_commands,
             "retired_indices": self._allocator.retired,
         }
+
+
+@dataclass(slots=True, frozen=True)
+class _TablaSnapshot:
+    """Una tabla, ya recortada a `count` y con los nombres cualificados."""
+
+    signature: tuple[str, ...]
+    entities: np.ndarray
+    columns: dict[str, np.ndarray]
+    versions: dict[str, int]
+
+
+@dataclass(slots=True, frozen=True)
+class WorldSnapshot:
+    """El estado del mundo, en forma comparable y serializable.
+
+    No es «el mundo»: es lo que del mundo se puede volcar y volver a montar.
+    La diferencia entre las dos cosas es justo lo que el criterio C5 mide.
+    """
+
+    tables: tuple[_TablaSnapshot, ...]
+    generations: np.ndarray
+    free_list: np.ndarray
+    retired: int
+
+    @property
+    def entity_count(self) -> int:
+        return int(sum(len(t.entities) for t in self.tables))
 
 
 def _flat(meta: ComponentMeta) -> str:

@@ -14,6 +14,8 @@ perezosa —así que un pase offscreen antes del de escena no fuerza su
 adquisición— y hay 8 ranuras de timestamp. Verificado ejecutando el bucle real.
 """
 
+from typing import ClassVar
+
 import numpy as np
 
 from engine.rhi import (
@@ -33,6 +35,7 @@ from engine.rhi import (
     ShaderStage,
     Texture,
     TextureFormat,
+    TextureSampleType,
     TextureUsage,
     TextureViewDesc,
 )
@@ -66,13 +69,13 @@ fn vs(@builtin(vertex_index) i: u32) -> VSOut {
 # [-1,1] del triángulo, así que se remapea a [0,1] con la Y invertida (el origen
 # de textura está arriba).
 WGSL_FS_BLIT = """
-@group(0) @binding(0) var origen: texture_2d<f32>;
-@group(0) @binding(1) var muestreador: sampler;
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
 
 @fragment
 fn fs(in: VSOut) -> @location(0) vec4f {
   let st = vec2f(in.uv.x * 0.5 + 0.5, 0.5 - in.uv.y * 0.5);
-  return textureSample(origen, muestreador, st);
+  return textureSample(source, samp, st);
 }
 """
 
@@ -118,9 +121,9 @@ class FullscreenPass:
         tamaño: la textura es otra y el grupo apunta a la anterior."""
         self._bind_group = self._gfx.create_bind_group(self._layout, entries, label=self.label)
 
-    def draw(self, render_pass: RenderPass, *, grupo: int = 0) -> None:
+    def draw(self, render_pass: RenderPass, *, group: int = 0) -> None:
         render_pass.set_pipeline(self._pipeline)
-        render_pass.set_bind_group(grupo, self._bind_group)
+        render_pass.set_bind_group(group, self._bind_group)
         render_pass.draw(VERTICES_PANTALLA_COMPLETA)
 
 
@@ -132,52 +135,73 @@ class OffscreenTarget:
     más un segundo pase. No es una preferencia de diseño, es lo que hay.
     """
 
-    __slots__ = ("_gfx", "alto", "ancho", "formato", "label", "textura")
+    __slots__ = ("_gfx", "format", "height", "label", "texture", "width")
 
     def __init__(
         self,
         gfx: GraphicsContext,
         *,
-        ancho: int,
-        alto: int,
-        formato: TextureFormat = TextureFormat.RGBA8_UNORM,
+        width: int,
+        height: int,
+        format: TextureFormat = TextureFormat.RGBA8_UNORM,
         label: str = "offscreen",
     ) -> None:
         self._gfx = gfx
-        self.formato = formato
+        self.format = format
         self.label = label
-        self.ancho = 0
-        self.alto = 0
-        self.textura: Texture | None = None
-        self.redimensionar(ancho, alto)
+        self.width = 0
+        self.height = 0
+        self.texture: Texture | None = None
+        self.resize(width, height)
 
-    def redimensionar(self, ancho: int, alto: int) -> bool:
+    def resize(self, width: int, height: int) -> bool:
         """Devuelve `True` si la textura se recreó (el llamante debe re-bindear)."""
-        ancho = max(int(ancho), 1)
-        alto = max(int(alto), 1)
-        if ancho == self.ancho and alto == self.alto and self.textura is not None:
+        width = max(int(width), 1)
+        height = max(int(height), 1)
+        if width == self.width and height == self.height and self.texture is not None:
             return False
-        self.textura = self._gfx.create_texture(
-            width=ancho,
-            height=alto,
-            format=self.formato,
+        self.texture = self._gfx.create_texture(
+            width=width,
+            height=height,
+            format=self.format,
             # COPY_SRC porque el criterio de corrección de la Fase 8 lee el
             # fotograma con `read_texture` **antes del upscale**: medir sobre la
             # imagen escalada mete el antialiasing del blit dentro del número.
             usage=TextureUsage.RENDER_TARGET | TextureUsage.SAMPLED | TextureUsage.COPY_SRC,
-            label=f"{self.label}-{ancho}x{alto}",
+            label=f"{self.label}-{width}x{height}",
         )
-        self.ancho = ancho
-        self.alto = alto
+        self.width = width
+        self.height = height
         return True
 
     def attachment(self, *, clear: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)):
-        return ColorAttachment(target=self.textura, clear_value=clear)
+        return ColorAttachment(target=self.texture, clear_value=clear)
 
-    def leer(self) -> np.ndarray:
-        """El fotograma como `(alto, ancho, 4)` uint8. Para los criterios."""
-        datos = self._gfx.read_texture(self.textura)
-        return np.frombuffer(datos, dtype=np.uint8).reshape(self.alto, self.ancho, 4)
+    #: Formato de textura → dtype de numpy con el que se lee de vuelta.
+    _DTYPES: ClassVar[dict] = {
+        TextureFormat.RGBA8_UNORM: np.uint8,
+        TextureFormat.RGBA8_UNORM_SRGB: np.uint8,
+        TextureFormat.BGRA8_UNORM: np.uint8,
+        TextureFormat.BGRA8_UNORM_SRGB: np.uint8,
+        TextureFormat.RGBA16_FLOAT: np.float16,
+        TextureFormat.RGBA32_FLOAT: np.float32,
+        TextureFormat.R32_UINT: np.uint32,
+    }
+
+    def read(self) -> np.ndarray:
+        """El fotograma como `(height, width, canales)`, con el dtype del formato.
+
+        Clavaba `uint8`. Sobre un target RGBA16_FLOAT eso no daba un número
+        malo: daba `ValueError` al reinterpretar 7.372.800 bytes como
+        (720,1280,4) — o sea que el camino HDR del subsistema 8 no era legible
+        y su criterio no se podía ni ejecutar.
+        """
+        dtype = self._DTYPES.get(self.format)
+        if dtype is None:
+            raise ValueError(f"read() no sabe interpretar {self.format.name}")
+        channels = self.format.bytes_per_block // np.dtype(dtype).itemsize
+        data = self._gfx.read_texture(self.texture)
+        return np.frombuffer(data, dtype=dtype).reshape(self.height, self.width, channels)
 
 
 class Upscale:
@@ -188,20 +212,26 @@ class Upscale:
     bloom tienen exactamente esta forma.
     """
 
-    __slots__ = ("_muestreador", "_origen", "_pase")
+    __slots__ = ("_pass", "_sampler", "_source")
 
     def __init__(
         self,
         gfx: GraphicsContext,
-        origen: OffscreenTarget,
+        source: OffscreenTarget,
         *,
         color_format: TextureFormat,
         depth: DepthState | None = None,
         filtro: FilterMode = FilterMode.LINEAR,
         label: str = "upscale",
     ) -> None:
-        self._origen = origen
-        self._muestreador = gfx.create_sampler(
+        # `RGBA32_FLOAT` no es filtrable en WebGPU: el sampler tiene que ser
+        # NEAREST y el layout declararlo, o wgpu rechaza el bind group con un
+        # mensaje sobre el binding que no menciona el formato.
+        filtrable = source.format is not TextureFormat.RGBA32_FLOAT
+        if not filtrable:
+            filtro = FilterMode.NEAREST
+        self._source = source
+        self._sampler = gfx.create_sampler(
             SamplerDesc(
                 filter=filtro,
                 mip_filter=filtro,
@@ -212,25 +242,38 @@ class Upscale:
                 address_v=AddressMode.CLAMP_TO_EDGE,
             )
         )
-        self._pase = FullscreenPass(
+        self._pass = FullscreenPass(
             gfx,
             fragment_wgsl=WGSL_FS_BLIT,
             bindings=(
-                Binding(slot=0, type=BindingType.TEXTURE_2D, visibility=ShaderStage.FRAGMENT),
-                Binding(slot=1, type=BindingType.SAMPLER, visibility=ShaderStage.FRAGMENT),
+                Binding(
+                    slot=0,
+                    type=BindingType.TEXTURE_2D,
+                    visibility=ShaderStage.FRAGMENT,
+                    sample_type=(
+                        TextureSampleType.FLOAT
+                        if filtrable
+                        else TextureSampleType.UNFILTERABLE_FLOAT
+                    ),
+                ),
+                Binding(
+                    slot=1,
+                    type=(BindingType.SAMPLER if filtrable else BindingType.SAMPLER_NON_FILTERING),
+                    visibility=ShaderStage.FRAGMENT,
+                ),
             ),
             entries=(
-                (origen.textura, TextureViewDesc()),
-                self._muestreador,
+                (source.texture, TextureViewDesc()),
+                self._sampler,
             ),
             color_format=color_format,
             depth=depth,
             label=label,
         )
 
-    def resincronizar(self) -> None:
+    def resync(self) -> None:
         """Re-bindea tras un redimensionado del origen."""
-        self._pase.rebind(((self._origen.textura, TextureViewDesc()), self._muestreador))
+        self._pass.rebind(((self._source.texture, TextureViewDesc()), self._sampler))
 
     def draw(self, render_pass: RenderPass) -> None:
-        self._pase.draw(render_pass)
+        self._pass.draw(render_pass)

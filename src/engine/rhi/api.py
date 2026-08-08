@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from engine.rhi.descriptors import (
     BindGroupLayoutDesc,
     BufferUsage,
+    ComputePipelineDesc,
     GpuTimings,
     IndexFormat,
     LoadOp,
@@ -211,6 +212,32 @@ class RenderPass(ABC):
     def end(self) -> None: ...
 
 
+class ComputePass(ABC):
+    """Encoder de un pase de compute. Mismo contrato que `RenderPass`: una capa
+    Python sobre el nativo y un contador, nada más."""
+
+    __slots__ = ()
+
+    @abstractmethod
+    def set_pipeline(self, pipeline: Pipeline) -> None: ...
+
+    @abstractmethod
+    def set_bind_group(self, index: int, group: BindGroup) -> None: ...
+
+    @abstractmethod
+    def dispatch(self, x: int, y: int = 1, z: int = 1) -> None:
+        """Lanza `x·y·z` grupos de trabajo.
+
+        **En grupos, no en elementos.** El llamante divide, y por eso divide con
+        techo: `(n + tam - 1) // tam`. Una división entera hacia abajo deja el
+        último trozo sin procesar —el sabotaje declarado del criterio C1— y no
+        falla: devuelve un resultado que casi está bien.
+        """
+
+    @abstractmethod
+    def end(self) -> None: ...
+
+
 class Frame(ABC):
     """Un frame en grabación: passes → ``finish()`` (submit + present).
 
@@ -232,6 +259,16 @@ class Frame(ABC):
         depth: DepthAttachment | None = None,
         label: str = "",
     ) -> RenderPass: ...
+
+    @abstractmethod
+    def compute_pass(self, *, label: str = "") -> ComputePass:
+        """Abre un pase de compute dentro del mismo frame.
+
+        Va en el `Frame` y no en el contexto **a propósito**: así su trabajo
+        entra en `RhiFrameStats` y en las ranuras de timestamp, igual que un
+        pase de render. Un compute medido aparte del frame es un compute que no
+        aparece en `gpu_total_p50_ms`.
+        """
 
     @abstractmethod
     def finish(self) -> RhiFrameStats: ...
@@ -281,6 +318,21 @@ class GraphicsContext(ABC):
 
     @property
     @abstractmethod
+    def gpu_timestamp_overflow(self) -> int:
+        """Pases abiertos que no cupieron en las ranuras de timestamp.
+
+        Está en el ABC porque el veredicto de presupuesto (C11b) lo exige como
+        guarda: un pase que desborda se ejecuta sin medirse, así que el total
+        de GPU se queda corto **sin que nada falle**.
+        """
+
+    @property
+    @abstractmethod
+    def gpu_passes_opened(self) -> int:
+        """Pases abiertos en la vida del contexto. Pareja del anterior."""
+
+    @property
+    @abstractmethod
     def gpu_timestamp_period_ns(self) -> float:
         """Nanosegundos por tick del reloj de GPU. Cota de cordura publicable."""
 
@@ -313,6 +365,9 @@ class GraphicsContext(ABC):
 
     @abstractmethod
     def create_pipeline(self, desc: PipelineDesc) -> Pipeline: ...
+
+    @abstractmethod
+    def create_compute_pipeline(self, desc: ComputePipelineDesc) -> Pipeline: ...
 
     @abstractmethod
     def create_bind_group(
@@ -361,6 +416,33 @@ class GraphicsContext(ABC):
     # -- utilidades fuera del frame loop --
     @abstractmethod
     def read_texture(self, texture: Texture) -> memoryview: ...
+
+    @abstractmethod
+    def read_texture_region(
+        self, texture: Texture, *, x: int, y: int, width: int, height: int
+    ) -> memoryview:
+        """Lee **una región**, no la textura entera.
+
+        Existe porque el picking la necesita: el payload completo de 1280×720
+        RGBA8 cuesta entre 1,19 y 1,70 ms medidos, contra 0,0004–0,0012 ms de
+        una región de 1×1. Leer 3,7 MB para averiguar un identificador de 4 B es
+        el patrón que hace inviable el picking dentro del frame loop.
+
+        **La anchura se redondea hacia arriba a múltiplo de 64 px** en formatos
+        de 4 B/píxel: `copy_texture_to_buffer` exige `bytes_per_row` múltiplo de
+        256, y sin el redondeo solo 64 de 4.096 anchuras son válidas (1,5625 %).
+        """
+
+    @abstractmethod
+    def read_buffer(
+        self, buffer: Buffer, *, offset: int = 0, size: int | None = None
+    ) -> memoryview:
+        """Lee un buffer de vuelta. BLOQUEANTE: tests y arranque, no frame loop.
+
+        Sin esto, el criterio C1 se cerraría por inspección visual: un kernel de
+        compute escribe en un buffer, y si nadie puede leerlo, «coincide con la
+        referencia numpy» no es una afirmación comprobable.
+        """
 
     @abstractmethod
     def resize(self, width: int, height: int) -> None:

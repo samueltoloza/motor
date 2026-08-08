@@ -22,6 +22,7 @@ from engine.rhi.api import (
     Buffer,
     ClearColor,
     ColorAttachment,
+    ComputePass,
     DepthAttachment,
     FeatureBit,
     Frame,
@@ -35,6 +36,7 @@ from engine.rhi.descriptors import (
     BindGroupLayoutDesc,
     BindingType,
     BufferUsage,
+    ComputePipelineDesc,
     GpuTimings,
     IndexFormat,
     PipelineDesc,
@@ -91,12 +93,21 @@ _TEXTURE_USAGE_MAP: dict[TextureUsage, int] = {
 _STAGE_MAP: dict[ShaderStage, int] = {
     ShaderStage.VERTEX: wgpu.ShaderStage.VERTEX,
     ShaderStage.FRAGMENT: wgpu.ShaderStage.FRAGMENT,
+    ShaderStage.COMPUTE: wgpu.ShaderStage.COMPUTE,
 }
 
-MAX_TIMESTAMP_PASSES = 8
+# Ranuras de medición por frame. Eran 8, y el inventario proyectado de la Fase
+# 10 es de 7 a 8 pases: al desbordar, el pase **se ejecuta sin medirse** y
+# `gpu_total_p50_ms` lo pierde del numerador, así que el instrumento habría
+# empezado a mentir justo en la fase que más pases añade. 16 deja el doble de
+# margen y cuesta 256 B de query set más 4 buffers de 256 B.
+MAX_TIMESTAMP_PASSES = 16
 _TS_QUERIES = MAX_TIMESTAMP_PASSES * 2
 _TS_BUFFER_SIZE = _TS_QUERIES * 8
-_TS_STAGING_RING = 3
+# Cuatro y no tres: con más pases por frame el mapeo tarda más en resolverse y
+# un anillo agotado deja el frame sin timestamps **sin** tocar `_timings_dropped`
+# (lo dejó escrito la revisión de la Fase 9).
+_TS_STAGING_RING = 4
 # Cota de la cola de muestras sin drenar. El consumidor drena cada frame, así
 # que 256 son ~4 s a 60 Hz: suficiente para que un parón no pierda nada, y lo
 # bastante acotado para que un consumidor que NO drena se note en el contador
@@ -304,6 +315,38 @@ class WgpuRenderPass(RenderPass):
         self._frame.calls += 1
 
 
+class WgpuComputePass(ComputePass):
+    """Hot path del compute. Mismo contrato que el pase de render."""
+
+    __slots__ = ("_frame", "_native")
+
+    def __init__(self, native, frame: WgpuFrame) -> None:
+        self._native = native
+        self._frame = frame
+
+    def set_pipeline(self, pipeline: WgpuPipeline) -> None:
+        self._native.set_pipeline(pipeline.native)
+        self._frame.calls += 1
+
+    def set_bind_group(self, index: int, group: WgpuBindGroup) -> None:
+        self._native.set_bind_group(index, group.native)
+        self._frame.calls += 1
+
+    def dispatch(self, x: int, y: int = 1, z: int = 1) -> None:
+        if x < 1 or y < 1 or z < 1:
+            # Un dispatch de cero grupos no lanza nada y **no falla**: el buffer
+            # de salida se queda como estaba, que es normalmente ceros, y eso se
+            # lee como «el kernel dio cero» en vez de «el kernel no corrió».
+            raise RhiValidationError(f"dispatch({x}, {y}, {z}): los grupos deben ser ≥ 1")
+        self._native.dispatch_workgroups(x, y, z)
+        self._frame.calls += 1
+        self._frame.dispatches += 1
+
+    def end(self) -> None:
+        self._native.end()
+        self._frame.calls += 1
+
+
 def _destino(target) -> tuple[WgpuTexture, TextureViewDesc]:
     """Normaliza el destino de un attachment a ``(textura, vista)``.
 
@@ -334,6 +377,7 @@ class WgpuFrame(Frame):
         "bytes_written",
         "calls",
         "creations",
+        "dispatches",
         "draws",
         "instances",
         "passes",
@@ -357,6 +401,7 @@ class WgpuFrame(Frame):
         self.bytes_written = 0
         self.creations = 0
         self.timestamp_overflow = 0
+        self.dispatches = 0
 
     @property
     def backbuffer(self) -> BackbufferTarget:
@@ -442,6 +487,36 @@ class WgpuFrame(Frame):
         self.passes += 1
         return WgpuRenderPass(native, self)
 
+    def compute_pass(self, *, label: str = "") -> WgpuComputePass:
+        """Pase de compute, con timestamp igual que uno de render.
+
+        Comparte el mismo pozo de ranuras: si un compute desborda, `pases
+        medidos != pases abiertos` y el veredicto de presupuesto (C11b) no vale.
+        Medirlo en otro sitio sería exactamente el agujero que la Fase 10 vino a
+        tapar en el instrumento.
+        """
+        if label:
+            if label in self._labels:
+                raise RhiValidationError(f"label de pass duplicado en el frame: {label!r}")
+            self._labels.add(label)
+        timestamp_writes = None
+        ctx = self._ctx
+        if ctx._ts_query_set is not None and label:
+            slot = len(self._ts_labels)
+            if slot < MAX_TIMESTAMP_PASSES:
+                self._ts_labels.append(label)
+                timestamp_writes = {
+                    "query_set": ctx._ts_query_set,
+                    "beginning_of_pass_write_index": slot * 2,
+                    "end_of_pass_write_index": slot * 2 + 1,
+                }
+            else:
+                self.timestamp_overflow += 1
+        native = self._encoder.begin_compute_pass(label=label, timestamp_writes=timestamp_writes)
+        self.calls += 1
+        self.passes += 1
+        return WgpuComputePass(native, self)
+
     def finish(self) -> RhiFrameStats:
         # Un fallo aquí NO puede envenenar el contexto: pase lo que pase, el
         # frame deja de estar abierto (hallazgo alto de la revisión de fase).
@@ -503,6 +578,7 @@ class WgpuFrame(Frame):
             submit_wait_ms=submit_wait * 1e3,
             present_wait_ms=present_wait * 1e3,
             timestamp_overflow=self.timestamp_overflow,
+            dispatches=self.dispatches,
         )
         ctx._end_frame(stats)
         return stats
@@ -524,10 +600,12 @@ class WgpuGraphicsContext(GraphicsContext):
         "_frame",
         "_frame_index",
         "_last_stats",
+        "_passes_opened",
         "_queue",
         "_size",
         "_staging_quemadas",
         "_surface_format",
+        "_timestamp_overflow",
         "_timings",
         "_timings_dropped",
         "_timings_pending",
@@ -577,6 +655,8 @@ class WgpuGraphicsContext(GraphicsContext):
         # Entradas del anillo retiradas por no poder desmapearse. Sin este
         # contador, agotar el anillo es indistinguible de no medir nada.
         self._staging_quemadas = 0
+        self._timestamp_overflow = 0
+        self._passes_opened = 0
 
         if FeatureBit.TIMESTAMP_QUERY in self._adapter_desc.features:
             self._ts_query_set = self._device.create_query_set(type="timestamp", count=_TS_QUERIES)
@@ -670,6 +750,25 @@ class WgpuGraphicsContext(GraphicsContext):
         return self._staging_quemadas
 
     @property
+    def gpu_timestamp_overflow(self) -> int:
+        """Pases abiertos que no cupieron en las ranuras de medición, acumulado.
+
+        Un pase que desborda **se ejecuta igual**: no aparece como error, no
+        aparece en `gpu_timings.ms` y por tanto desaparece del numerador de
+        `gpu_total_p50_ms`. El veredicto de presupuesto no vale si esto no es 0.
+        """
+        return self._timestamp_overflow
+
+    @property
+    def gpu_passes_opened(self) -> int:
+        """Pases abiertos desde que existe el contexto, acumulado.
+
+        Su pareja es la cuenta de labels medidos: `pases_medidos ==
+        pases_abiertos` es la guarda que exige el criterio C11b.
+        """
+        return self._passes_opened
+
+    @property
     def gpu_timings_dropped(self) -> int:
         """Muestras resueltas que nadie llegó a ver.
 
@@ -760,6 +859,7 @@ class WgpuGraphicsContext(GraphicsContext):
             max_anisotropy=desc.anisotropy,
             lod_min_clamp=desc.lod_min_clamp,
             lod_max_clamp=desc.lod_max_clamp,
+            compare=None if desc.compare is None else desc.compare.value,
         )
         self._count_creation()
         return WgpuSampler(native)
@@ -780,6 +880,8 @@ class WgpuGraphicsContext(GraphicsContext):
                         entry["buffer"] = {"type": wgpu.BufferBindingType.uniform}
                     case BindingType.STORAGE_BUFFER_RO:
                         entry["buffer"] = {"type": wgpu.BufferBindingType.read_only_storage}
+                    case BindingType.STORAGE_BUFFER_RW:
+                        entry["buffer"] = {"type": wgpu.BufferBindingType.storage}
                     case BindingType.TEXTURE_2D:
                         # `{}` significaba view_dimension="2d" y sample_type
                         # "float" por omisión. Los dos ejes son ahora campos
@@ -793,6 +895,8 @@ class WgpuGraphicsContext(GraphicsContext):
                         entry["sampler"] = {"type": wgpu.SamplerBindingType.filtering}
                     case BindingType.SAMPLER_COMPARISON:
                         entry["sampler"] = {"type": wgpu.SamplerBindingType.comparison}
+                    case BindingType.SAMPLER_NON_FILTERING:
+                        entry["sampler"] = {"type": wgpu.SamplerBindingType.non_filtering}
                     case _:
                         # Sin esta rama, un BindingType nuevo se colaba hasta
                         # wgpu y salía un ValueError nombrando campos de WebGPU
@@ -855,6 +959,21 @@ class WgpuGraphicsContext(GraphicsContext):
         self._count_creation()
         return WgpuPipeline(native, desc.bind_layouts)
 
+    def create_compute_pipeline(self, desc: ComputePipelineDesc) -> WgpuPipeline:
+        self._check_open()
+        shader = self._device.create_shader_module(code=desc.shader_wgsl, label=desc.label)
+        layout = self._device.create_pipeline_layout(
+            bind_group_layouts=[self._intern_bgl(b) for b in desc.bind_layouts],
+            label=desc.label,
+        )
+        native = self._device.create_compute_pipeline(
+            label=desc.label,
+            layout=layout,
+            compute={"module": shader, "entry_point": desc.entry},
+        )
+        self._count_creation()
+        return WgpuPipeline(native, desc.bind_layouts)
+
     def create_bind_group(
         self,
         layout: BindGroupLayoutDesc,
@@ -871,7 +990,12 @@ class WgpuGraphicsContext(GraphicsContext):
         native_entries = []
         for binding, entry in zip(layout.bindings, entries, strict=True):
             match binding.type, entry:
-                case (BindingType.UNIFORM_BUFFER | BindingType.STORAGE_BUFFER_RO, WgpuBuffer()):
+                case (
+                    BindingType.UNIFORM_BUFFER
+                    | BindingType.STORAGE_BUFFER_RO
+                    | BindingType.STORAGE_BUFFER_RW,
+                    WgpuBuffer(),
+                ):
                     resource: object = {
                         "buffer": entry.native,
                         "offset": 0,
@@ -891,7 +1015,12 @@ class WgpuGraphicsContext(GraphicsContext):
                             f"y el layout {binding.dimension.value}"
                         )
                     resource = textura.view_of(vista)
-                case (BindingType.SAMPLER | BindingType.SAMPLER_COMPARISON, WgpuSampler()):
+                case (
+                    BindingType.SAMPLER
+                    | BindingType.SAMPLER_COMPARISON
+                    | BindingType.SAMPLER_NON_FILTERING,
+                    WgpuSampler(),
+                ):
                     resource = entry.native
                 case _:
                     raise RhiValidationError(
@@ -1039,6 +1168,11 @@ class WgpuGraphicsContext(GraphicsContext):
 
     def _end_frame(self, stats: RhiFrameStats) -> None:
         self._last_stats = stats
+        # Acumulado, no por frame: el desbordamiento es raro y esporádico, y un
+        # veredicto de presupuesto que se toma sobre una ventana de frames no
+        # puede consultar un contador que se reinicia en cada uno.
+        self._timestamp_overflow += stats.timestamp_overflow
+        self._passes_opened += stats.passes
         self._frame = None
         self._frame_index += 1
 
@@ -1152,6 +1286,76 @@ class WgpuGraphicsContext(GraphicsContext):
             (texture.width, texture.height, 1),
         )
         return memoryview(data)
+
+    def read_buffer(self, buffer, *, offset: int = 0, size: int | None = None) -> memoryview:
+        """Readback de buffer. BLOQUEANTE: tests y arranque (Constitución §5)."""
+        self._check_open()
+        total = buffer.size
+        if size is None:
+            size = total - offset
+        if offset < 0 or size < 0 or offset + size > total:
+            raise RhiValidationError(
+                f"read_buffer fuera de rango: offset {offset} + size {size} > {total}"
+            )
+        if BufferUsage.COPY_SRC not in buffer.usage:
+            # wgpu lo rechazaría con un mensaje sobre usages; aquí se dice qué
+            # hay que cambiar y dónde.
+            raise RhiValidationError(
+                "read_buffer exige que el buffer se creara con BufferUsage.COPY_SRC"
+            )
+        return memoryview(self._queue.read_buffer(buffer.native, buffer_offset=offset, size=size))
+
+    def read_texture_region(
+        self, texture: WgpuTexture, *, x: int, y: int, width: int, height: int
+    ) -> memoryview:
+        """Lee una región. La anchura se redondea ARRIBA a múltiplo de 64 px.
+
+        El redondeo no es una comodidad: `copy_texture_to_buffer` exige
+        `bytes_per_row` múltiplo de 256 y en 4 B/píxel eso son 64 píxeles. Sin
+        redondear, **64 de 4.096 anchuras son válidas (1,5625 %)** y fallan las
+        habituales —800, 1366, 1370, 1440—. El llamante recorta lo que sobra.
+        """
+        self._check_open()
+        if texture.format.is_depth or texture.format.is_block_compressed:
+            raise RhiValidationError(
+                f"read_texture_region no soporta {texture.format.name} (ver read_texture)"
+            )
+        if width < 1 or height < 1:
+            raise RhiValidationError(f"región vacía: {width}×{height}")
+        if x < 0 or y < 0 or x + width > texture.width or y + height > texture.height:
+            raise RhiValidationError(
+                f"región ({x}, {y}, {width}, {height}) fuera de {texture.width}×{texture.height}"
+            )
+        bpp = texture.format.bytes_per_block
+        alineado = max(256 // bpp, 1)
+        # Se lee un bloque ALINEADO que contenga la región pedida, y después se
+        # recorta. La primera versión devolvía el bloque alineado tal cual: al
+        # pedir la columna 1279 de una textura de 1280 el origen se desplazaba a
+        # 1216 y `leido[0]` era **el píxel de otra columna**, sin aviso. El
+        # llamante pide una región y recibe esa región; el redondeo es un
+        # detalle del transporte, no del contrato.
+        x0 = (x // alineado) * alineado
+        ancho_alineado = ((x + width - x0 + alineado - 1) // alineado) * alineado
+        if x0 + ancho_alineado > texture.width:
+            # Contra el borde derecho no cabe el bloque: se retrocede lo justo.
+            x0 = max(((texture.width - ancho_alineado) // alineado) * alineado, 0)
+            ancho_alineado = min(ancho_alineado, texture.width - x0)
+            if (ancho_alineado * bpp) % 256:
+                ancho_alineado = min(alineado, texture.width)
+                x0 = max(texture.width - ancho_alineado, 0)
+        data = self._queue.read_texture(
+            {"texture": texture.native, "origin": (x0, y, 0)},
+            {"offset": 0, "bytes_per_row": ancho_alineado * bpp},
+            (ancho_alineado, height, 1),
+        )
+        dx = x - x0
+        if dx == 0 and ancho_alineado == width:
+            return memoryview(data)
+        # Recorte sin numpy: la RHI es L0 y no depende del lenguaje de datos.
+        fila = ancho_alineado * bpp
+        crudo = bytes(data)
+        trozos = [crudo[f * fila + dx * bpp : f * fila + (dx + width) * bpp] for f in range(height)]
+        return memoryview(b"".join(trozos))
 
     @property
     def surface_size(self) -> tuple[int, int]:

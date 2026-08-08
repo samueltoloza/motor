@@ -1,0 +1,349 @@
+"""Selección por identificador (L3) — subsistema 2 de la Fase 10.
+
+Un pase PRE-ESCENA dibuja la misma geometría que la escena escribiendo un
+**identificador entero por píxel** en un target `R32_UINT`, y una reducción de
+compute devuelve 8 bytes con el identificador bajo el cursor. La alternativa
+—traerse el buffer entero— cuesta 3,39 ms medidos contra 1,84 del camino de
+compute (criterio C1).
+
+Tres decisiones que el criterio C2 obliga a tomar y a escribir:
+
+1. **El identificador se resuelve a entidad por la tabla que llenó la propia
+   extracción**, no por una segunda query «igual». Dos queries con la misma
+   firma no garantizan el mismo orden de tablas, y un desajuste ahí devuelve
+   *otra* entidad — la que ocupa esa fila, que existe y es plausible.
+2. **El pase escribe SIEMPRE, aunque no haya nada seleccionable.** Un pase que
+   se salta y un buffer a cero se leen igual desde CPU, y ese es el sabotaje
+   (iii) del criterio: `draws > 0` con el buffer vacío.
+3. **El identificador 0 es «nada»**, así que el primero útil es el 1. Sin ese
+   desplazamiento, la entidad de la fila 0 sería indistinguible del fondo.
+"""
+
+import numpy as np
+
+from engine.compute import PickReduction
+from engine.ecs import World
+from engine.render.feature import RenderFeature
+from engine.render.passes import DeclaredPass, RenderDestination, RenderStage
+from engine.render.vertex import GEOMETRY_LAYOUTS, WGSL_INSTANCE_WORLD
+from engine.rhi import (
+    BindGroupLayoutDesc,
+    Binding,
+    BindingType,
+    BufferUsage,
+    ColorAttachment,
+    CompareFunction,
+    CullMode,
+    DepthAttachment,
+    DepthState,
+    Frame,
+    IndexFormat,
+    PipelineDesc,
+    RenderPass,
+    ShaderStage,
+    TextureFormat,
+    TextureUsage,
+    TextureViewDesc,
+)
+
+#: Identificador reservado para «aquí no hay nada».
+VACIO = 0
+
+WGSL_IDS = (
+    WGSL_INSTANCE_WORLD
+    + """
+struct Camera {
+    view_proj: mat4x4f,
+}
+struct Ident {
+    base: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+}
+@group(0) @binding(0) var<uniform> cam: Camera;
+@group(0) @binding(1) var<uniform> ident: Ident;
+
+struct VSIn {
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) ipos: vec3f,
+    @location(4) islot: u32,
+}
+struct VSOut {
+    @builtin(position) clip: vec4f,
+    @location(0) @interpolate(flat) id: u32,
+}
+
+@vertex
+fn vs(in: VSIn, @builtin(instance_index) inst: u32) -> VSOut {
+    var out: VSOut;
+    out.clip = cam.view_proj * vec4f(instance_world(in.pos, in.ipos), 1.0);
+    // +1 porque el 0 significa «nada». `base` desplaza cada grupo a su tramo,
+    // así que el identificador es único en toda la escena y no solo dentro del
+    // draw — que es lo que `instance_index` da por sí solo.
+    out.id = ident.base + inst + 1u;
+    return out;
+}
+
+@fragment
+fn fs(in: VSOut) -> @location(0) u32 {
+    return in.id;
+}
+"""
+)
+
+
+class PickingFeature(RenderFeature):
+    """Pase de identificadores + consulta por cursor. Etapa PRE-ESCENA."""
+
+    stage = RenderStage.PRE_SCENE
+    pass_label = "picking"
+
+    __slots__ = (
+        "_bind_groups",
+        "_cam_ub",
+        "_caster",
+        "_datos",
+        "_depth",
+        "_gfx",
+        "_id_ubs",
+        "_layout",
+        "_pick",
+        "_pick_bind",
+        "_pick_out",
+        "_pipeline",
+        "_rangos",
+        "alto",
+        "ancho",
+        "draws",
+        "enabled",
+        "texture",
+    )
+
+    def __init__(self, gfx, caster, *, width: int, height: int) -> None:
+        self._gfx = gfx
+        self._caster = caster
+        self.ancho = int(width)
+        self.alto = int(height)
+        self.enabled = True
+        self.draws = 0
+        self._rangos: list[tuple[int, int, object]] = []
+        self._datos = np.zeros(4, dtype=np.uint32)
+        self._bind_groups: list = []
+        self._id_ubs: list = []
+        self._pipeline = None
+        self._layout = None
+        self._cam_ub = None
+        self._pick = None
+        self._pick_out = None
+        self._pick_bind = None
+        self.texture = None
+        self._depth = None
+
+    # -- construcción ------------------------------------------------------
+
+    def own_destination(self, width: int, height: int) -> RenderDestination:
+        return RenderDestination(
+            color_formats=(TextureFormat.R32_UINT,),
+            depth=TextureFormat.DEPTH32_FLOAT,
+            width=self.ancho,
+            height=self.alto,
+        )
+
+    def build(self, world: World, destination: RenderDestination) -> None:
+        gfx = self._gfx
+        self._crear_targets()
+        self._cam_ub = gfx.create_buffer(
+            size=80, usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST, label="picking-cam"
+        )
+        self._layout = BindGroupLayoutDesc(
+            bindings=(
+                Binding(slot=0, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.VERTEX),
+                Binding(slot=1, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.VERTEX),
+            )
+        )
+        self._pipeline = gfx.create_pipeline(
+            PipelineDesc(
+                shader_wgsl=WGSL_IDS,
+                vertex_layouts=GEOMETRY_LAYOUTS,
+                bind_layouts=(self._layout,),
+                color_formats=destination.color_formats,
+                depth=DepthState(compare=CompareFunction.LESS, write=True),
+                cull=CullMode.BACK,
+                label="picking",
+            )
+        )
+        # El compute que reduce la ventana a 8 bytes. Es el consumidor que la
+        # Constitución §8 exige para justificar el subsistema 1.
+        # Un uniforme y un bind group por grupo de malla, dimensionados con el
+        # número de grupos, que es fijo desde el constructor de la malla. Antes
+        # se creaban en `extract()` a partir de `drawable_groups()`, que el
+        # primer frame está vacío: de ahí la ceguera del primer frame.
+        for i in range(self._caster.group_count):
+            ub = gfx.create_buffer(
+                size=16,
+                usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
+                label=f"picking-id-{i}",
+            )
+            self._id_ubs.append(ub)
+            self._bind_groups.append(
+                gfx.create_bind_group(self._layout, (self._cam_ub, ub), label="picking")
+            )
+        self._pick = PickReduction(gfx)
+        self._pick_out = gfx.create_buffer(
+            size=16,
+            usage=BufferUsage.STORAGE | BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
+            label="picking-out",
+        )
+        self._rebind_pick()
+
+    def _crear_targets(self) -> None:
+        gfx = self._gfx
+        self.texture = gfx.create_texture(
+            width=self.ancho,
+            height=self.alto,
+            format=TextureFormat.R32_UINT,
+            usage=TextureUsage.RENDER_TARGET | TextureUsage.SAMPLED | TextureUsage.COPY_SRC,
+            label="picking-ids",
+        )
+        self._depth = gfx.create_texture(
+            width=self.ancho,
+            height=self.alto,
+            format=TextureFormat.DEPTH32_FLOAT,
+            usage=TextureUsage.RENDER_TARGET,
+            label="picking-depth",
+        )
+
+    def _rebind_pick(self) -> None:
+        self._pick_bind = self._gfx.create_bind_group(
+            self._pick.layout,
+            ((self.texture, TextureViewDesc()), self._pick.uniform, self._pick_out),
+            label="picking-reduce",
+        )
+
+    def resize(self, width: int, height: int) -> None:
+        if (width, height) == (self.ancho, self.alto) or width < 1 or height < 1:
+            return
+        self.ancho, self.alto = int(width), int(height)
+        self._crear_targets()
+        self._rebind_pick()
+
+    # -- frame -------------------------------------------------------------
+
+    def extract(self, frame: Frame) -> int:
+        """Sube la cámara. **Los identificadores base NO se calculan aquí.**
+
+        Y esa es la corrección de un defecto crítico. El `Engine` recorre las
+        features en orden de **registro** para extraer, y en orden de **etapa**
+        para dibujar. Esta feature es PRE-ESCENA y se registra antes que la
+        malla, así que en `extract()` los recuentos de instancias todavía son
+        los del frame anterior: `grupo.instances` no lo actualiza nadie hasta
+        que la malla extrae.
+
+        Medido: en el primer frame de una escena de 8 cuerpos, el pase escribía
+        **0 téxeles de 65.536** —ceguera total del picking durante un frame— y
+        en el frame en que aparecen entidades nuevas, el **4,05 %** del búfer
+        resolvía a *otra entidad, viva y plausible*. Sin excepción y sin
+        contador que subiera.
+
+        Los bases se escriben ahora en `render()`, que ocurre después de **todas**
+        las extracciones por construcción del bucle del frame. Así el orden de
+        registro deja de importar.
+        """
+        self._gfx.write_buffer(self._cam_ub, self._caster.camera)
+        return 80
+
+    def pass_target(self, frame: Frame) -> DeclaredPass:
+        return DeclaredPass(
+            label=self.pass_label,
+            # Se limpia a VACÍO cada frame: sin limpiar, el sabotaje (ii) —leer
+            # el buffer del frame anterior— sería invisible porque el contenido
+            # viejo sigue siendo plausible.
+            colors=(ColorAttachment(target=self.texture, clear_value=(0.0, 0.0, 0.0, 0.0)),),
+            depth=DepthAttachment(texture=self._depth, clear_value=1.0),
+        )
+
+    def render(self, render_pass: RenderPass) -> None:
+        """Escribe los bases con los recuentos VIGENTES y dibuja.
+
+        `write_buffer` va a la cola, y la cola se vacía antes del command buffer
+        del frame: aunque el pase ya esté grabándose, cada grupo lee su valor
+        final. Cada grupo tiene su propio uniforme, así que no hay dos
+        escrituras compitiendo por el mismo destino.
+        """
+        self.draws = 0
+        self._rangos = []
+        if not self.enabled:
+            # Apagado, el pase se abre y se limpia igual: así el coste ON/OFF
+            # que el criterio pide comparar es el del DIBUJO, no el del pase.
+            return
+        gfx = self._gfx
+        render_pass.set_pipeline(self._pipeline)
+        base = 0
+        for i, grupo in enumerate(self._caster.drawable_groups()):
+            self._datos[0] = base
+            gfx.write_buffer(self._id_ubs[i], self._datos)
+            render_pass.set_bind_group(0, self._bind_groups[i])
+            render_pass.set_vertex_buffer(0, grupo.vb)
+            render_pass.set_vertex_buffer(1, grupo.instance_vb)
+            render_pass.set_vertex_buffer(2, grupo.material_vb)
+            render_pass.set_index_buffer(grupo.ib, IndexFormat.UINT32)
+            render_pass.draw_indexed(grupo.index_count, instances=grupo.instances)
+            self._rangos.append((base, grupo.instances, grupo))
+            base += grupo.instances
+            self.draws += 1
+
+    # -- consulta ----------------------------------------------------------
+
+    def pick_id(self, x: int, y: int, *, radio: int = 1) -> tuple[int, int]:
+        """Identificador bajo `(x, y)` y téxeles no vacíos de la ventana.
+
+        **Bloqueante**: abre su propio frame, lanza el kernel y lee 8 bytes.
+        Es la latencia aceptada y se declara: un clic ocurre por definición
+        dentro del frame loop, y el camino asíncrono con anillo queda como deuda
+        del subsistema (el panel lo pidió como enmienda E4 y aquí se entrega la
+        mitad: región y compute sí, asincronía no).
+        """
+        self._pick.apuntar(x, y, radio=radio)
+        frame = self._gfx.begin_frame()
+        if frame is None:
+            return VACIO, 0
+        cp = frame.compute_pass(label="picking-reduce")
+        self._pick.dispatch(cp, self._pick_bind)
+        cp.end()
+        frame.finish()
+        return self._pick.leer(self._pick_out)
+
+    def resolve(self, ident: int):
+        """Identificador → entidad. `None` si es VACÍO o no cae en ningún tramo.
+
+        La traducción usa la tabla que llenó **la propia extracción**, que es lo
+        que garantiza que la fila i del stream y la entidad i son la misma.
+        """
+        if ident == VACIO:
+            return None
+        for base, n, grupo in self._rangos:
+            indice = ident - 1 - base
+            if 0 <= indice < n:
+                if grupo.entidades is None:
+                    raise RuntimeError(
+                        "el pase de escena no anota entidades: construye "
+                        "InstancedMeshFeature con pick_entities=True"
+                    )
+                return int(grupo.entidades[indice])
+        return None
+
+    def pick(self, x: int, y: int, *, radio: int = 1):
+        """Lo que usa el juego: la entidad bajo el cursor, o `None`."""
+        ident, _ = self.pick_id(x, y, radio=radio)
+        return self.resolve(ident)
+
+    def read_ids(self) -> np.ndarray:
+        """El buffer completo, `(alto, ancho)` uint32. **Solo para criterios.**"""
+        crudo = self._gfx.read_texture(self.texture)
+        return np.frombuffer(crudo, dtype=np.uint32).reshape(self.alto, self.ancho)
+
+
+__all__ = ["VACIO", "WGSL_IDS", "PickingFeature"]

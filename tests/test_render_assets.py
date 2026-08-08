@@ -15,7 +15,7 @@ from tests.test_assets import make_glb
 
 from engine.assets import AssetServer, import_glb
 from engine.ecs import World, component, f32, tag
-from engine.render import InstancedMeshFeature, MeshGroup
+from engine.render import InstancedMeshFeature, MeshGroup, RenderDestination
 from engine.render.instanced import MeshData, MeshLayoutError
 from engine.rhi import ColorAttachment, DepthAttachment, TextureFormat, TextureUsage
 
@@ -151,7 +151,7 @@ class TestGlbEnPantalla:
 
             world = _mundo()
             feature = InstancedMeshFeature(gfx, handle, Pos)
-            feature.build(world, TextureFormat.RGBA8_UNORM)
+            feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
             feature.set_camera(np.eye(4, dtype=np.float32))
             data, stats = _dibuja(gfx, feature, world)
 
@@ -188,7 +188,7 @@ class TestGlbEnPantalla:
 
             world = _mundo()
             feature = InstancedMeshFeature(gfx, handle, Pos)
-            feature.build(world, TextureFormat.RGBA8_UNORM)
+            feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
             feature.set_camera(np.eye(4, dtype=np.float32))
             _dibuja(gfx, feature, world)
             (indices_v1,) = feature.index_counts
@@ -240,7 +240,7 @@ class TestGlbEnPantalla:
             assert server.wait_until_ready(handle)
             world = _mundo()
             feature = InstancedMeshFeature(gfx, handle, Pos)
-            feature.build(world, TextureFormat.RGBA8_UNORM)
+            feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
             feature.set_camera(np.eye(4, dtype=np.float32))
             _dibuja(gfx, feature, world)
             assert feature.mesh_ready
@@ -291,7 +291,7 @@ class TestGlbEnPantalla:
             handle = server.load("assets/tarde.glb")  # sin wait_until_ready
             world = _mundo()
             feature = InstancedMeshFeature(gfx, handle, Pos)
-            feature.build(world, TextureFormat.RGBA8_UNORM)
+            feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
             feature.set_camera(np.eye(4, dtype=np.float32))
             data, stats = _dibuja(gfx, feature, world)
             assert not feature.mesh_ready
@@ -327,7 +327,7 @@ class TestVariasMallas:
             ],
             Pos,
         )
-        feature.build(world, TextureFormat.RGBA8_UNORM)
+        feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
         feature.set_camera(np.eye(4, dtype=np.float32))
         data, stats = _dibuja(gfx, feature, world)
 
@@ -366,7 +366,7 @@ class TestVariasMallas:
             ],
             Pos,
         )
-        feature.build(world, TextureFormat.RGBA8_UNORM)
+        feature.build(world, RenderDestination.of_color(TextureFormat.RGBA8_UNORM))
         feature.set_camera(np.eye(4, dtype=np.float32))
         _, stats = _dibuja(gfx, feature, world)
         assert stats.draws == 1

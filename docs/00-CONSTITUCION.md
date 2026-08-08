@@ -41,7 +41,7 @@ La regla original «solo Python puro hasta que el perfilador demuestre lo contra
 1. `wgpu-py` — acceso GPU (WebGPU vía wgpu-native).
 2. `glfw` (pyGLFW) — ventana e input en escritorio.
 3. `numpy` — almacenamiento columnar y matemática vectorizada (Nivel B en su uso).
-4. Backend de dispositivo de audio (candidatos: `sounddevice`/SDL3; se fijará en el ADR de audio con esta misma disciplina).
+4. `sounddevice` — dispositivo de audio (PortAudio). **Fijado en [ADR-0007](adr/ADR-0007-audio.md)**: la rueda es `py3-none-win_amd64`, pura de Python con la DLL dentro, así que no ata el motor al ABI de CPython — a diferencia de `miniaudio`, que resuelve a `cp314-cp314`.
 
 Criterios de admisión que toda entrada cumple: es frontera hardware/OS o primitiva de datos estándar del ecosistema; publica wheels binarios oficiales para Windows; suelta el GIL en operaciones largas o documenta su thread-safety; es sustituible detrás de una interfaz del motor.
 

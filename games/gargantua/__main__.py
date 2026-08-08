@@ -52,8 +52,8 @@ def corrida(*, modo: int, pasos: int, phi_max: float, fraccion: float, frames: i
         window_config=WindowConfig(title="Gargantua", width=ANCHO, height=ALTO),
         headless=False,
     )
-    feature = g.GargantuaFeature(
-        engine.gfx,
+    feature = g.armar(
+        engine,
         ancho=ANCHO,
         alto=ALTO,
         fraccion=fraccion,
@@ -61,7 +61,6 @@ def corrida(*, modo: int, pasos: int, phi_max: float, fraccion: float, frames: i
         phi_max=phi_max,
         modo=modo,
     )
-    engine.add_feature(feature)
     engine.start(scene=_escena)
 
     gpu_por_pase: dict[str, list[float]] = {}
@@ -93,7 +92,7 @@ def corrida(*, modo: int, pasos: int, phi_max: float, fraccion: float, frames: i
                 p2p.append((ahora - anterior) * 1e3)
                 cpu.append(stats.python_total_ms)
             if i == frames + WARMUP - 1:
-                img = feature.target.leer().copy()
+                img = feature.target.read().copy()
         adaptador = engine.gfx.adapter.name
     finally:
         engine.close()
@@ -104,7 +103,7 @@ def corrida(*, modo: int, pasos: int, phi_max: float, fraccion: float, frames: i
         "pasos": pasos,
         "phi_max_pi": round(phi_max / math.pi, 3),
         "fraccion": fraccion,
-        "nativo": f"{feature.target.ancho}x{feature.target.alto}",
+        "nativo": f"{feature.target.width}x{feature.target.height}",
         "frames_medidos": len(p2p),
         "frames_sin_present": sin_present,
         "gpu_ms": {k: round(float(np.median(v)), 4) for k, v in sorted(gpu_por_pase.items()) if v},
@@ -224,7 +223,7 @@ def contencion(*, frames: int = 200) -> dict:
             headless=False,
         )
         if con_gargantua:
-            engine.add_feature(g.GargantuaFeature(engine.gfx, ancho=ANCHO, alto=ALTO))
+            g.armar(engine, ancho=ANCHO, alto=ALTO)
         # Las DOS ramas dibujan la misma escena base. No es decorativo: sin ella
         # la rama «sin Gargantua» no emite un solo draw, `stats.draws` vale 0 en
         # los 200 frames y el guardián de presentación la descarta entera. El
@@ -362,6 +361,40 @@ def main() -> dict:
     phi_max = _arg("--phimax", g.PHI_MAX / math.pi) * math.pi
     fraccion = _arg("--fraccion", 1.0)
     frames = _arg("--frames", FRAMES)
+
+    if "--cine" in sys.argv:
+        from games.gargantua.cine import PRESETS, fotografia, tiempo_real
+
+        if "--tiempo-real" in sys.argv:
+            salida = tiempo_real(
+                ancho=ANCHO,
+                alto=ALTO,
+                frames=frames,
+                pasos=pasos,
+                phi_max=phi_max,
+                muestras_por_posicion=_arg("--muestras", 1),
+            )
+            print(json.dumps(salida, indent=2))
+            return salida
+
+        preset = "1440p"
+        for candidato in PRESETS:
+            if f"--{candidato}" in sys.argv:
+                preset = candidato
+        muestras = _arg("--muestras", 0) or None
+        salida = fotografia(preset, muestras=muestras)
+        print(json.dumps(salida, indent=2))
+        return salida
+
+    if "--completo" in sys.argv:
+        # El slice con los once subsistemas encima. No mide criterios —cada uno
+        # tiene el suyo— sino que demuestra que corren juntos y deja todos sus
+        # contadores en un artefacto.
+        from games.gargantua._completo_main import correr
+
+        salida = correr(ancho=ANCHO, alto=ALTO, frames=frames, fraccion=fraccion)
+        print(json.dumps(salida, indent=2))
+        return salida
 
     modos = [g.SANO]
     if "--sabotajes" in sys.argv:

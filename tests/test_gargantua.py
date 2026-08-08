@@ -218,7 +218,7 @@ class TestConGpu:
         """Criterio de salida de §4.4: la feature de pantalla completa y
         `InstancedMeshFeature` en el mismo `Engine`, **sin tocar engine.py**."""
         from benchmarks._escena_pared import Material, Pos, material_liso, poblar
-        from games.gargantua.gargantua import GargantuaFeature
+        from games.gargantua import gargantua as g
 
         from engine.core import EngineConfig, GcPolicy, RunMode
         from engine.platform import WindowConfig
@@ -231,7 +231,7 @@ class TestConGpu:
             headless=False,
         )
         try:
-            engine.add_feature(GargantuaFeature(engine.gfx, ancho=320, alto=240, fraccion=0.5))
+            g.armar(engine, ancho=320, alto=240, fraccion=0.5)
             materiales = MaterialTable(engine.gfx)
             materiales.add(material_liso((200, 200, 200)))
             engine.add_feature(

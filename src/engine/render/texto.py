@@ -26,6 +26,7 @@ import numpy as np
 
 from engine.ecs import World
 from engine.render.feature import RenderFeature
+from engine.render.passes import RenderDestination
 from engine.rhi import (
     BindGroupLayoutDesc,
     Binding,
@@ -197,7 +198,7 @@ class TextOverlayFeature(RenderFeature):
 
     # -- construccion --------------------------------------------------------
 
-    def build(self, world: World, color_format: TextureFormat) -> None:
+    def build(self, world: World, destino: RenderDestination) -> None:
         gfx = self._gfx
         info = self._fuente.construir_atlas(self._celda)
         self.generaciones_atlas += 1
@@ -241,10 +242,19 @@ class TextOverlayFeature(RenderFeature):
                 shader_wgsl=WGSL,
                 vertex_layouts=(),
                 bind_layouts=(self._layout,),
-                color_formats=(color_format,),
-                # Comparte el DepthAttachment del pase de escena: pasa siempre y
-                # no escribe.
-                depth=DepthState(compare=CompareFunction.ALWAYS, write=False),
+                color_formats=destino.color_formats,
+                # La profundidad **la decide el destino**, no esta feature. En
+                # el pase de escena hay `DepthAttachment` y el HUD lo comparte
+                # (pasa siempre, no escribe); en la etapa POST no hay ninguno, y
+                # declarar profundidad allí hace que wgpu rechace el pipeline
+                # contra el pase. Antes estaba clavado, así que el HUD **no
+                # podía dibujarse después del tone mapping** — que es justo
+                # donde tiene que ir para no pasar por la curva.
+                depth=(
+                    DepthState(compare=CompareFunction.ALWAYS, write=False)
+                    if destino.depth is not None
+                    else None
+                ),
                 # SIN descarte por cara. El quad se emite en coordenadas de
                 # pantalla con la Y invertida, asi que su devanado queda de
                 # espaldas y el defecto (CullMode.BACK) lo tiraba entero: el

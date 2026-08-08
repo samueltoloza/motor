@@ -562,7 +562,7 @@ class TestCriterioAConGpu:
         overlays = {px: ov for px in TestCriterioAConGpu.CUERPOS}
         engine.start(scene=lambda w: None)
         destino = OffscreenTarget(
-            engine.gfx, ancho=ancho, alto=alto, formato=engine.gfx.surface_format, label="texto"
+            engine.gfx, width=ancho, height=alto, format=engine.gfx.surface_format, label="texto"
         )
         prof = engine.gfx.create_texture(
             width=ancho,
@@ -591,7 +591,7 @@ class TestCriterioAConGpu:
                 ov.render(paso)
                 paso.end()
                 frame.finish()
-                img, draws = destino.leer().copy(), frame.draws
+                img, draws = destino.read().copy(), frame.draws
             return img, draws
 
         return engine, overlays, dibujar

@@ -23,6 +23,11 @@ class TextureFormat(enum.Enum):
     RGBA8_UNORM = "rgba8unorm"
     RGBA8_UNORM_SRGB = "rgba8unorm-srgb"
     RGBA16_FLOAT = "rgba16float"
+    #: 32 bits por canal. Existe por la **acumulación temporal**: promediar 256
+    #: muestras de un disco con radiancia > 40 en F16 pierde los últimos bits en
+    #: cada suma —el escalón relativo es ~10⁻³— justo en las zonas brillantes,
+    #: que son las que la acumulación intenta limpiar.
+    RGBA32_FLOAT = "rgba32float"
     R32_UINT = "r32uint"
     DEPTH32_FLOAT = "depth32float"
     # Comprimidos por bloques de 4×4. Verificados de extremo a extremo en este
@@ -75,6 +80,7 @@ _FORMAT_INFO: dict[TextureFormat, tuple[int, int, int]] = {
     TextureFormat.RGBA8_UNORM: (1, 1, 4),
     TextureFormat.RGBA8_UNORM_SRGB: (1, 1, 4),
     TextureFormat.RGBA16_FLOAT: (1, 1, 8),
+    TextureFormat.RGBA32_FLOAT: (1, 1, 16),
     TextureFormat.R32_UINT: (1, 1, 4),
     TextureFormat.DEPTH32_FLOAT: (1, 1, 4),
     TextureFormat.BC1_RGBA_UNORM: (4, 4, 8),
@@ -172,6 +178,10 @@ class StoreOp(enum.Enum):
 class ShaderStage(enum.Flag):
     VERTEX = enum.auto()
     FRAGMENT = enum.auto()
+    #: Subsistema 1 de la Fase 10. Antes de existir, `_STAGE_MAP` tenía dos
+    #: entradas y un `PipelineDesc` con `@compute` lanzaba «pipeline sin
+    #: targets»: un pipeline de compute no se podía **ni describir**.
+    COMPUTE = enum.auto()
 
 
 class TextureSampleType(enum.Enum):
@@ -197,9 +207,20 @@ class ViewDimension(enum.Enum):
 class BindingType(enum.Enum):
     UNIFORM_BUFFER = enum.auto()
     STORAGE_BUFFER_RO = enum.auto()
+    #: Escritura desde compute. Es un eje que WebGPU hornea en el layout, así
+    #: que va como miembro y no como bandera: un `STORAGE_BUFFER_RO` y un
+    #: `STORAGE_BUFFER_RW` con los mismos campos compartirían entrada de caché
+    #: y el segundo fallaría por un *acierto*, que es el fallo que costó la
+    #: Fase 2 con `sample_type`.
+    STORAGE_BUFFER_RW = enum.auto()
     TEXTURE_2D = enum.auto()
     SAMPLER = enum.auto()
     SAMPLER_COMPARISON = enum.auto()  # shadow maps: eje del layout, no del sampler
+    #: Muestreador SIN filtrado. Hace falta para `RGBA32_FLOAT`, que WebGPU
+    #: declara no filtrable: un sampler «de filtrado» contra una textura no
+    #: filtrable es un error de pipeline, aunque el sampler sea NEAREST. Es otro
+    #: eje que el layout hornea, así que va como miembro y no como bandera.
+    SAMPLER_NON_FILTERING = enum.auto()
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -305,6 +326,31 @@ class DepthState:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class ComputePipelineDesc:
+    """Un pipeline de compute. Descriptor propio y no un `PipelineDesc` con
+    campos apagados: no tiene vértices, ni targets, ni topología, ni culling, y
+    un descriptor con cinco campos que hay que dejar vacíos es un descriptor que
+    invita a rellenarlos.
+
+    ``workgroup_size`` no viaja aquí: lo declara el WGSL con `@workgroup_size`.
+    Tenerlo en los dos sitios es tenerlo en ninguno — y el sabotaje declarado
+    del criterio C1 es justamente un `workgroup_size` que deja una franja sin
+    escribir, que con el tamaño duplicado sería indetectable desde Python.
+    """
+
+    shader_wgsl: str
+    entry: str = "cs"
+    bind_layouts: tuple[BindGroupLayoutDesc, ...] = ()
+    label: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.shader_wgsl.strip():
+            raise RhiValidationError("ComputePipelineDesc sin código WGSL")
+        if not self.entry:
+            raise RhiValidationError("ComputePipelineDesc sin punto de entrada")
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class PipelineDesc:
     shader_wgsl: str
     vs_entry: str = "vs"
@@ -350,6 +396,11 @@ class SamplerDesc:
     anisotropy: int = 1
     lod_min_clamp: float = 0.0
     lod_max_clamp: float = 32.0
+    #: Comparación en hardware, para muestrear un mapa de sombras. Es un eje del
+    #: **objeto sampler**, no del layout: `BindingType.SAMPLER_COMPARISON` ya
+    #: existía desde la Fase 2, pero sin esto el sampler que se le pasaba era de
+    #: filtrado normal y wgpu lo rechazaba con un mensaje sobre el binding.
+    compare: CompareFunction | None = None
 
     def __post_init__(self) -> None:
         if self.anisotropy < 1:
@@ -362,6 +413,8 @@ class SamplerDesc:
             raise RhiValidationError(
                 "anisotropy > 1 exige filter y mip_filter lineales (lo exige WebGPU)"
             )
+        if self.compare is not None and self.anisotropy > 1:
+            raise RhiValidationError("un sampler de comparación no admite anisotropía")
         if self.lod_min_clamp < 0 or self.lod_max_clamp < self.lod_min_clamp:
             raise RhiValidationError(
                 f"recorte de LOD inválido: [{self.lod_min_clamp}, {self.lod_max_clamp}]"
@@ -398,6 +451,11 @@ class RhiFrameStats:
     submit_wait_ms: float = 0.0
     present_wait_ms: float = 0.0
     timestamp_overflow: int = 0
+    #: Dispatches de compute del frame. Es a un pase de compute lo que `draws` a
+    #: uno de render: lo ÚNICO que separa «se ejecutó el kernel» de «se abrió el
+    #: pase y no se lanzó nada», que es la lección literal del criterio B de la
+    #: Fase 9 aplicada al subsistema nuevo.
+    dispatches: int = 0
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)

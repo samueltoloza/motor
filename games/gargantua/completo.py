@@ -1,0 +1,418 @@
+"""El slice completo de Gargantua: los once subsistemas de la Fase 10 juntos.
+
+La Constitución §8 dice que un subsistema nuevo lo pide el slice. Esto es el
+slice pidiéndolos **todos a la vez**, que es la única forma de que las costuras
+entre ellos se vean: cada uno pasó su criterio por separado, y un criterio
+aislado no dice nada sobre qué pasa cuando el pase de sombras, el de
+identificadores y el del raymarcher comparten frame con un target HDR.
+
+| Subsistema | Cómo lo pide esta escena |
+|---|---|
+| 0 pases y destino | tres pases PRE-ESCENA, escena en HDR y POST sobre el backbuffer |
+| 1 compute | la reducción del picking, que resuelve el clic sin traerse el buffer |
+| 2 picking | señalar un cuerpo con el ratón |
+| 3 UI | los botones del HUD, resueltos en CPU con z declarado |
+| 4 audio | un tono panoramizado según el azimut del cuerpo seleccionado |
+| 5 guardado | guardar y cargar las órbitas, con checksum |
+| 6 sombras | los cuerpos proyectan sombra sobre sus vecinos |
+| 7 PBR | metales rugosos alrededor del agujero |
+| 8 post/HDR | el tone mapping, **una sola vez**, al final |
+| 9 raymarcher | el agujero negro, de fondo |
+| 10 iluminación | la direccional del disco y una de punto en el agujero |
+
+Este fichero es **escena y composición**: sigue sin tener una línea de WGSL, de
+creación de pipeline ni de apertura de pase, que es lo que mide el criterio C9.
+"""
+
+import numpy as np
+
+from engine.assets import COOKED_RGBA8, TextureAsset, generate_mips
+from engine.audio import AudioRing, Mixer, NullDevice, Voice, tono
+from engine.ecs import World, component, f32, tag, u32
+from engine.light import Light, LightKind
+from engine.picking import PickingFeature
+from engine.render import (
+    InstancedMeshFeature,
+    MaterialTable,
+    MeshGroup,
+    PbrParams,
+    RenderStage,
+    ShadowMap,
+    ShadowMapFeature,
+    TextOverlayFeature,
+    TonemapFeature,
+    cube_mesh,
+    light_view_proj,
+    look_at,
+    perspective,
+)
+from engine.render.raymarch import WGSL_FS, RaymarchBlit, RaymarchFeature, SchwarzschildUniform
+from engine.rhi import TextureFormat
+from engine.serial import checksum, load, save
+from engine.ui import Ui, Widget
+from engine.ui import dibujar as dibujar_ui
+
+
+@component
+class Pos:
+    xyz: tuple[f32, 3]
+
+
+@component
+class Orbita:
+    #: radio, velocidad angular, fase, altura
+    datos: tuple[f32, 4]
+
+
+@component
+class Mat:
+    slot: u32
+
+
+@tag
+class Asteroide: ...
+
+
+@tag
+class Luna: ...
+
+
+#: Dirección en la que **viaja** la luz del disco hacia los cuerpos.
+LUZ = (-0.35, -0.85, -0.40)
+
+#: Un color por material. Es también el referente visual contra el que el
+#: picking se puede contrastar sin preguntarle al propio picking.
+PALETA = (
+    (220, 90, 60),
+    (90, 200, 220),
+    (230, 210, 120),
+    (150, 230, 140),
+    (200, 140, 230),
+    (240, 240, 240),
+)
+
+
+def _material_plano(color):
+    rgba = np.zeros((8, 8, 4), dtype=np.uint8)
+    rgba[:, :, :3] = color
+    rgba[:, :, 3] = 255
+    niveles = generate_mips(rgba)
+    return TextureAsset(
+        width=8,
+        height=8,
+        format=COOKED_RGBA8,
+        levels=tuple(np.ascontiguousarray(n).reshape(-1) for n in niveles),
+    )
+
+
+def orbitar(world: World, dt: float) -> None:
+    """Los cuerpos giran alrededor del agujero. Vectorizado y determinista.
+
+    Determinista **a propósito**: es lo que hace comparable el subcriterio
+    conductual del guardado —cargar y simular N frames tiene que dar el mismo
+    checksum que simular N frames—. Una regla con estado de módulo lo rompería,
+    que es exactamente lo que el panel reprodujo con el slice de la colonia.
+    """
+    for vistas in world.query(Pos, Orbita, write=(Pos, Orbita)):
+        pos, orbita = vistas
+        d = orbita.datos
+        d[:, 2] += d[:, 1] * np.float32(dt)
+        pos.xyz[:, 0] = d[:, 0] * np.cos(d[:, 2])
+        pos.xyz[:, 1] = d[:, 3]
+        pos.xyz[:, 2] = d[:, 0] * np.sin(d[:, 2])
+
+
+class Slice:
+    """La escena completa. Compone; no dibuja y no calcula física de render."""
+
+    __slots__ = (
+        "anillo",
+        "audio",
+        "blit",
+        "cuerpos",
+        "hud",
+        "malla",
+        "mezclador",
+        "picking",
+        "raymarch",
+        "seleccion",
+        "sombra",
+        "tiempo",
+        "tonemap",
+        "ui",
+        "uniforme",
+        "voz",
+    )
+
+    def __init__(self, engine, *, ancho: int, alto: int, fraccion: float = 0.6) -> None:
+        gfx = engine.gfx
+        self.tiempo = 0.0
+        self.seleccion: int | None = None
+        self.cuerpos: list[int] = []
+
+        # --- 9 y 0: el raymarcher, pase PRE-ESCENA propio, en HDR -----------
+        # HDR y no sRGB8: su salida es radiancia lineal y el tone mapping va
+        # UNA vez, al final. Escribirla en 8 bits y volver a mapearla sería la
+        # doble curva que el criterio C8 castiga.
+        self.uniforme = SchwarzschildUniform(exposicion=1.0)
+        self.raymarch = RaymarchFeature(
+            gfx,
+            fragment_wgsl=WGSL_FS,
+            uniform=self.uniforme.datos,
+            width=ancho,
+            height=alto,
+            fraction=fraccion,
+            format=TextureFormat.RGBA16_FLOAT,
+            label="gargantua",
+        )
+        self.blit = RaymarchBlit(gfx, self.raymarch)
+
+        # --- 10 y 7: luces y materiales -------------------------------------
+        materiales = MaterialTable(gfx)
+        for color in PALETA:
+            materiales.add(_material_plano(color))
+        self.malla = InstancedMeshFeature(
+            gfx,
+            [MeshGroup(mesh=cube_mesh(), tag=Asteroide), MeshGroup(mesh=cube_mesh(), tag=Luna)],
+            Pos,
+            material_component=Mat,
+            materials=materiales,
+            pick_entities=True,
+        )
+        self.malla.lights.clear()
+        self.malla.lights.ambient = (0.05, 0.05, 0.07)
+        self.malla.lights.add(
+            Light(
+                kind=LightKind.DIRECTIONAL,
+                direction=LUZ,
+                color=(1.0, 0.94, 0.85),
+                intensity=3.0,
+            )
+        )
+        # Una luz de punto en el propio agujero. Es la que hace visible la ley
+        # del inverso del cuadrado con los cuerpos orbitando a distintos radios:
+        # sin ella, el criterio C10 sería cierto y no se vería en ningún sitio.
+        self.malla.lights.add(
+            Light(
+                kind=LightKind.POINT,
+                position=(0.0, 0.0, 0.0),
+                color=(1.0, 0.6, 0.3),
+                intensity=120.0,
+            )
+        )
+
+        # --- 6: sombras ------------------------------------------------------
+        mapa = ShadowMap(gfx, size=1024)
+        mapa.view_proj = light_view_proj(LUZ, extent=14.0, depth=80.0)
+        self.malla.shadow = mapa
+        self.sombra = ShadowMapFeature(gfx, self.malla, mapa)
+
+        # --- 2 y 1: picking con su reducción de compute ----------------------
+        self.picking = PickingFeature(gfx, self.malla, width=ancho, height=alto)
+
+        # --- 8: el tone mapping, y solo aquí ---------------------------------
+        self.tonemap = TonemapFeature(gfx, engine.scene_target, exposure=0.9, white=6.0)
+
+        # --- 3: la interfaz --------------------------------------------------
+        self.hud = TextOverlayFeature(gfx, ancho=ancho, alto=alto, px_em=18)
+        # POST y no ESCENA: el HUD va **después** de la curva, no a través de
+        # ella. Un texto tonemapeado cambia de color con la exposición.
+        self.hud.stage = RenderStage.POST
+        self.ui = Ui(
+            [
+                Widget(x=12, y=12, ancho=120, alto=34, comando="pausa", etiqueta="PAUSA"),
+                Widget(x=140, y=12, ancho=150, alto=34, comando="sombras", etiqueta="SOMBRAS"),
+                Widget(x=298, y=12, ancho=120, alto=34, comando="pbr", etiqueta="PBR"),
+                Widget(x=426, y=12, ancho=140, alto=34, comando="guardar", etiqueta="GUARDAR"),
+            ]
+        )
+
+        # --- 4: audio --------------------------------------------------------
+        self.anillo = AudioRing()
+        self.mezclador = Mixer()
+        self.voz = self.mezclador.add(Voice(tono(220.0, 2048), azimut=0.0, ganancia=0.25))
+        self.audio = NullDevice(self.anillo)
+
+        # El orden de REGISTRO ya no decide la etapa —eso lo hace el subsistema
+        # 0—, pero sí el orden **dentro** de ella: el blit pinta el fondo y las
+        # mallas van encima.
+        for feature in (
+            self.picking,
+            self.sombra,
+            self.raymarch,
+            self.blit,
+            self.malla,
+            self.tonemap,
+            self.hud,
+        ):
+            engine.add_feature(feature)
+
+    # -- mundo ---------------------------------------------------------------
+
+    def poblar(self, world: World, *, n: int = 12) -> None:
+        rng = np.random.default_rng(11)
+        for i in range(n):
+            radio = 6.0 + 1.6 * (i % 5)
+            velocidad = 0.55 / float(np.sqrt(radio))  # kepleriano de juguete
+            fase = float(rng.uniform(0.0, 2.0 * np.pi))
+            altura = float(rng.uniform(-2.0, 2.0))
+            etiqueta = Luna() if i % 4 == 0 else Asteroide()
+            self.cuerpos.append(
+                int(
+                    world.spawn(
+                        Pos(xyz=(radio, altura, 0.0)),
+                        Orbita(datos=(radio, velocidad, fase, altura)),
+                        Mat(slot=i % len(PALETA)),
+                        etiqueta,
+                    )
+                )
+            )
+
+    # -- frame ---------------------------------------------------------------
+
+    def avanzar(self, engine, dt: float) -> None:
+        """Todo lo que ocurre **antes** del `step`: simulación, cámara, HUD, audio.
+
+        Los uniformes se suben en `extract()`, así que colocar la cámara después
+        del `step` dibujaría el frame con la del anterior.
+        """
+        self.tiempo += dt
+        orbitar(engine.world, dt)
+        self.uniforme.avanzar(dt)
+        objetivo = self.raymarch.target
+        self.uniforme.actualizar(objetivo.width / max(objetivo.height, 1), distancia=34.0)
+
+        ojo = np.array(
+            [26.0 * np.cos(self.tiempo * 0.08), 9.0, 26.0 * np.sin(self.tiempo * 0.08)],
+            dtype=np.float32,
+        )
+        vista = look_at(ojo, np.zeros(3, np.float32), np.array([0, 1, 0], np.float32))
+        aspecto = self.raymarch.width / max(self.raymarch.height, 1)
+        self.malla.set_camera(vista @ perspective(0.9, aspecto, 0.1, 400.0), eye=ojo)
+
+        self.paso_audio(engine, ojo)
+        self.paso_hud()
+
+    def paso_audio(self, engine, ojo) -> None:
+        """El azimut de la voz sigue al cuerpo seleccionado.
+
+        Se calcula contra la base de la cámara y **se queda en el arco frontal**:
+        con dos canales no hay más que un grado de libertad, y prometer el
+        círculo completo sería prometer lo que el bus no transporta (ADR-0007).
+        """
+        azimut = 0.0
+        if self.seleccion is not None:
+            posicion = self.posicion_de(engine.world, self.seleccion)
+            if posicion is not None:
+                frente = -ojo / max(float(np.linalg.norm(ojo)), 1e-6)
+                derecha = np.cross(np.array([0.0, 1.0, 0.0], dtype=np.float32), frente)
+                derecha /= max(float(np.linalg.norm(derecha)), 1e-6)
+                relativo = posicion - ojo
+                relativo /= max(float(np.linalg.norm(relativo)), 1e-6)
+                azimut = float(
+                    np.degrees(np.arcsin(np.clip(float(np.dot(relativo, derecha)), -1.0, 1.0)))
+                )
+        self.voz.azimut = azimut
+        # Se alimenta hasta llenar: si el consumidor va por detrás, `push`
+        # devuelve False y el productor no adelanta trabajo que no cabe.
+        while self.anillo.push(self.mezclador.mezclar()):
+            pass
+
+    @staticmethod
+    def posicion_de(world: World, entidad: int):
+        for vistas in world.query(Pos, entities=True):
+            entidades, pos = vistas
+            fila = np.nonzero(entidades == entidad)[0]
+            if len(fila):
+                return np.array(pos.xyz[int(fila[0])], dtype=np.float32)
+        return None
+
+    def paso_hud(self) -> None:
+        self.hud.limpiar()
+        dibujar_ui(self.ui, self.hud)
+        seleccion = "NINGUNA" if self.seleccion is None else str(self.seleccion)
+        lineas = (
+            f"CUERPOS {len(self.cuerpos)}  LUCES {self.malla.lights.count}",
+            f"SELECCION {seleccion}  AZIMUT {self.voz.azimut:+.1f}",
+            f"UNDERRUNS {self.audio.underruns}  BLOQUES {self.mezclador.bloques_mezclados}",
+            f"SOMBRA {'ON' if self.malla.shadow.enabled else 'OFF'}  "
+            f"PBR {'ON' if self.malla.pbr is not None else 'OFF'}",
+        )
+        for i, linea in enumerate(lineas):
+            self.hud.label(12.0, 90.0 + i * 26.0, linea)
+
+    # -- interacción ---------------------------------------------------------
+
+    def clic(self, engine, x: float, y: float) -> str:
+        """Un clic: primero la interfaz y, solo si no la toca, el mundo.
+
+        Ese orden es la enmienda E2 del panel hecha código: los widgets se
+        resuelven en CPU contra su propia lista, y el picking sirve para señalar
+        el MUNDO. Si el clic cae en un botón, el mundo no se entera.
+        """
+        comando = self.ui.click(x, y, self.despacho(engine))
+        if comando:
+            return comando
+        self.seleccion = self.picking.pick(int(x), int(y))
+        return "seleccion"
+
+    def despacho(self, engine) -> dict:
+        def alternar_sombras() -> None:
+            self.malla.shadow.enabled = not self.malla.shadow.enabled
+
+        def alternar_pbr() -> None:
+            encendido = self.malla.pbr is not None
+            self.malla.set_pbr(None if encendido else PbrParams(metallic=0.9, roughness=0.35))
+
+        return {
+            "pausa": lambda: None,
+            "sombras": alternar_sombras,
+            "pbr": alternar_pbr,
+            "guardar": lambda: self.guardar(engine.world, "partida.mw"),
+        }
+
+    # -- 5: guardado ---------------------------------------------------------
+
+    @staticmethod
+    def guardar(world: World, ruta) -> str:
+        save(world, ruta)
+        return checksum(world)
+
+    @staticmethod
+    def cargar(world: World, ruta) -> str:
+        load(world, ruta)
+        return checksum(world)
+
+    def arrancar_audio(self) -> None:
+        """Ceba el anillo y abre el flujo. **Después de `engine.start()`.**
+
+        Arrancarlo antes cuenta como *underruns* todo el arranque del motor
+        —compilar pipelines, generar la tabla BRDF (36,2 ms medidos)— con el
+        productor todavía sin existir. Medido: el slice publicaba un 7,77 % de
+        bloques perdidos que **eran el arranque**, no el frame loop.
+        """
+        while self.anillo.push(self.mezclador.mezclar()):
+            pass
+        self.audio.start()
+
+    def cerrar(self) -> None:
+        self.audio.stop()
+
+
+def armar_slice(engine, *, ancho: int, alto: int, **kwargs) -> Slice:
+    """Compone el slice. El audio se arranca aparte, tras `engine.start()`."""
+    return Slice(engine, ancho=ancho, alto=alto, **kwargs)
+
+
+__all__ = [
+    "LUZ",
+    "PALETA",
+    "Asteroide",
+    "Luna",
+    "Mat",
+    "Orbita",
+    "Pos",
+    "Slice",
+    "armar_slice",
+    "orbitar",
+]

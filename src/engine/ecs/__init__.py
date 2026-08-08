@@ -19,7 +19,7 @@ from engine.ecs.components import (
 from engine.ecs.entity import Entity, pack, unpack
 from engine.ecs.errors import EcsStructuralError, EcsValidationError, EntityNotAlive
 from engine.ecs.systems import QuerySpec, SystemSpec, bind_queries, system
-from engine.ecs.world import CommandBuffer, ComponentProxy, Query, World
+from engine.ecs.world import CommandBuffer, ComponentProxy, Query, World, WorldSnapshot
 
 __all__ = [
     "CommandBuffer",
@@ -32,6 +32,7 @@ __all__ = [
     "QuerySpec",
     "SystemSpec",
     "World",
+    "WorldSnapshot",
     "bind_queries",
     "boolean",
     "component",

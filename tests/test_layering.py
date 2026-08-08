@@ -49,6 +49,54 @@ _CHECK_SPATIAL = (
 )
 
 
+# `engine.light` es **L2** (subsistema 10 de la Fase 10): la representación de
+# las luces y su WGSL, sin recurso de GPU. Si arrastrase la RHI, el conjunto de
+# luces dejaría de poder construirse y probarse sin adaptador, y el criterio C10
+# —que compara contra la ley analítica— tendría que ejecutarse entero en GPU.
+_CHECK_LIGHT = (
+    "import sys; import engine.light; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform', "
+    "'engine.render', 'engine.runtime') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
+# `engine.serial` es **L2**: guardar una partida no puede exigir un adaptador
+# gráfico. Si arrastrase la RHI, el criterio C5 —que corre entero sin GPU— se
+# volvería un test de hardware, y el CI por defecto dejaría de ejecutarlo.
+_CHECK_SERIAL = (
+    "import sys; import engine.serial; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform', "
+    "'engine.render', 'engine.runtime') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
+# `engine.ui` es **L3 sin GPU**: la resolución de widgets es CPU pura y el
+# criterio C3 mide 200 interacciones sin abrir ventana. Si el import arrastrase
+# la RHI, ese criterio pasaría a ser un test de hardware que el CI por defecto
+# se salta — que es exactamente lo que la enmienda E2 del panel evitó al
+# desatar la UI del picking.
+_CHECK_UI = (
+    "import sys; import engine.ui; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform') "
+    "if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
+# `engine.audio` no puede arrastrar el backend al importarse: el criterio C4
+# corre entero sin tarjeta de sonido, y `SounddeviceDevice` importa el backend
+# dentro de `start()`. Si el import subiera al módulo, C4 pasaría a ser un test
+# de hardware que el CI por defecto se salta.
+_CHECK_AUDIO = (
+    "import sys; import engine.audio; "
+    "leaked = [m for m in ('sounddevice', 'wgpu', 'glfw', 'engine.rhi', "
+    "'engine.platform') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
 def _run(code: str) -> int:
     return subprocess.run([sys.executable, "-c", code], check=False).returncode
 
@@ -86,6 +134,26 @@ class TestLayering:
         """
         assert _run(_CHECK_SPATIAL) == 0, (
             "engine.spatial (L2) importó L0 o L3: la mudanza de la Fase 7 no sirvió"
+        )
+
+    def test_light_no_importa_l0_ni_l3(self) -> None:
+        assert _run(_CHECK_LIGHT) == 0, (
+            "engine.light (L2) importó L0 o L3: las luces dejarían de poder "
+            "empaquetarse sin adaptador gráfico"
+        )
+
+    def test_serial_no_importa_l0_ni_l3(self) -> None:
+        assert _run(_CHECK_SERIAL) == 0, "engine.serial (L2) importó L0 o L3: guardar exigiría GPU"
+
+    def test_ui_no_carga_la_rhi(self) -> None:
+        assert _run(_CHECK_UI) == 0, (
+            "engine.ui importó L0: el hit-test dejaría de poder probarse sin GPU"
+        )
+
+    def test_audio_no_carga_el_backend_al_importarse(self) -> None:
+        assert _run(_CHECK_AUDIO) == 0, (
+            "engine.audio importó el backend o la RHI: el criterio C4 dejaría de "
+            "poder medirse sin tarjeta de sonido"
         )
 
     def test_l0_solo_importa_core_log(self) -> None:
