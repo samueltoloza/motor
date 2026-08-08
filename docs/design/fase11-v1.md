@@ -1,0 +1,269 @@
+# Fase 11 — La simulación vive en la GPU
+
+**Diseño v1.** Estado: *pendiente de panel de jueces*. Ninguna línea de código
+antes del panel (CLAUDE.md, paso 2).
+
+---
+
+## 1. El problema, medido
+
+La colonia a **20.000 agentes**, headless, 600 frames tras 30 de calentamiento:
+
+| Medida | Valor | Presupuesto |
+|---|---|---|
+| `python_total` p50 | **27,0789 ms** | 6,0 ms |
+| **`fisica` p50** | **21,9207 ms** | — |
+| `fisica` p90 / p99 | 26,8954 / 38,4375 ms | — |
+| Pares candidatos por corrida | 40.815.227 | — |
+| Pares resueltos por corrida | 30.934.560 | — |
+
+**El 81 % del frame es colisión.** No es la IA —eso quedó medido en la Fase 6:
+el coste de la utility AI es menor que el ruido del instrumento—, no es el ECS y
+no es el render. Es resolver treinta millones de pares por corrida en numpy.
+
+Esta es la deuda más antigua y más grande del proyecto: viene de la Fase 6b,
+lleva cinco fases declarada, y **ninguna cantidad de trabajo en CPU la va a
+cerrar**. 27,08 ms contra una puerta de 6,0 es 4,5×.
+
+### Y la otra mitad del problema: dónde hay holgura
+
+La Fase 10 midió el cociente GPU/CPU del slice completo: **0,62**. Manda la CPU,
+pero ya solo por 1,6× —en la Fase 6b eran 16×—. La lectura no es «la GPU se está
+llenando»: es que **el único lado con holgura es la GPU**, y el motor tiene
+desde la Fase 10 pipelines de compute con **un solo consumidor de juguete**, la
+reducción del picking.
+
+---
+
+## 2. Los spikes que fijan el diseño
+
+`benchmarks/s17_simulacion_gpu.py`, ejecutado en la máquina de referencia
+(i7-1065G7 + Iris Plus, portátil pasivo, estado térmico no controlado).
+
+### S17a — el mismo trabajo, en compute
+
+Rejilla uniforme de 2.025 celdas, anillo de 3×3, empuje simétrico proporcional a
+la penetración: **la misma forma que el kernel de CPU**, cambiando dónde corre.
+
+| Medida | Valor |
+|---|---|
+| **Colisión de 20.000 agentes, GPU p50** | **1,4374 ms** |
+| Lo mismo en CPU (medido arriba) | 21,9207 ms |
+| **Cociente** | **15,3×** |
+| Agentes movidos (control de que hace trabajo) | 14.513 de 20.000 |
+
+Marginal por *dispatch* medido con bracketing 1 → 8 → 1: **1,4374 ms**, con los
+dos bloques de control a 1,4373 y 1,4091 y una deriva del 14,06 % en el encode.
+El coste escala **lineal** con el número de dispatches, que es lo que hay que
+comprobar antes de creerse una medida de GPU.
+
+> **Corrección de instrumento, y va escrita porque es la trampa de la casa:** el
+> primer intento atribuía las muestras de `drain_gpu_timings` por orden de
+> llegada y daba **10,10 ms para un dispatch contra 1,35 para ocho** — el
+> resultado invertido. El profiler resuelve con 1–3 frames de latencia. Se
+> corrigió recogiendo por bloque homogéneo.
+
+### S17b — el estado puede no volver
+
+Un buffer creado con `STORAGE | VERTEX`, escrito por compute y leído por la
+etapa de vértice, **se admite**. Es la pieza que hace que esto valga la pena: la
+posición de un agente puede nacer, moverse y dibujarse sin cruzar el bus hacia
+la CPU ni una vez.
+
+### S17c — y cuánto cuesta que vuelva
+
+| Medida | Valor |
+|---|---|
+| Leer 20.000 posiciones (240 KB) | **1,0463 ms** p50 |
+
+O sea: **un readback por frame se come el 17 % del presupuesto entero**. El
+diseño no puede permitirse traer el estado cada frame; tiene que traer, como
+mucho, **agregados y selecciones**.
+
+### S17d — la CPU espera a la GPU
+
+Encode marginal por dispatch **1,4572 ms** contra 1,4374 de GPU: los dos números
+coinciden. En un bucle que abre y cierra un frame por paso, **`finish()` bloquea
+esperando a la GPU**, así que el ahorro bruto de 20 ms no llega entero a la CPU.
+Es un riesgo declarado, no una sorpresa que descubrir en la implementación (§6).
+
+---
+
+## 3. Qué se construye
+
+Cinco subsistemas. El nombre del módulo nuevo es **`engine.sim`** (L3: usa la
+RHI, no la ventana).
+
+| # | Subsistema | Qué es |
+|---|---|---|
+| **11** | **Estado residente** | `SimState`: campos SoA en buffers de GPU, doble búfer explícito, descriptor de campos con su dtype, y la creación con `STORAGE \| VERTEX \| COPY_SRC` |
+| **12** | **Plan de pasos** | `SimPass`/`SimSchedule`: la secuencia de kernels declarada y ejecutada, con sus etiquetas de *timestamp*. Es el subsistema 0 de la Fase 10 aplicado a compute: **el plan se declara y se compara con lo ejecutado** |
+| **13** | **Rejilla en GPU** | Conteo, *prefix sum* y reordenación en compute. Sin esto la colisión es O(n²) y el spike no se sostiene: la rejilla del spike la armaba la CPU |
+| **14** | **Colisión en GPU** | El kernel medido en S17a, con su equivalencia contra el de CPU |
+| **15** | **La frontera** | Qué cruza a CPU, cuándo y a qué precio: agregados, selección del picking, y el guardado (que sí lee entero, **una vez**) |
+
+### La decisión estructural: dónde vive la verdad
+
+Hoy la verdad está en el ECS y el render la copia cada frame. Con esto, para los
+campos que declare el `SimState`, **la verdad pasa a estar en la GPU** y el ECS
+guarda el *descriptor*, no los datos.
+
+Eso no es un detalle de implementación: rompe tres cosas que hoy funcionan, y
+las tres tienen criterio propio en §5.
+
+1. **El guardado** (`World.snapshot()`) leía columnas de numpy. Ahora tiene que
+   leer de la GPU — una vez, al guardar, no por frame.
+2. **El picking** resuelve identificador → entidad con una tabla que llena la
+   extracción. Si la extracción ya no copia posiciones, esa tabla cambia de
+   dueño.
+3. **El gameplay en Python** no puede leer `pos.xyz` sin pagar 1,05 ms. La
+   frontera se declara: lo que el juego necesita por frame se calcula **en la
+   GPU** y vuelve reducido, o no vuelve.
+
+### Lo que NO entra
+
+- **La IA no se mueve.** Está medida y no es la restricción (Fase 6). Moverla
+  sería trabajo sin número que lo justifique.
+- **Nada de `atomics` para el empuje.** El kernel de S17a acumula por lectura,
+  no por escritura atómica: es determinista por construcción y no depende del
+  orden de planificación. Cambiar a atómicos exigiría su propio criterio.
+- **No se toca el layout de vértices ni la tabla de materiales.** La Fase 10
+  pagó eso; volver a abrirlo aquí mezcla dos fases.
+
+---
+
+## 4. Unidades de diferimiento
+
+Se difiere por **unidad**, no por subsistema:
+
+| Unidad | Contenido | Por qué no se puede partir |
+|---|---|---|
+| **U1** | 11 estado + 12 plan + 13 rejilla + 14 colisión | La colisión sin rejilla es O(n²) (400 M pares) y la rejilla sin estado residente exige el readback que este diseño existe para evitar |
+| **U2** | 15 frontera (guardado, picking, agregados) | Se puede diferir: sin ella el motor simula en GPU y **no se puede guardar la partida**, que es un estado declarable pero no entregable |
+
+Si hay que recortar, se recorta **U2 entera y se dice**, no media colisión.
+
+---
+
+## 5. Criterios de salida
+
+Todos falsables, todos con umbral, todos con sabotaje. La regla de la casa: un
+criterio sin número ejecutado es una hipótesis.
+
+### C1 — El presupuesto, que es la razón de la fase
+
+**La colonia a 20.000 agentes, headless, con la física en GPU: `python_total`
+p50 ≤ 6,0 ms.** Hoy son 27,0789.
+
+- **Sabotaje**: forzar el camino de CPU con la misma escena tiene que **suspender**
+  el criterio (27,08 ms medidos). Si no suspende, no se está midiendo la física.
+- Se publica p50 (umbral), p99 (dispersión), suelo de plataforma y estado
+  térmico, como exige la Constitución §4.1.
+- **Cláusula que impide el autoengaño:** el criterio se mide con la **misma
+  escena y la misma regla** que la Fase 6b — 20.000 agentes, mundo 220×220,
+  radio 0,5, 8.000 recursos. Bajar agentes o quitar recursos lo invalida.
+
+### C2 — El estado no vuelve por frame
+
+**Bytes leídos de GPU a CPU por frame en régimen: exactamente 0**, con contador
+publicado (`sim_readback_bytes`).
+
+- **Sabotaje**: una lectura por frame de las posiciones tiene que hacer que el
+  contador deje de ser cero **y** que C1 suspenda (1,0463 ms medidos × 60 = 17 %
+  del presupuesto).
+- El guardado sí lee: se mide aparte y se declara su coste.
+
+### C3 — La GPU resuelve la misma física, no otra
+
+Contra la implementación de CPU sobre **la misma escena y la misma semilla**:
+
+| Medida | Puerta |
+|---|---|
+| Penetración máxima tras N pasos | ≤ 1,05 × la de CPU |
+| Fracción de agentes con solape residual | ≤ 1,05 × la de CPU |
+| Desviación de posición por agente, p99 | ≤ 1 % del radio |
+
+- **Sabotaje**: un kernel que solo mira **la celda propia** (sin el anillo de
+  3×3) tiene que romper las tres puertas. Es el error plausible que produce una
+  física que *parece* funcionar.
+- **Por qué no bit a bit**: el orden de acumulación de vecinos en la GPU no es el
+  de numpy y la suma en coma flotante no es asociativa. Exigir identidad exacta
+  sería exigir que la GPU se equivoque igual.
+
+### C4 — La rejilla en GPU es la misma rejilla
+
+`inicio` y la partición por celda tienen que coincidir **exactamente** con las
+que calcula numpy sobre las mismas posiciones (son enteros: aquí sí se exige
+identidad).
+
+- **Sabotaje**: quitar el *prefix sum* y dejar los conteos crudos tiene que
+  fallar la comparación y, además, romper C3.
+
+### C5 — El render dibuja del buffer de simulación, sin copia
+
+**Bytes extraídos por frame para posiciones: 0**, y la imagen tiene que ser la
+misma que con el camino de copia dentro de la tolerancia de C3.
+
+- **Sabotaje**: dibujar del buffer del frame anterior (el defecto crítico que la
+  revisión de la Fase 10 encontró en el picking) tiene que ser detectable — un
+  frame con un *spawn* enseña posiciones viejas.
+
+### C6 — La partida sigue viajando
+
+El criterio C5 de la Fase 10 se mantiene con el estado en GPU: **checksum
+bit-idéntico** al guardar y cargar, y el ciclo converge en el primer paso.
+
+- Se publica el **coste de guardar** con el estado en GPU (el readback completo).
+- **Sabotaje**: guardar sin leer la GPU —quedándose con las columnas del ECS,
+  que ya no son la verdad— tiene que cambiar la huella.
+
+### C7 — La GPU no se come el frame gráfico
+
+Esto es la enmienda §4.4 de la Constitución hecha criterio: **en una iGPU la CPU
+y la GPU comparten bus**, y la fase mueve trabajo justo a ese bus.
+
+- Con simulación en GPU y **con ventana**, el coste de los pases de **render**
+  (escena, sombra, post) no puede subir más de un **20 %** contra la misma
+  escena con la simulación en CPU.
+- Se publica el veredicto `manda` y el cociente GPU/CPU, como en C11b de la
+  Fase 10 (donde ya pasó de 0,06 a 0,62).
+- **Este criterio puede suspender aunque C1 apruebe**, y esa es su razón de ser:
+  ganar 20 ms de CPU perdiendo el render no es ganar.
+
+### C8 — Determinismo declarado
+
+Dos corridas del mismo escenario con la misma semilla, **en la misma máquina y
+el mismo driver**, tienen que dar el mismo estado bit a bit tras 120 frames.
+
+- Es alcanzable porque el kernel **no usa atómicos** y el orden de recorrido de
+  vecinos lo fija la rejilla, que es determinista por C4.
+- Si **no** se obtiene, se publica la magnitud de la divergencia y se declara —
+  no se baja la puerta. El proyecto ya tiene un criterio no obtenido publicado
+  como tal (C5(d) de la Fase 10) y eso es preferible a un criterio ablandado.
+
+---
+
+## 6. Riesgos declarados
+
+| Riesgo | Qué se sabe ya | Mitigación |
+|---|---|---|
+| **La CPU espera a la GPU** y el ahorro no llega entero | Medido: encode marginal 1,4572 ms ≈ GPU 1,4374 ms | C1 mide `python_total`, que **incluye** la espera. Si el solapamiento no ocurre, el criterio lo dice |
+| **Contención de bus en iGPU** | La enmienda §4.4 midió **~4×** de penalización en la simulación con la GPU dibujando | C7, y todas las medidas de CPU en `--headless` |
+| **El ECS deja de ser la verdad** | Rompe guardado, picking y gameplay | C6 y C2; U2 declarada como unidad diferible con su consecuencia escrita |
+| **Determinismo en GPU** | Sin atómicos es alcanzable; con ellos no | C8, y la prohibición explícita de atómicos en §3 |
+| **La rejilla en GPU es el trabajo real** | El spike la armaba en CPU: el número de 1,4374 ms **no la incluye** | Es el primer subsistema que se implementa, y su coste se publica sumado al de la colisión antes de creerse C1 |
+| **20.000 puede no ser alcanzable** | 27,08 → 6,0 exige quitar 21 ms y la física solo son 21,92 | Si C1 no se obtiene, se publica **a qué escala sí** se obtiene: el número es el resultado, no el aprobado |
+
+---
+
+## 7. Lo que este diseño promete y lo que no
+
+**Promete** que la colisión de 20.000 agentes deja de costar 21,92 ms de CPU,
+porque eso ya está medido en 1,4374 ms de GPU y el factor es 15,3×.
+
+**No promete** que el frame entero baje a 6,0 ms: quedan 5,16 ms de simulación
+que no son física, más lo que cueste la rejilla en GPU, más la espera. C1 es la
+apuesta, y si sale que no, el informe publicará la escala a la que sí sale.
+
+**No promete** determinismo bit a bit entre máquinas. C8 lo exige en la misma
+máquina y el mismo driver, y eso es lo que se puede sostener.

@@ -218,9 +218,22 @@ que además añade dos subsistemas que la v1 omitía: **pases y destino de escen
 Se difiere por **unidad**, no por subsistema: `U1 = {pases, sombras, PBR,
 post-proceso, iluminación}` comparte pipeline y no se puede partir.
 
-## Fase 11+ — Expansión por plugins (orden según lo que el slice demande)
+## Fase 11 — La simulación vive en la GPU (abierta 2026-08-08 · [diseño v1](design/fase11-v1.md))
 
-Audio espacial, animación + graph, partículas GPU-driven, UI, render avanzado (Forward+/clustered, sombras, PBR/IBL, post-proceso), networking, editor (el editor llega **después** de que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar es el modo de muerte clásico), visual scripting, terrain.
+El slice lo demandó con un número: la colonia a 20.000 agentes gasta **21,92 ms
+p50 de física sobre 27,08 de simulación** —el 81 % del frame, 30,9 M pares
+resueltos por corrida— contra un presupuesto de 6,0 ms. Es la deuda más antigua
+viva, de la Fase 6b, y ninguna cantidad de trabajo en CPU la cierra.
+
+Los spikes de apertura (`benchmarks/s17_simulacion_gpu.py`) miden el mismo
+trabajo en compute: **1,4374 ms, o sea 15,3×**; que un buffer `STORAGE | VERTEX`
+deja dibujar el estado sin volver por CPU; y que traerlo cuesta **1,0463 ms por
+frame**, el 17 % del presupuesto entero — de ahí que el criterio C2 exija **cero
+bytes de readback por frame**.
+
+## Fase 12+ — Expansión por plugins (orden según lo que el slice demande)
+
+Animación + graph, partículas GPU-driven, UI, render avanzado (Forward+/clustered, sombras, PBR/IBL, post-proceso), networking, editor (el editor llega **después** de que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar es el modo de muerte clásico), visual scripting, terrain.
 
 Cada subsistema abre con su propio ADR y cierra con benchmarks contra los presupuestos de la Constitución.
 
