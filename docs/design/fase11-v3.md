@@ -1,6 +1,11 @@
 # Fase 11 — La simulación cabe, y el instrumento alcanza (v3)
 
-**Diseño v3**, con el alcance ampliado por el director. Sustituye a la
+**Diseño v3. SUSTITUIDO por la [v4](fase11-v4.md)**, que amplía el alcance a
+diecisiete subsistemas: a los diez de rendimiento e instrumento se le suman los
+siete de funcionalidad de juego. Este documento se conserva por su §2, que es el
+inventario de deudas con su medición.
+
+Con el alcance ampliado por el director. Sustituye a la
 [v2](fase11-v2.md), que a su vez reescribió la [v1](fase11-v1.md) tras su
 [panel](fase11-v1-panel.md). Estado: *pendiente de panel*.
 
