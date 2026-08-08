@@ -25,3 +25,9 @@ htmlcov/
 .vscode/
 .idea/
 Thumbs.db
+
+# Artefactos de compilación del spike S19 (Nivel C, ADR-0002)
+benchmarks/s19_colision_nativa/*.dll
+benchmarks/s19_colision_nativa/*.obj
+benchmarks/s19_colision_nativa/*.exp
+benchmarks/s19_colision_nativa/*.lib

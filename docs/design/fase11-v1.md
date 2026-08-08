@@ -338,3 +338,77 @@ que eso sea un resultado aceptable y no una derrota.
 tiene compilador de C ni Cython ni Rust, así que la comparación exige instalar
 una toolchain nativa —decisión del director, con su coste de descarga y de
 mantenimiento por plataforma, que es justo el coste que el ADR-0002 protege.
+
+---
+
+## 9. S19 ejecutado: el fork tiene número (2026-08-08)
+
+Toolchain instalada (`Microsoft.VisualStudio.2022.BuildTools` con el workload de
+C++), kernel en `benchmarks/s19_colision_nativa/colision.c`, banco en
+`benchmarks/s19_techo_nativo.py`. Misma escena, misma semilla, mismas tres
+pasadas, medición pareada muestra a muestra con inversión intra-par y 60 rondas.
+
+### El resultado
+
+| Corrida | numpy p50 | **C p50** | numpy/C | C / GPU(3 pasadas) |
+|---|---|---|---|---|
+| 1 | 18,1351 ms | **5,2172 ms** | 3,48× | 8,06× |
+| 2 | 17,3782 ms | **4,8334 ms** | 3,60× | 7,47× |
+| 3 | 12,1928 ms | **3,6334 ms** | 3,36× | 5,61× |
+
+**Los absolutos derivan y el cociente no**: numpy se mueve un 49 % entre
+corridas y `numpy/C` se queda en **3,36–3,60×**. Eso es exactamente para lo que
+sirve la medición pareada, y es la razón de que el veredicto se lea del cociente
+y no del reloj.
+
+### Equivalencia: es la misma física
+
+| Medida | numpy | C |
+|---|---|---|
+| Pares candidatos | 35.411 | **35.411** |
+| Pares resueltos | 24.403 | 24.422 (**+0,08 %**) |
+| Penetración residual (verificador honesto) | 2,2 × 10⁻⁵ | **2,2 × 10⁻⁵** |
+| Agentes solapados sobre tolerancia | 0 | **0** |
+
+El 0,08 % de diferencia en pares resueltos es orden de suma en coma flotante, no
+otra física: el validador previo, sobre 500 agentes, dio **608 contra 608** y una
+desviación máxima de posición de **1,19 × 10⁻⁷** — un ulp de float32.
+
+### Y aun así, la GPU gana
+
+| Vía | Coste | Qué incluye |
+|---|---|---|
+| numpy | 12,19–18,14 ms | rejilla + lista de pares + 3 pasadas |
+| **C fusionado** | **3,63–5,22 ms** | rejilla + 3 pasadas, sin lista |
+| **GPU compute** | **0,2412 ms** una pasada · **0,647 ms** estimadas tres | 3 pasadas, **sin la rejilla** |
+
+**C / GPU = 5,6–8,1×** a favor de la GPU. Con el matiz que hace honesta la
+tabla: el número de GPU **no incluye construir la rejilla**, que en el spike la
+arma la CPU y que en el diseño es el subsistema 13. El de C sí la incluye.
+
+### Tres correcciones de instrumento, y las tres cambiaban el veredicto
+
+1. **La celda del spike de GPU estaba mal.** Usaba 4,92 —la celda de la rejilla
+   de *objetivos* de la colonia— cuando la física usa celda = diámetro = 1,0.
+   Con la celda gorda cada agente escanea ~89 vecinos en vez de ~3: la GPU
+   resolvía un problema **28× más grande**. Corregido, su coste cae de 1,4374 a
+   **0,2412 ms**, y el número que este diseño publicó en §2 era pesimista.
+2. **El envoltorio del kernel en C medía sus propias copias.** Extraer las dos
+   columnas de un `(n,3)` con `ascontiguousarray` costaba **4,4 ms de los 7,81**
+   medidos — más que el kernel entero. Se pasa `stride` a C y el `(n,3)` del ECS
+   se lee tal cual.
+3. **El kernel en C no hacía la misma física** en su primera versión: aplicaba
+   los empujes en el sitio (Gauss-Seidel) y reconstruía la rejilla en cada
+   pasada, cuando numpy acumula (Jacobi) y expande la lista **una vez**. Lo cazó
+   un validador en Python puro sobre 500 agentes **antes de compilar nada**.
+
+### Qué queda por saber antes de que el panel decida
+
+- **El C es de un solo hilo y escalar.** Cuatro núcleos y SIMD son un factor
+  plausible de 3–6× que nadie ha medido. Si se materializara, C quedaría en el
+  mismo orden que la GPU **sin** romper el ECS ni pagar el readback.
+- **La rejilla en GPU no está medida.** Es el subsistema 13 y el riesgo ya
+  declarado en §6; hasta que exista, el 0,647 ms es un suelo, no un total.
+- **El presupuesto no lo cierra ninguna de las dos por sí sola.** La física baja
+  de 21,92 ms a ~4,8 (C) o ~0,65 (GPU), pero el frame son 27,08 y quedan 5,16 ms
+  de simulación que no es física. C1 sigue siendo la apuesta, no el resultado.

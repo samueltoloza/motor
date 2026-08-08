@@ -1,0 +1,189 @@
+/* S19 — el kernel de colisión, fusionado, en C.
+ *
+ * La pregunta que responde: los 4,31 ms que numpy gasta materializando una
+ * lista de pares de 0,27 MiB, ¿desaparecen si nadie la materializa?
+ *
+ * Es la MISMA física que `engine.physics.collision`, no una parecida, y esa
+ * palabra hace todo el trabajo del spike:
+ *
+ *   - rejilla uniforme con celda = diámetro de contacto;
+ *   - medio vecindario —(1,0), (-1,1), (0,1), (1,1)— más la celda propia en
+ *     triangular, que es el mismo `_OFFSETS` del módulo de numpy: cada par se
+ *     visita exactamente una vez;
+ *   - **JACOBI, no Gauss-Seidel**: los empujes se acumulan en `acc` y se
+ *     aplican al TERMINAR la pasada. Aplicarlos en el sitio converge más
+ *     rápido y da otro resultado, así que sería comparar dos físicas en vez de
+ *     dos implementaciones. La primera versión de este fichero lo hacía mal;
+ *     queda escrito porque es el error que hace que un spike nativo "gane";
+ *   - empuje simétrico, mitad para cada uno, proporcional a la penetración;
+ *   - dos agentes exactamente coincidentes NO se separan (la normal no está
+ *     definida) y se cuentan aparte, igual que en el camino de numpy.
+ *
+ * Lo único que cambia es que aquí no existe la lista de pares: el recorrido de
+ * celdas y la resolución ocurren en el mismo bucle, sin asignar nada.
+ *
+ * `stride` está en FLOATS y existe para leer la columna de un `(n,3)` del ECS
+ * sin copiarla. Sin él, el envoltorio hacía `ascontiguousarray` de las dos
+ * columnas y las devolvía: **4,4 ms de los 7,81 medidos eran esas copias**, o
+ * sea más que el kernel entero. Un spike que mide su propio andamiaje no mide
+ * nada.
+ *
+ * La API es C plana a propósito: se carga con `ctypes` sobre el buffer protocol
+ * de numpy, así que no hay extensión de CPython que compilar ni ABI de CPython
+ * que seguir. El fichero se puede borrar y el motor sigue con numpy.
+ */
+
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+#ifdef _WIN32
+#define API __declspec(dllexport)
+#else
+#define API
+#endif
+
+typedef struct {
+    double penetracion_max;
+    double desplazamiento_max;
+    int64_t resueltos;
+    int64_t coincidentes;
+    int64_t candidatos;
+    int32_t pasadas;
+} Stats;
+
+/* Rejilla por conteo: conteo, prefijo y reordenación. No asigna: los cuatro
+ * arrays los aporta el llamante y se reutilizan frame a frame. */
+static void rejilla(
+    const float *px, const float *pz, int32_t stride, int32_t n,
+    float origin_x, float origin_z, float inv_celda,
+    int32_t cells_x, int32_t cells_z,
+    int32_t *cursor, int32_t *inicio, int32_t *orden, int32_t *celda_de)
+{
+    const int32_t n_celdas = cells_x * cells_z;
+    memset(inicio, 0, (size_t)(n_celdas + 1) * sizeof(int32_t));
+
+    for (int32_t i = 0; i < n; ++i) {
+        int32_t cx = (int32_t)floorf((px[i * stride] - origin_x) * inv_celda);
+        int32_t cz = (int32_t)floorf((pz[i * stride] - origin_z) * inv_celda);
+        if (cx < 0) cx = 0; else if (cx >= cells_x) cx = cells_x - 1;
+        if (cz < 0) cz = 0; else if (cz >= cells_z) cz = cells_z - 1;
+        const int32_t c = cz * cells_x + cx;
+        celda_de[i] = c;
+        inicio[c + 1] += 1;
+    }
+    for (int32_t c = 0; c < n_celdas; ++c) inicio[c + 1] += inicio[c];
+    memcpy(cursor, inicio, (size_t)n_celdas * sizeof(int32_t));
+    for (int32_t i = 0; i < n; ++i) orden[cursor[celda_de[i]]++] = i;
+}
+
+/* Un par: acumula en `acc` y NO toca las posiciones. */
+static inline void par(
+    int32_t i, int32_t j, int32_t stride,
+    const float *px, const float *pz,
+    float *acc_x, float *acc_z,
+    float diametro, float d2_limite,
+    Stats *out, int32_t contar, int32_t *hubo)
+{
+    const float dx = px[j * stride] - px[i * stride];
+    const float dz = pz[j * stride] - pz[i * stride];
+    const float d2 = dx * dx + dz * dz;
+    /* Solo en la primera pasada: numpy expande la lista UNA vez y publica ese
+     * número, así que contarlo por pasada haría que los dos recuentos no se
+     * pudieran comparar (671 contra 2.013 en el validador). */
+    if (contar) out->candidatos += 1;
+    if (d2 >= d2_limite) return;
+    *hubo = 1;
+    const float dist = sqrtf(d2);
+    const float pen = diametro - dist;
+    if (pen > out->penetracion_max) out->penetracion_max = pen;
+    if (dist <= 1e-6f) { out->coincidentes += 1; return; }
+    const float k = pen * 0.5f / dist;
+    const float ex = dx * k, ez = dz * k;
+    acc_x[i] -= ex; acc_z[i] -= ez;
+    acc_x[j] += ex; acc_z[j] += ez;
+    out->resueltos += 1;
+}
+
+API void colision_resolver(
+    float *px, float *pz, int32_t stride, int32_t n,
+    float origin_x, float origin_z, float celda,
+    int32_t cells_x, int32_t cells_z,
+    float diametro, int32_t pasadas,
+    int32_t *cursor, int32_t *inicio, int32_t *orden, int32_t *celda_de,
+    float *acc_x, float *acc_z,
+    Stats *out)
+{
+    const float inv_celda = 1.0f / celda;
+    const float d2_limite = diametro * diametro;
+    static const int32_t DX[4] = { 1, -1, 0, 1 };
+    static const int32_t DZ[4] = { 0,  1, 1, 1 };
+
+    out->penetracion_max = 0.0;
+    out->desplazamiento_max = 0.0;
+    out->resueltos = 0;
+    out->coincidentes = 0;
+    out->candidatos = 0;
+    out->pasadas = 0;
+
+    /* La rejilla se construye UNA vez por llamada, **fuera** del bucle de
+     * pasadas. No es una optimización: es lo que hace el camino de numpy, que
+     * expande la lista de pares una vez y hace las tres pasadas sobre ella.
+     *
+     * La primera versión la reconstruía en cada pasada, y el validador lo cazó
+     * antes de compilar nada: 1.989 candidatos contra 671, y una penetración
+     * residual de 0,266 contra 0,588 — o sea el kernel «nativo» haciendo 3× el
+     * trabajo de broadphase y resolviendo MEJOR. Habría medido dos algoritmos
+     * distintos y llamado a la diferencia «C contra numpy». */
+    rejilla(px, pz, stride, n, origin_x, origin_z, inv_celda,
+            cells_x, cells_z, cursor, inicio, orden, celda_de);
+
+    for (int32_t paso = 0; paso < pasadas; ++paso) {
+        out->pasadas += 1;
+        memset(acc_x, 0, (size_t)n * sizeof(float));
+        memset(acc_z, 0, (size_t)n * sizeof(float));
+        int32_t hubo = 0;
+
+        for (int32_t cz = 0; cz < cells_z; ++cz) {
+            for (int32_t cx = 0; cx < cells_x; ++cx) {
+                const int32_t c = cz * cells_x + cx;
+                const int32_t desde = inicio[c];
+                const int32_t hasta = inicio[c + 1];
+                if (desde == hasta) continue;
+
+                for (int32_t a = desde; a < hasta; ++a) {
+                    const int32_t i = orden[a];
+                    /* Celda propia, en triangular. */
+                    for (int32_t b = a + 1; b < hasta; ++b)
+                        par(i, orden[b], stride, px, pz, acc_x, acc_z,
+                            diametro, d2_limite, out, paso == 0, &hubo);
+                    /* Medio vecindario. */
+                    for (int32_t k = 0; k < 4; ++k) {
+                        const int32_t vx = cx + DX[k], vz = cz + DZ[k];
+                        if (vx < 0 || vx >= cells_x || vz < 0 || vz >= cells_z) continue;
+                        const int32_t vc = vz * cells_x + vx;
+                        for (int32_t b = inicio[vc]; b < inicio[vc + 1]; ++b)
+                            par(i, orden[b], stride, px, pz, acc_x, acc_z,
+                                diametro, d2_limite, out, paso == 0, &hubo);
+                    }
+                }
+            }
+        }
+
+        /* Aplicación al final de la pasada: esto es lo que lo hace Jacobi. */
+        double peor = 0.0;
+        for (int32_t i = 0; i < n; ++i) {
+            const double ax = fabs((double)acc_x[i]);
+            const double az = fabs((double)acc_z[i]);
+            if (ax > peor) peor = ax;
+            if (az > peor) peor = az;
+            px[i * stride] += acc_x[i];
+            pz[i * stride] += acc_z[i];
+        }
+        if (peor > out->desplazamiento_max) out->desplazamiento_max = peor;
+
+        /* Corte temprano: el mismo criterio que el camino de numpy —ninguna
+         * pareja en contacto—, ni uno más agresivo. */
+        if (!hubo) break;
+    }
+}

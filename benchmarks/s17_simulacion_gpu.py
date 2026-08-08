@@ -40,7 +40,12 @@ from engine.runtime import Engine
 AGENTES = 20_000
 MUNDO = 220.0
 RADIO = 0.5
-CELDA = 4.92  # la misma de la colonia
+#: **Celda = diámetro de contacto**, que es lo que usa `engine.physics`. El
+#: primer intento puso 4,92 —la celda de la rejilla de OBJETIVOS de la colonia,
+#: que es otra cosa— y con eso cada agente escanea ~89 vecinos en vez de ~3: la
+#: GPU estaba resolviendo un problema **28× más grande** que el que resuelve la
+#: CPU, y el cociente contra numpy no significaba nada.
+CELDA = 2.0 * RADIO
 RONDAS = 30
 
 WORKGROUP = 64
