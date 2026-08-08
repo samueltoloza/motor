@@ -34,7 +34,7 @@ La regla original «solo Python puro hasta que el perfilador demuestre lo contra
 |---|---|---|
 | **A — Frontera de plataforma** | Bindings inevitables con hardware/OS | Permitidos sin perfilador, pero **siempre aislados tras interfaces propias del motor** (RHI, Platform, AudioDevice). |
 | **B — Lenguaje de datos** | numpy como sustrato columnar/vectorial | Permitido **solo en uso vectorizado por lotes**. Prohibido el acceso elemento-a-elemento en hot paths (numpy escalar es más lento que Python puro). |
-| **C — Nativo first-party** | C/C++/Rust propio, **Cython, mypyc, numba** | **Prohibido por defecto.** Solo se admite con: (1) perfilado sobre presupuesto de frame real que demuestre que ni rediseño algorítmico, ni vectorización, ni GPU compute resuelven; (2) fallback Python puro mantenido como referencia y test. Cython/mypyc son el primer escalón de escalada, antes que C/Rust. |
+| **C — Nativo first-party** | C/C++/Rust propio, **Cython, mypyc, numba** | **Permitido cuando el banco demuestre que Python es el cuello de botella** ([enmienda 1 del ADR-0002](adr/ADR-0002-frontera-nativa.md), 2026-08-08; antes: prohibido por defecto). Sigue exigiendo: (1) perfilado sobre **presupuesto de frame real**, con dispersión y estado térmico, que descarte rediseño algorítmico y vectorización; (2) **fallback Python puro mantenido como referencia y test**, que es lo que hace falsable al módulo nativo. La **GPU compute deja de ser precondición** y pasa a ser una alternativa a comparar con números de las dos vías. Cython/mypyc siguen siendo el primer escalón recomendado. |
 
 **Lista blanca del Nivel A (cerrada; ampliarla exige enmienda a este documento):**
 

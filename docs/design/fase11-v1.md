@@ -267,3 +267,74 @@ apuesta, y si sale que no, el informe publicará la escala a la que sí sale.
 
 **No promete** determinismo bit a bit entre máquinas. C8 lo exige en la misma
 máquina y el mismo driver, y eso es lo que se puede sostener.
+
+---
+
+## 8. Enmienda del director (2026-08-08): el Nivel C deja de ser el último recurso
+
+La [enmienda 1 del ADR-0002](../adr/ADR-0002-frontera-nativa.md) permite escribir
+C **cuando el banco demuestre que Python es el cuello de botella**, y quita la
+precondición de haber agotado antes la vía de GPU compute.
+
+Eso no es un matiz para este diseño: **es su premisa**. La Fase 11 se abrió con
+«la CPU es el cuello, luego hay que ir a la GPU». Bajo la enmienda, la segunda
+mitad de esa frase ya no se deduce de la primera.
+
+### Lo que el banco dice de dónde está el techo
+
+`benchmarks/s18_techo_de_python.py`, misma configuración que el slice (20.000
+agentes, semilado 110, radio 0,5, cota 65.536, 3 pasadas), escena estática:
+
+| Partida | p50 | % |
+|---|---|---|
+| Rejilla (`rebuild`) | 0,8338 ms | 7 % |
+| Conteo de vecinas | 1,4872 ms | 12 % |
+| **Expandir la lista de pares** | **4,3149 ms** | **34 %** |
+| Resto (solver de 3 pasadas + estáticos) | 5,9259 ms | 47 % |
+| **Total** | **12,5618 ms** | |
+
+Y el número que decide la lectura: esa expansión de 4,31 ms produce
+**0,27 MiB** — 16,2 MiB/s a 60 Hz. **No es ancho de banda.** Es el coste de unas
+decenas de llamadas a numpy con sus temporales, en un bucle de nueve
+desplazamientos, para materializar una lista que un bucle fusionado **no
+necesitaría construir**.
+
+O sea: el techo aquí es de la **segunda** clase de las dos que distingue el
+banco. Python es el cuello, pero no por el intérprete: por materializar
+resultados intermedios que solo existen porque numpy trabaja por operación y no
+por elemento.
+
+### Y eso pone las dos vías a competir por lo mismo
+
+| | GPU compute (S17) | C nativo fusionado |
+|---|---|---|
+| Cómo gana | No materializa la lista: recorre la rejilla dentro del kernel | Igual: un bucle fusionado sin temporales |
+| Medido | **1,4374 ms** para 20.000 agentes | **sin medir** (no hay toolchain) |
+| Suelo fijo | Sí: ~1,4 ms, y la CPU **espera** (encode marginal 1,4572 ≈ GPU 1,4374) | No |
+| Contención de bus en iGPU | Sí (§4.4 midió ~4×) → criterio C7 | No |
+| Determinismo | Entre drivers, no garantizado → criterio C8 | Del lado que ya se sabe controlar |
+| Estado residente | Rompe ECS, guardado y picking (U2 entera) | No rompe nada: mismas columnas |
+| Coste de entorno | Ninguno, ya está | **Toolchain nativa por instalar** (no hay `cl`, `gcc`, `clang`, Cython ni Rust) |
+
+**El tamaño del problema es lo que hace la comparación interesante**: 35–65 mil
+pares por frame es *pequeño* para una GPU. Los 1,4374 ms medidos son en buena
+parte suelo, no trabajo, y ese suelo no baja aunque el problema encoja.
+
+### Lo que esto le pide al panel
+
+El panel de jueces **no debe auditar solo el diseño GPU**. Tiene que juzgar el
+fork, y para eso hace falta un número que hoy no existe:
+
+> **S19 (pendiente): el mismo kernel de colisión, fusionado, en C.** Misma
+> escena, misma semilla, mismas tres pasadas, con el fallback de numpy vivo como
+> referencia y como test (ADR-0002, requisito que la enmienda **no** relaja).
+
+Sin S19, elegir la GPU sería elegir por inercia del diseño ya escrito, que es
+exactamente lo que el panel existe para impedir. **Y con S19 puede pasar que la
+respuesta sea C y que esta fase cambie de nombre**; el diseño se ha escrito para
+que eso sea un resultado aceptable y no una derrota.
+
+**Bloqueante de entorno declarado:** S19 no se puede ejecutar hoy. El entorno no
+tiene compilador de C ni Cython ni Rust, así que la comparación exige instalar
+una toolchain nativa —decisión del director, con su coste de descarga y de
+mantenimiento por plataforma, que es justo el coste que el ADR-0002 protege.
