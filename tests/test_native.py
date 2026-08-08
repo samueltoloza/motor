@@ -1,0 +1,497 @@
+"""La frontera del Nivel C — subsistemas 16, 17 y 18 de la Fase 11.
+
+Cubre los criterios C3 (misma física), C4 (determinismo), C5 (el fallback vive),
+C6 (la frontera está aislada) y C7 (la construcción es reproducible).
+
+**Todo esto corre sin GPU**: el Nivel C es CPU, y un criterio que necesitara
+adaptador se saltaría en el CI por omisión.
+
+La regla que ordena el fichero: el camino de numpy **no es código muerto que se
+conserva por cortesía**. Es el oráculo. Cada test que compara los dos caminos
+está comprobando que el nativo no se inventó una física más rápida.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from engine.native import ruta_esperada
+from engine.physics.collision import CollisionWorld
+
+RAIZ = Path(__file__).resolve().parent.parent
+LADO = 110.0
+RADIO = 0.5
+PASADAS = 3
+
+#: Los tests que **exigen** la biblioteca. El resto tiene que pasar sin ella:
+#: eso es literalmente el criterio C5.
+#:
+#: La condición mira **si el fichero existe**, no llama a `disponible()`: eso
+#: cargaría la DLL durante la recolección de pytest y Windows la bloquearía para
+#: el resto de la sesión — el test de reproducibilidad no podría reconstruir.
+requiere_nativo = pytest.mark.skipif(
+    not ruta_esperada().exists(), reason="no hay biblioteca nativa construida"
+)
+
+
+def _mundo(n: int, *, nativo, cota=10**9, semilla=0):
+    return CollisionWorld(
+        origin=(-LADO - 10, -LADO - 10),
+        extent=(2 * (LADO + 10), 2 * (LADO + 10)),
+        radio=RADIO,
+        capacidad=n,
+        cota_pares=cota,
+        pasadas=PASADAS,
+        semilla=semilla,
+        nativo=nativo,
+    )
+
+
+def _en_subproceso(codigo: str) -> None:
+    """Ejecuta `codigo` en un intérprete limpio y exige que imprima OK.
+
+    Hace falta para todo lo que manipule el artefacto: **Windows bloquea una DLL
+    cargada**, y el proceso de pytest la tiene abierta en cuanto un test la usa.
+    Además el subproceso es el escenario real —una máquina que nunca la tuvo—,
+    no una simulación de él.
+    """
+    proc = subprocess.run([sys.executable, "-c", codigo], cwd=RAIZ, capture_output=True, text=True)
+    assert proc.returncode == 0 and "OK" in proc.stdout, (
+        f"subproceso falló ({proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
+    )
+
+
+def _escena(n: int, *, semilla: int = 7, lado: float = LADO) -> np.ndarray:
+    rng = np.random.default_rng(semilla)
+    pos = np.zeros((n, 3), dtype=np.float32)
+    pos[:, 0] = rng.uniform(-lado, lado, n)
+    pos[:, 2] = rng.uniform(-lado, lado, n)
+    return pos
+
+
+# --- C6: la frontera está aislada -------------------------------------------
+
+
+class TestFrontera:
+    """`engine.native` es el único que sabe que existe `ctypes`."""
+
+    def test_solo_engine_native_importa_ctypes(self) -> None:
+        """La misma regla que aísla wgpu y glfw en L0, aplicada al Nivel C.
+
+        Sin esto, el día que alguien llame a `ctypes` desde `engine.physics`, el
+        motor deja de arrancar en una máquina sin biblioteca **y nadie se entera
+        hasta que esa máquina existe**.
+        """
+        culpables = []
+        for fichero in (RAIZ / "src" / "engine").rglob("*.py"):
+            if "native" in fichero.parts:
+                continue
+            texto = fichero.read_text(encoding="utf-8")
+            for linea in texto.splitlines():
+                despojada = linea.strip()
+                if despojada.startswith(("import ctypes", "from ctypes")):
+                    culpables.append(f"{fichero.relative_to(RAIZ)}: {despojada}")
+        assert not culpables, "ctypes fuera de engine.native:\n" + "\n".join(culpables)
+
+    def test_el_motor_arranca_sin_biblioteca(self) -> None:
+        """Con la biblioteca **oculta**, el motor arranca y la física funciona.
+
+        Corre en un subproceso limpio: Windows bloquea la DLL cargada, así
+        que renombrarla desde el proceso que la tiene abierta da
+        `PermissionError`. Y el subproceso **es** el escenario real.
+        """
+        _en_subproceso(
+            """
+import numpy as np
+from engine.native import disponible, motivo, ruta_esperada
+ruta = ruta_esperada()
+oculto = ruta.with_suffix(ruta.suffix + ".oculto")
+movido = False
+if ruta.exists():
+    ruta.rename(oculto)
+    movido = True
+try:
+    assert disponible() is False, "deberia degradar"
+    assert "no hay biblioteca nativa" in motivo(), motivo()
+    from engine.physics.collision import CollisionWorld
+    m = CollisionWorld(origin=(-30.0, -30.0), extent=(60.0, 60.0), radio=0.5,
+                       capacidad=200, cota_pares=10**9, pasadas=3, nativo=None)
+    rng = np.random.default_rng(3)
+    pos = np.zeros((200, 3), dtype=np.float32)
+    pos[:, 0] = rng.uniform(-20, 20, 200)
+    pos[:, 2] = rng.uniform(-20, 20, 200)
+    assert m.step(pos).pares_candidatos > 0, "no resolvio nada"
+finally:
+    if movido:
+        oculto.rename(ruta)
+print("OK")
+"""
+        )
+
+    def test_exigir_el_nativo_sin_biblioteca_lanza(self) -> None:
+        """`nativo=True` sin biblioteca **no degrada en silencio**.
+
+        «No hay biblioteca» es un estado normal; «la pedí y no está» es un
+        error de instalación. Confundirlos es cómo se entrega un motor
+        cuatro veces más lento sin que nadie lo note.
+        """
+        _en_subproceso(
+            """
+from engine.native import ruta_esperada
+ruta = ruta_esperada()
+oculto = ruta.with_suffix(ruta.suffix + ".oculto2")
+movido = False
+if ruta.exists():
+    ruta.rename(oculto)
+    movido = True
+try:
+    from engine.physics.collision import CollisionWorld
+    try:
+        CollisionWorld(origin=(-30.0, -30.0), extent=(60.0, 60.0), radio=0.5,
+                       capacidad=100, cota_pares=10**9, pasadas=3, nativo=True)
+    except RuntimeError as exc:
+        assert "camino nativo" in str(exc), str(exc)
+    else:
+        raise AssertionError("deberia haber lanzado")
+finally:
+    if movido:
+        oculto.rename(ruta)
+print("OK")
+"""
+        )
+
+    def test_una_biblioteca_rota_no_se_confunde_con_ausencia(self) -> None:
+        """Si el fichero existe y no carga, el motivo lo dice.
+
+        Es la distinción que el módulo promete: degradar por ausencia sí,
+        tragarse un fallo de carga no.
+        """
+        _en_subproceso(
+            """
+from engine.native import disponible, motivo, ruta_esperada
+ruta = ruta_esperada()
+copia = ruta.with_suffix(ruta.suffix + ".copia")
+tenia = ruta.exists()
+if tenia:
+    ruta.rename(copia)
+try:
+    ruta.write_bytes(b"esto no es una biblioteca")
+    assert disponible() is False
+    assert "existe pero no carga" in motivo(), motivo()
+finally:
+    ruta.unlink(missing_ok=True)
+    if tenia:
+        copia.rename(ruta)
+print("OK")
+"""
+        )
+
+
+# --- C3: misma física --------------------------------------------------------
+
+
+@requiere_nativo
+class TestMismaFisica:
+    """El criterio C3: el kernel nativo no puede resolver otra física."""
+
+    @pytest.mark.parametrize("n", [500, 2000, 5000])
+    def test_los_dos_caminos_convergen_al_mismo_estado(self, n: int) -> None:
+        """Puertas de C3: penetración dentro del 5 %, pares dentro del 1 %,
+        desviación de posición p99 ≤ 1 % del radio.
+
+        Se usa el verificador **honesto** (`penetracion_honesta`), que no
+        comparte código con el solver: comparar dos implementaciones con el
+        instrumento de una de ellas sería medir una con la regla de la otra.
+        """
+        pos_np = _escena(n)
+        pos_c = pos_np.copy()
+        mundo_np = _mundo(n, nativo=False)
+        mundo_c = _mundo(n, nativo=True)
+        for _ in range(10):
+            st_np = mundo_np.step(pos_np)
+            st_c = mundo_c.step(pos_c)
+
+        pen_np, sol_np = mundo_np.penetracion_honesta(pos_np, muestra=n)
+        pen_c, sol_c = mundo_np.penetracion_honesta(pos_c, muestra=n)
+
+        assert st_np.pares_candidatos == st_c.pares_candidatos
+        resueltos = abs(st_np.pares_resueltos - st_c.pares_resueltos)
+        assert resueltos <= max(1, int(0.01 * st_np.pares_resueltos)), (
+            f"resueltos {st_np.pares_resueltos} contra {st_c.pares_resueltos}"
+        )
+        assert pen_c <= max(pen_np * 1.05, 1e-6), f"penetración {pen_c} contra {pen_np}"
+        assert sol_c <= max(int(sol_np * 1.05), sol_np + 1)
+        desv = np.linalg.norm(pos_np[:, ::2] - pos_c[:, ::2], axis=1)
+        assert float(np.percentile(desv, 99)) <= 0.01 * RADIO
+
+    def test_sabotaje_el_vecindario_no_cubre_el_contacto(self) -> None:
+        """**El sabotaje que exige C3**: un kernel que mira menos de lo que debe.
+
+        Se produce con la celda **menor** que el diámetro de contacto: el anillo
+        de 3×3 deja de contener todos los contactos y el residuo mesetea. Es el
+        modo de fallo que `collision.py` documenta al fijar `cell_size` =
+        diámetro «nunca menor».
+
+        Medido: con celda a la mitad la penetración pasa de 8,37 × 10⁻⁶ a
+        **0,4731** y aparecen **46 agentes solapados** donde había 0.
+
+        El primer intento de este sabotaje doblaba el radio, y separaba **al
+        revés**: agentes más gordos se empujan más lejos y el residuo salía
+        negativo (−0,999991). Un sabotaje que mejora el resultado no es un
+        sabotaje, y queda escrito porque costó una corrida descubrirlo.
+        """
+        from engine.native.colision import ColisionNativa
+
+        n = 2000
+        mundo = _mundo(n, nativo=True)
+        pos_bien = _escena(n)
+        for _ in range(10):
+            mundo.step(pos_bien)
+
+        celda_corta = 2 * RADIO * 0.5
+        lado_celdas = max(int((2 * (LADO + 10)) / celda_corta), 1)
+        roto = ColisionNativa(capacidad=n, cells_x=lado_celdas, cells_z=lado_celdas)
+        pos_mal = _escena(n)
+        for _ in range(10):
+            roto.resolver(
+                pos_mal,
+                origin=mundo._grid.origin,
+                cell_size=celda_corta,
+                diametro=2 * RADIO,
+                pasadas=PASADAS,
+            )
+
+        pen_bien, sol_bien = mundo.penetracion_honesta(pos_bien, muestra=n)
+        pen_mal, sol_mal = mundo.penetracion_honesta(pos_mal, muestra=n)
+        assert pen_mal > pen_bien * 100, (
+            f"el sabotaje deja {pen_mal:.6f} contra {pen_bien:.3e}: no separa"
+        )
+        assert sol_mal > sol_bien, f"solapados {sol_mal} contra {sol_bien}"
+
+    def test_el_nativo_no_acota_y_eso_se_publica(self) -> None:
+        """La divergencia declarada: el nativo resuelve donde numpy difiere.
+
+        Con una cota de 1 par, numpy difiere casi todo y el nativo lo resuelve
+        entero. **No es un fallo: es la consecuencia de no materializar la
+        lista**, y este test existe para que la diferencia esté atada y no se
+        descubra un día como una sorpresa.
+        """
+        n = 1000
+        pos_np, pos_c = _escena(n, lado=20.0), _escena(n, lado=20.0)
+        st_np = _mundo(n, nativo=False, cota=1).step(pos_np)
+        st_c = _mundo(n, nativo=True, cota=1).step(pos_c)
+        assert st_np.cota_alcanzada is True
+        assert st_np.agentes_diferidos > 0
+        assert st_c.cota_alcanzada is False
+        assert st_c.agentes_diferidos == 0
+        assert st_c.pares_resueltos > st_np.pares_resueltos
+
+
+# --- C4: determinismo --------------------------------------------------------
+
+
+@requiere_nativo
+class TestDeterminismo:
+    """Guarda de regresión, no puerta nueva: ya estaba obtenido en S19b.
+
+    Se declara así a propósito. El panel señaló que vender como logro de la fase
+    algo que ya se cumplía antes de abrirla es inflar el resultado.
+    """
+
+    def test_dos_corridas_dan_el_mismo_estado(self) -> None:
+        n = 2000
+        a, b = _escena(n), _escena(n)
+        for _ in range(20):
+            _mundo(n, nativo=True).step(a)
+        for _ in range(20):
+            _mundo(n, nativo=True).step(b)
+        assert np.array_equal(a, b)
+
+    @pytest.mark.parametrize("hilos", [1, 2, 4, 8])
+    def test_el_reparto_por_hilos_no_toca_el_resultado(self, hilos: int) -> None:
+        """Medido en S19b: desviación **0,0 exacta** entre 1, 2, 4 y 8 hilos.
+
+        Es consecuencia del acumulador por hilo con reducción en orden fijo. Si
+        alguien lo cambiara por escrituras compartidas, este test lo cazaría.
+        """
+        from engine.native.colision import ColisionNativa
+
+        n = 2000
+        ref = _escena(n)
+        mundo = _mundo(n, nativo=True)
+        for _ in range(5):
+            mundo.step(ref)
+
+        pos = _escena(n)
+        nativo = ColisionNativa(
+            capacidad=n,
+            cells_x=mundo._grid.cells_x,
+            cells_z=mundo._grid.cells_z,
+            hilos=hilos,
+        )
+        for _ in range(5):
+            nativo.resolver(
+                pos,
+                origin=mundo._grid.origin,
+                cell_size=mundo._grid.cell_size,
+                diametro=2 * RADIO,
+                pasadas=PASADAS,
+            )
+        assert np.array_equal(pos, ref), (
+            f"con {hilos} hilos el resultado difiere: máx {float(np.abs(pos - ref).max()):.3e}"
+        )
+
+
+# --- C5: el fallback vive ----------------------------------------------------
+
+
+@requiere_nativo
+class TestFallbackVivo:
+    """El requisito del ADR-0002 que la enmienda 1 **no** relaja."""
+
+    def test_el_camino_de_numpy_sigue_siendo_ejecutable(self) -> None:
+        """No es código muerto: se elige por configuración y funciona."""
+        n = 500
+        pos = _escena(n)
+        st = _mundo(n, nativo=False).step(pos)
+        assert st.pares_candidatos > 0 and st.pasadas == PASADAS
+
+    def test_una_mutacion_del_kernel_nativo_rompe_C3(self) -> None:
+        """**El sabotaje de C5**, y el que da valor al fallback.
+
+        Si el kernel nativo se corrompiera, el camino de numpy tiene que
+        delatarlo. Se simula la corrupción resolviendo con un diámetro distinto
+        —el error plausible de quien toca las unidades— y se comprueba que la
+        comparación de C3 lo caza.
+        """
+        n = 1000
+        pos_np, pos_c = _escena(n), _escena(n)
+        mundo_np = _mundo(n, nativo=False)
+        mundo_c = _mundo(n, nativo=True)
+        for _ in range(5):
+            mundo_np.step(pos_np)
+        for _ in range(5):
+            mundo_c._nativo.resolver(
+                pos_c,
+                origin=mundo_c._grid.origin,
+                cell_size=mundo_c._grid.cell_size,
+                diametro=2 * RADIO * 0.5,  # la mutación: la mitad del diámetro
+                pasadas=PASADAS,
+            )
+        desv = float(np.abs(pos_np - pos_c).max())
+        assert desv > 0.01 * RADIO, (
+            f"la mutación solo movió {desv:.3e}: la comparación no la cazaría"
+        )
+
+
+# --- C7: la construcción ------------------------------------------------------
+
+
+class TestConstruccion:
+    """El criterio C7. No mide velocidad: mide que se pueda repetir."""
+
+    def test_el_script_dice_que_falta_cuando_no_hay_toolchain(self) -> None:
+        """El mensaje es el criterio: sin él, quien clone el repo en una
+        máquina limpia recibe un `FileNotFoundError` de `cl.exe`."""
+        from scripts import build_native
+
+        assert "winget install" in build_native.MENSAJE_SIN_TOOLCHAIN
+        assert "funciona sin ella" in build_native.MENSAJE_SIN_TOOLCHAIN
+
+    def test_fp_fast_esta_prohibido_y_dice_por_que(self) -> None:
+        """`/fp:fast` reasocia sumas en coma flotante y movería el resultado que
+        C3 compara. Un flag que cambia la física no es una optimización."""
+        from scripts import build_native
+
+        assert "/fp:fast" in build_native.FLAGS_PROHIBIDOS
+        assert "/fp:fast" not in build_native.FLAGS
+        assert "/O2" in build_native.FLAGS
+
+    def test_el_artefacto_no_esta_en_el_control_de_versiones(self) -> None:
+        salida = subprocess.run(
+            ["git", "check-ignore", str(ruta_esperada().relative_to(RAIZ))],
+            cwd=RAIZ,
+            capture_output=True,
+            text=True,
+        )
+        assert salida.returncode == 0, "el artefacto nativo NO está ignorado por git"
+
+    @requiere_nativo
+    def test_dos_construcciones_dan_el_mismo_hash(self) -> None:
+        """ "Reproducible" definido: dos construcciones consecutivas desde el
+        mismo fuente producen el **mismo** artefacto.
+
+        El panel señaló que la v4 decía «reproducible» sin definirlo, así que no
+        podía fallar. Esto sí puede — y de hecho falló al escribirlo: sin
+        `/Brepro`, MSVC mete una marca de tiempo en la cabecera PE y dos
+        construcciones del mismo fuente dan hashes distintos
+        (`e78b29d3dab9eabb` contra `451cc72057525095`).
+        """
+        _en_subproceso(
+            """
+import hashlib
+import pathlib
+import tempfile
+from scripts import build_native
+
+tmp = pathlib.Path(tempfile.mkdtemp()) / "repro.dll"
+
+def hashear():
+    assert build_native.construir(verboso=False, destino=tmp) == 0, "la construccion fallo"
+    return hashlib.blake2b(tmp.read_bytes(), digest_size=8).hexdigest()
+
+a, b = hashear(), hashear()
+assert a == b, f"no reproducible: {a} / {b}"
+print("OK")
+"""
+        )
+
+
+def test_ctypes_no_se_importa_al_arrancar_el_motor() -> None:
+    """El motor no paga la frontera nativa si nadie la pide.
+
+    Subproceso limpio, igual que hace `test_layering.py` con wgpu y glfw: es un
+    contrato, no una convención.
+    """
+    codigo = (
+        "import sys; import engine.core; import engine.ecs; "
+        "sys.exit(1 if 'engine.native' in sys.modules else 0)"
+    )
+    proc = subprocess.run([sys.executable, "-c", codigo], cwd=RAIZ, capture_output=True)
+    assert proc.returncode == 0, "importar el core arrastra engine.native"
+
+
+@requiere_nativo
+def test_el_envoltorio_rechaza_lo_que_no_puede_leer() -> None:
+    """Un `pos` no contiguo o de otro dtype se rechaza en vez de leerse mal.
+
+    El kernel indexa con stride 3 sobre memoria cruda: aceptar una vista
+    *strided* sería devolver un resultado plausible sobre datos equivocados — el
+    modo de fallo que este proyecto lleva once fases persiguiendo.
+    """
+    from engine.native.colision import ColisionNativa
+
+    nativo = ColisionNativa(capacidad=10, cells_x=4, cells_z=4)
+    kw = {"origin": (0.0, 0.0), "cell_size": 1.0, "diametro": 1.0, "pasadas": 1}
+    with pytest.raises(TypeError, match="float32"):
+        nativo.resolver(np.zeros((5, 3), dtype=np.float64), **kw)
+    with pytest.raises(ValueError, match="forma"):
+        nativo.resolver(np.zeros((5, 4), dtype=np.float32), **kw)
+    with pytest.raises(ValueError, match="contiguo"):
+        nativo.resolver(np.zeros((5, 6), dtype=np.float32)[:, :3], **kw)
+    with pytest.raises(ValueError, match="capacidad"):
+        nativo.resolver(np.zeros((50, 3), dtype=np.float32), **kw)
+
+
+def test_el_control_del_test_de_frontera() -> None:
+    """`engine.native` **sí** importa `ctypes`, y aquí se comprueba.
+
+    Sin este control, el test que prohíbe `ctypes` fuera de `engine.native`
+    pasaría igual si nadie lo importara en ninguna parte: estaría midiendo la
+    ausencia de código, no el aislamiento de una frontera.
+    """
+    fuente = (RAIZ / "src" / "engine" / "native" / "__init__.py").read_text(encoding="utf-8")
+    assert "import ctypes" in fuente

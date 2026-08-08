@@ -31,3 +31,11 @@ benchmarks/s19_colision_nativa/*.dll
 benchmarks/s19_colision_nativa/*.obj
 benchmarks/s19_colision_nativa/*.exp
 benchmarks/s19_colision_nativa/*.lib
+
+# Artefactos de la biblioteca nativa (Nivel C, ADR-0002). Se construyen con
+# scripts/build_native.py; no se distribuyen.
+src/engine/native/*.dll
+src/engine/native/*.obj
+src/engine/native/*.exp
+src/engine/native/*.lib
+src/engine/native/*.pdb

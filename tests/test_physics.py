@@ -202,6 +202,17 @@ class TestSeparacion:
 
 
 class TestCota:
+    """La cota de pares, que es **del camino de numpy y solo de él**.
+
+    El camino nativo no materializa la lista de pares, así que no hay nada que
+    acotar: resuelve todos los candidatos y publica `cota_alcanzada=False`
+    siempre. Por eso estos tests fijan `nativo=False` — no para que pasen, sino
+    porque miden un mecanismo que la otra implementación no tiene.
+
+    La divergencia entre los dos caminos cuando la cota saltaría está medida y
+    atada en `TestCaminoNativo::test_el_nativo_no_acota_y_eso_se_publica`.
+    """
+
     def test_el_fallback_no_es_absorbente(self) -> None:
         """Con la cota dimensionada a la carga, ningún agente se queda sin
         atender dos frames seguidos — que es el criterio E.
@@ -212,9 +223,9 @@ class TestCota:
         rng = np.random.default_rng(8)
         n = 2_000
         pos = _escena("cumulos", n, rng)
-        sonda = _mundo(n)
+        sonda = _mundo(n, nativo=False)
         carga = sonda.step(pos.copy()).pares_candidatos
-        w = _mundo(n, cota_pares=max(carga // 3, 1))
+        w = _mundo(n, cota_pares=max(carga // 3, 1), nativo=False)
         peor_racha = 0
         alcanzada = 0
         for _ in range(120):
@@ -228,7 +239,7 @@ class TestCota:
         rng = np.random.default_rng(9)
         n = 1_000
         pos = _escena("cumulos", n, rng)
-        w = _mundo(n, cota_pares=1)
+        w = _mundo(n, cota_pares=1, nativo=False)
         s = w.step(pos)
         assert s.cota_alcanzada
         assert s.agentes_diferidos > 0

@@ -151,9 +151,7 @@ def main() -> int:
     salida = {
         "escala": {"agentes": AGENTES, "pasadas": PASADAS, "hilos_logicos_de_la_maquina": 8},
         "p50_ms": {f"{h}_hilos": round(p50[h], 4) for h in HILOS},
-        "p99_ms": {
-            f"{h}_hilos": round(float(np.percentile(tiempos[h], 99)), 4) for h in HILOS
-        },
+        "p99_ms": {f"{h}_hilos": round(float(np.percentile(tiempos[h], 99)), 4) for h in HILOS},
         "aceleracion_vs_1_hilo": {f"{h}_hilos": round(p50[1] / p50[h], 2) for h in HILOS},
         "equivalencia_vs_1_hilo": equivalencia,
         "referencias": {

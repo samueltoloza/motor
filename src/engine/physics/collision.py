@@ -95,6 +95,7 @@ class CollisionWorld:
         "_est_radio",
         "_grid",
         "_grid_est",
+        "_nativo",
         "_racha",
         "_rng",
         "_rot",
@@ -117,6 +118,7 @@ class CollisionWorld:
         pasadas: int = 3,
         tolerancia: float | None = None,
         semilla: int = 0,
+        nativo: bool | None = None,
     ) -> None:
         if radio <= 0:
             raise ValueError(f"radio={radio}: debe ser positivo")
@@ -156,6 +158,28 @@ class CollisionWorld:
         self._est_items = None
         self._rot = 0
         self._rng = np.random.default_rng(semilla)
+        # --- Nivel C: el camino nativo, si lo hay y si se quiere -------------
+        #
+        # `nativo=None` es «úsalo si está»; `True` lo exige y `False` lo prohíbe.
+        # El camino de numpy de este mismo fichero **sigue siendo la referencia
+        # y el test** (ADR-0002, requisito que la enmienda 1 no relaja): no es
+        # código muerto, es el oráculo contra el que el criterio C3 compara.
+        self._nativo = None
+        if nativo is not False:
+            from engine.native import disponible, motivo
+
+            if disponible():
+                from engine.native.colision import ColisionNativa
+
+                self._nativo = ColisionNativa(
+                    capacidad=capacidad,
+                    cells_x=self._grid.cells_x,
+                    cells_z=self._grid.cells_z,
+                )
+            elif nativo is True:
+                # Pedido explícitamente y no está: eso es un error de
+                # instalación, no una degradación silenciosa.
+                raise RuntimeError(f"se exigió el camino nativo y {motivo()}")
 
     # -- broad phase ---------------------------------------------------------
 
@@ -276,6 +300,55 @@ class CollisionWorld:
 
     # -- el paso -------------------------------------------------------------
 
+    def _step_nativo(self, pos: np.ndarray, *, radio_estatico: float | None) -> PhysicsStats:
+        """El mismo paso, resuelto por el kernel nativo.
+
+        Tres diferencias con el camino de numpy, y las tres se publican en vez
+        de esconderse:
+
+        1. **No hay cota de pares.** El kernel no materializa la lista, así que
+           no hay nada que acotar: `cota_alcanzada` sale `False` y
+           `agentes_diferidos` 0 **siempre**. En los frames en que numpy habría
+           acotado, los dos caminos divergen — numpy difiere agentes y este los
+           resuelve todos. Es una mejora, pero es un cambio de comportamiento y
+           así se declara.
+        2. **`pares_evaluados` es `pares_candidatos`**, por lo mismo.
+        3. **La racha no se cuenta**: era el instrumento de la cota.
+
+        Los estáticos siguen resolviéndose en numpy: son otra rejilla y otro
+        problema, y moverlos sin criterio propio sería colar trabajo.
+        """
+        n = len(pos)
+        # El kernel exige C-contiguo y float32: el ECS ya los da así, pero un
+        # llamante puede pasar una vista. Negarse es mejor que leer basura.
+        if not pos.flags["C_CONTIGUOUS"]:
+            pos = np.ascontiguousarray(pos)
+        st = self._nativo.resolver(
+            pos[:n],
+            origin=self._grid.origin,
+            cell_size=self._grid.cell_size,
+            diametro=self.diametro,
+            pasadas=self.pasadas,
+        )
+        pen_max = st["penetracion_max"]
+        est_resueltos = 0
+        if radio_estatico is not None and self._est_gen is not None:
+            est_resueltos, pen_est = self._resolver_estaticos(pos, radio_estatico)
+            pen_max = max(pen_max, pen_est)
+        return PhysicsStats(
+            pares_candidatos=st["candidatos"],
+            pares_evaluados=st["candidatos"],
+            pares_resueltos=st["resueltos"],
+            penetracion_max=pen_max,
+            desplazamiento_max=st["desplazamiento_max"],
+            pasadas=st["pasadas"],
+            pares_coincidentes=st["coincidentes"],
+            cota_alcanzada=False,
+            agentes_diferidos=0,
+            racha_max=0,
+            estaticos_resueltos=est_resueltos,
+        )
+
     def step(self, pos: np.ndarray, *, radio_estatico: float | None = None) -> PhysicsStats:
         """Resuelve las colisiones sobre `pos` (n, 3), en su sitio.
 
@@ -287,6 +360,8 @@ class CollisionWorld:
             return PhysicsStats()
         if n > self._cap:
             raise ValueError(f"n={n} supera la capacidad declarada {self._cap}")
+        if self._nativo is not None:
+            return self._step_nativo(pos, radio_estatico=radio_estatico)
         xz = pos[:, ::2]  # vista, no copia: columnas x y z
         self._grid.rebuild(xz)
         cuantos = self._conteos(n)
