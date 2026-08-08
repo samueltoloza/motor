@@ -4,6 +4,14 @@ Capa L2: no toca GPU ni ventana. La partida se vuelca desde `World.snapshot()`,
 que es la deuda que la Fase 6 dejó nombrada y esta fase paga.
 """
 
-from engine.serial.formato import MAGIC, SaveError, checksum, load, save
+from engine.serial.formato import (
+    MAGIC,
+    MAGICS_LEGIBLES,
+    SaveError,
+    SaveInfo,
+    checksum,
+    load,
+    save,
+)
 
-__all__ = ["MAGIC", "SaveError", "checksum", "load", "save"]
+__all__ = ["MAGIC", "MAGICS_LEGIBLES", "SaveError", "SaveInfo", "checksum", "load", "save"]

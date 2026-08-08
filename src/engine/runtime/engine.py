@@ -345,6 +345,34 @@ class Engine:
         loader(self.world)
         self._scene_loaded = True
 
+    def save_game(self, path) -> int:
+        """Guarda el mundo **y el contador de frames**. Devuelve bytes escritos.
+
+        `engine.serial.save()` es L2 y no conoce el reloj: por eso el contador es
+        un parámetro allí y una lectura aquí. Este método existe para que la
+        pareja correcta sea la fácil de llamar, no la que hay que recordar.
+        """
+        from engine.serial import save
+
+        return save(self.world, path, frame_index=self.app.clock.frame_index)
+
+    def load_game(self, path):
+        """Carga el mundo y **restaura el contador de frames**. Devuelve `SaveInfo`.
+
+        El contador no es telemetría. Los sistemas trocean trabajo por
+        ``ctx.frame`` —rejilla cada N frames, turnos marcados con
+        ``int(ctx.frame)``—, así que una partida cargada que empieza en 0 ejecuta
+        otra fase del troceado con el estado ECS bit-idéntico. Medido en el
+        subcriterio conductual de C5: sin restaurarlo divergen 21 agentes de 400;
+        restaurándolo, 15. El resto de esa divergencia es scratch de módulo del
+        gameplay y **no** lo arregla el motor.
+        """
+        from engine.serial import load
+
+        info = load(self.world, path)
+        self.app.clock.restore(info.frame_index)
+        return info
+
     def start(self, scene=None) -> None:
         """Arranque en el orden normativo, alcanzable por API pública.
 

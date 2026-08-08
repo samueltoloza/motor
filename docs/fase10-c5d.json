@@ -12,16 +12,6 @@
   "estado_ecs_identico_al_cargar": true,
   "vivo_vs_cargado": {
     "agentes": 400,
-    "agentes_desplazados": 21,
-    "pct_desplazados": 5.25,
-    "desplazamiento_max": 5.249554,
-    "acciones_distintas": 2,
-    "almacenado_a": 0.0,
-    "almacenado_b": 0.0,
-    "checksum_igual": false
-  },
-  "vivo_vs_cargado_con_reloj_restaurado": {
-    "agentes": 400,
     "agentes_desplazados": 15,
     "pct_desplazados": 3.75,
     "desplazamiento_max": 1.168948,
@@ -30,11 +20,21 @@
     "almacenado_b": 0.0,
     "checksum_igual": false
   },
+  "vivo_vs_cargado_sin_restaurar_el_reloj": {
+    "agentes": 400,
+    "agentes_desplazados": 21,
+    "pct_desplazados": 5.25,
+    "desplazamiento_max": 5.249554,
+    "acciones_distintas": 2,
+    "almacenado_a": 0.0,
+    "almacenado_b": 0.0,
+    "checksum_igual": false
+  },
   "vivo_vs_cargado_con_scratch_limpio": {
     "agentes": 400,
     "agentes_desplazados": 216,
     "pct_desplazados": 54.0,
-    "desplazamiento_max": 19.831179,
+    "desplazamiento_max": 17.72161,
     "acciones_distintas": 9,
     "almacenado_a": 0.0,
     "almacenado_b": 0.0,

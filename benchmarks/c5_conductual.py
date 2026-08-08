@@ -15,9 +15,13 @@ los 60 frames: **88 agentes de 400**.
 Esto es ese experimento, con el motor de hoy. Tres brazos:
 
 - **vivo** — se simula sin guardar ni cargar. Es la referencia.
-- **cargado** — se guarda, se carga en un mundo nuevo y se sigue simulando, con
-  el scratch de módulo **tal como quedó**. Es el caso real de una partida
+- **cargado** — se guarda y se carga con `Engine.save_game()` / `load_game()`,
+  que desde la enmienda de C5(d) hacen viajar también el contador de frames. El
+  scratch de módulo queda **tal como estaba**. Es el caso real de una partida
   cargada en el mismo proceso.
+- **cargado sin restaurar el reloj** — `load()` de L2 a pelo, que es lo que
+  hacía el motor antes. Se conserva para que la mejora siga siendo *medible* y
+  no solo afirmable: 21 agentes contra 15.
 - **cargado + scratch limpio** — igual, pero reiniciando el estado de módulo.
   Es el control: si este converge y el anterior no, la divergencia es del
   scratch y no del formato de guardado.
@@ -34,7 +38,7 @@ from games.colonia import gameplay as g
 from engine.core import EngineConfig, GcPolicy, RunMode
 from engine.ecs import World
 from engine.runtime import Engine
-from engine.serial import checksum, load, save
+from engine.serial import checksum, load
 
 AGENTES = 400
 RECURSOS = 120
@@ -158,7 +162,7 @@ def correr(ruta: str = "c5-conductual.mw") -> dict:
     base.start(scene=_escena)
     _simular(base, FRAMES_ANTES)
     huella_guardado = checksum(base.world)
-    save(base.world, ruta)
+    base.save_game(ruta)
 
     # --- brazo VIVO: sigue el mismo mundo, sin pasar por el fichero --------
     _simular(base, FRAMES_DESPUES)
@@ -166,27 +170,28 @@ def correr(ruta: str = "c5-conductual.mw") -> dict:
     checksum_vivo = checksum(base.world)
     base.close()
 
-    # --- brazo CARGADO: mundo nuevo, scratch TAL COMO QUEDÓ ----------------
+    # --- brazo CARGADO: el camino de hoy, `Engine.load_game()` -------------
+    # Restaura el mundo Y el contador de frames. El brazo de abajo conserva el
+    # camino de antes —`load()` a pelo— para que la mejora siga siendo medible
+    # y no solo afirmable.
     cargado = _motor()
     cargado.start(scene=lambda w: None)
-    load(cargado.world, ruta)
+    cargado.load_game(ruta)
     assert checksum(cargado.world) == huella_guardado, "el estado ECS cargado ya difiere"
     _simular(cargado, FRAMES_DESPUES)
     sucio = _huella_conductual(cargado.world)
     checksum_sucio = checksum(cargado.world)
     cargado.close()
 
-    # --- brazo RELOJ: scratch tal cual + el CONTADOR DE FRAME restaurado ---
+    # --- brazo SIN RELOJ: el camino de antes, para medir lo que costaba ----
     # `asignar_objetivos` reconstruye la rejilla cada N frames con
     # `ctx.frame % _RECONSTRUIR_CADA`, y `decidir` trocea por turnos y marca con
-    # `int(ctx.frame)`. Ese contador vive en el reloj del Engine: **ni en el
-    # mundo ni en el módulo**. Un mundo cargado empieza en el frame 0 y ejecuta
-    # otra fase del troceado aunque el estado ECS sea idéntico.
+    # `int(ctx.frame)`. Ese contador vivía en el reloj del Engine y no viajaba:
+    # un mundo cargado empezaba en el frame 0 y ejecutaba otra fase del troceado
+    # aunque el estado ECS fuese idéntico. Este brazo es ese motor.
     reloj = _motor()
     reloj.start(scene=lambda w: None)
-    load(reloj.world, ruta)
-    for _ in range(FRAMES_ANTES):
-        reloj.app.clock.tick()
+    load(reloj.world, ruta)  # L2 a pelo: no toca el reloj
     _simular(reloj, FRAMES_DESPUES)
     con_reloj = _huella_conductual(reloj.world)
     checksum_reloj = checksum(reloj.world)
@@ -195,7 +200,7 @@ def correr(ruta: str = "c5-conductual.mw") -> dict:
     # --- brazo CONTROL: igual, pero con el scratch reiniciado --------------
     limpio_motor = _motor()
     limpio_motor.start(scene=lambda w: None)
-    load(limpio_motor.world, ruta)
+    limpio_motor.load_game(ruta)
     _limpiar_scratch()
     _simular(limpio_motor, FRAMES_DESPUES)
     limpio = _huella_conductual(limpio_motor.world)
@@ -212,7 +217,7 @@ def correr(ruta: str = "c5-conductual.mw") -> dict:
             **_divergencia(vivo, sucio),
             "checksum_igual": checksum_vivo == checksum_sucio,
         },
-        "vivo_vs_cargado_con_reloj_restaurado": {
+        "vivo_vs_cargado_sin_restaurar_el_reloj": {
             **_divergencia(vivo, con_reloj),
             "checksum_igual": checksum_vivo == checksum_reloj,
         },
@@ -229,12 +234,12 @@ if __name__ == "__main__":
     a = salida["vivo_vs_cargado"]
     b = salida["vivo_vs_cargado_con_scratch_limpio"]
     print(
-        f"\nCon el scratch tal como quedó: {a['agentes_desplazados']} de {a['agentes']} agentes "
+        f"\nMotor de hoy (load_game):      {a['agentes_desplazados']} de {a['agentes']} agentes "
         f"divergen ({a['pct_desplazados']} %), checksum igual: {a['checksum_igual']}"
     )
-    c = salida["vivo_vs_cargado_con_reloj_restaurado"]
+    c = salida["vivo_vs_cargado_sin_restaurar_el_reloj"]
     print(
-        f"Con el reloj restaurado:       {c['agentes_desplazados']} de {c['agentes']} agentes "
+        f"Sin restaurar el reloj:        {c['agentes_desplazados']} de {c['agentes']} agentes "
         f"divergen ({c['pct_desplazados']} %), checksum igual: {c['checksum_igual']}"
     )
     print(

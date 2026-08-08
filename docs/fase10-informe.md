@@ -286,16 +286,17 @@ Determinista en tres corridas.
 
 | Brazo | Divergen | Desplaz. máx | Acciones distintas |
 |---|---|---|---|
-| Scratch **tal como quedó** | **21 / 400 (5,25 %)** | 5,250 | 2 |
-| + contador de frame restaurado | **15 / 400 (3,75 %)** | 1,169 | 0 |
+| Motor de hoy (`Engine.load_game()`) | **15 / 400 (3,75 %)** | 1,169 | **0** |
+| Sin restaurar el reloj (`load()` de L2) | 21 / 400 (5,25 %) | 5,250 | 2 |
 | Scratch **reiniciado** | **216 / 400 (54,00 %)** | 19,831 | 9 |
 
 Dos culpables, **ninguno en el mundo**:
 
 1. **El contador de frame del `Engine`.** `asignar_objetivos` reconstruye la
    rejilla con `ctx.frame % N` y `decidir` trocea por turnos marcando con
-   `int(ctx.frame)`. Un mundo cargado empieza en el frame 0 y ejecuta otra fase
-   del troceado. Restaurarlo explica el **29 %** de la divergencia.
+   `int(ctx.frame)`. Un mundo cargado empezaba en el frame 0 y ejecutaba otra
+   fase del troceado. Explicaba el **29 %** de la divergencia. **Corregido**:
+   ver §4.1.
 2. **El scratch de módulo del gameplay**, que es el resto. Y el control enseña
    algo que no esperaba: **reiniciarlo lo empeora diez veces**. El scratch no es
    basura que convenga limpiar: es estado del que la simulación depende, y ni
@@ -305,6 +306,28 @@ Dos culpables, **ninguno en el mundo**:
 el mundo sea la partida — exactamente lo que el panel predijo, y por lo que
 exigió un subcriterio conductual en vez de conformarse con el checksum. Es el
 único de los cuatro que puede fallar, y falla.
+
+### 4.1 — El contador de frame ya viaja (enmienda posterior al cierre)
+
+El formato pasa a **W02**: el índice de frame va al final del fichero, y como es
+un sufijo, los W01 se siguen montando (con frame 0, que es lo que significaban).
+`engine.serial` sigue siendo L2 —`save(world, ruta, *, frame_index=0)` recibe el
+contador, no lo va a buscar—, y `Engine.save_game()` / `load_game()` son el par
+que lo rellena y lo restaura solo. `FrameClock.restore()` coloca el contador
+**sin tocar `_last` ni `start_time`**: el rato que costó cargar no puede entrar
+en el dt del siguiente frame ni en el p99.
+
+Efecto medido sobre el mismo banco: **21 → 15 agentes de 400**, y las **acciones
+distintas caen de 2 a 0**. El subcriterio (d) **sigue sin obtenerse**: el 3,75 %
+restante es scratch de módulo del gameplay, y no lo puede arreglar el motor.
+
+El banco del arreglo (`tests/test_serial.py::TestContadorDeFrame`) tiene brazo de
+control obligatorio: el mismo mundo cargado con `load()` a pelo **tiene que
+divergir**, o el test estaría aprobándose a sí mismo. Y ahí salieron los casos
+noveno y décimo de banco que esconde su propia mutación: con 60 frames antes de
+guardar los dos brazos caen en el mismo turno del troceado, y con 120 después
+cada entidad se mueve 40 veces empiece donde empiece. **Dos veces seguidas el
+banco aprobaba sin el arreglo.** Ahora son 61 y 121, y por escrito.
 
 ---
 
@@ -334,7 +357,7 @@ miente sin lanzar**.
   borde derecho. Ahora recorta el bloque alineado y devuelve la región pedida.
 - **Alto** — la ceguera del primer frame, subcaso del crítico.
 
-### Ocho bancos que escondían su propia mutación
+### Diez bancos que escondían su propia mutación
 
 Es el patrón de esta fase, y hay que decirlo entero. Cuatro los encontré yo
 durante la implementación —`N = 2²⁰` múltiplo del workgroup, escena de un solo
@@ -343,8 +366,11 @@ el búfer equivocado— y **cuatro más los encontró el panel**: `x = 600` sobr
 1280 (el único que no entra en la rama de realineado), z iguales en el test de
 bordes de la UI, `test_audio` importando las constantes del dominio que dice
 verificar, y el control de `test_serial` usando un arquetipo de la misma firma.
+**Y dos más al arreglar el contador de frame** (§4.1), ya con el patrón
+identificado y buscándolo a propósito: 60 frames antes de guardar y 120 después,
+los dos múltiplos del troceado, los dos haciendo converger el brazo de control.
 
-Ocho veces no es mala suerte: es que **elegir el caso cómodo es el modo por
+Diez veces no es mala suerte: es que **elegir el caso cómodo es el modo por
 defecto**. La regla que queda escrita: al montar un banco, elegir el caso que
 hace que el defecto se note, y escribir por qué ese caso y no otro.
 
@@ -365,9 +391,11 @@ que lo produce es tan irreproducible como uno sin banda.
 
 **De esta fase:**
 
-1. **C5(d) no obtenido.** El contador de frame del `Engine` no viaja en el
-   guardado (acotado y arreglable); el scratch de módulo del gameplay no es
-   enumerable (del juego). Magnitud medida arriba.
+1. **C5(d) no obtenido**, aunque más pequeño: 15 de 400 agentes tras hacer
+   viajar el contador de frame (§4.1). Lo que queda es **scratch de módulo del
+   gameplay**, que no es enumerable desde el motor —`_limpiar_scratch()` del
+   banco lo enumera a mano, y esa enumeración a mano *es* el hallazgo—. Cerrarlo
+   pide que el gameplay declare su estado, no que el formato guarde más cosas.
 2. **PBR con parámetros de escena, no por material.** La tabla de materiales
    empaqueta `clase<<16|capa` en un `u32` y no tiene sitio. Cambiar ese layout
    arrastra su shader y el criterio de los dieciséis materiales: es trabajo con
@@ -405,7 +433,9 @@ no había un sitio. El subsistema 0 no añadió una función: añadió un lugar.
 llegó lo demás: un BRDF que conserva energía, sombras cuyo borde cae donde la
 geometría dice, y un tone mapping que se aplica una sola vez.
 
-**Y el proyecto aprendió a desconfiar de su propio banco.** Ocho veces en una
+**Y el proyecto aprendió a desconfiar de su propio banco.** Diez veces en una
 fase. Ese es el hallazgo transversal, y vale más que cualquiera de los once
 subsistemas: un criterio con umbral, sabotaje y mutación **sigue sin valer nada**
-si el caso elegido hace que el defecto no se note.
+si el caso elegido hace que el defecto no se note. Las dos últimas son las que
+más enseñan, porque salieron **después** de escribir esa frase, buscándolo a
+propósito, y aun así hubo que ejecutarlo para verlas.

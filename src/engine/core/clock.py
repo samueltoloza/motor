@@ -43,6 +43,24 @@ class FrameClock:
         self.last_raw_dt = dt
         return dt if dt < self._max_dt else self._max_dt
 
+    def restore(self, frame_index: int) -> None:
+        """Coloca el contador de frames sin tocar el tiempo.
+
+        Existe para cargar una partida. El contador **no** es telemetría: los
+        sistemas trocean trabajo por ``ctx.frame`` —``frame % N`` para
+        reconstruir la rejilla, turnos marcados con ``int(ctx.frame)``—, así que
+        un mundo cargado que empieza en 0 ejecuta otra fase del troceado aunque
+        el estado ECS sea bit-idéntico. Medido en el subcriterio conductual de
+        C5 (Fase 10): restaurarlo baja la divergencia de 21 agentes de 400 a 15.
+
+        No se tocan ``_last`` ni ``start_time``: el tiempo transcurrido de esta
+        ejecución es de esta ejecución, y falsearlo contaminaría el dt del
+        siguiente frame y las métricas p99 con el rato que costó cargar.
+        """
+        if frame_index < 0:
+            raise ValueError("frame_index no puede ser negativo")
+        self.frame_index = int(frame_index)
+
     def resync(self) -> None:
         """Re-sincroniza el reloj sin contar frame.
 

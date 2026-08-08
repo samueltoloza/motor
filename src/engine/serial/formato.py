@@ -23,15 +23,40 @@ checksum solo no lo ve.
 
 import hashlib
 import struct
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from engine.ecs import World
 
-#: Cabecera del fichero. La versión sube cuando el formato deja de ser legible,
-#: no cuando se añade un componente: los componentes viajan por nombre.
-MAGIC = b"MOTORW01"
+#: Cabecera que se **escribe**. La versión sube cuando el formato deja de ser
+#: legible, no cuando se añade un componente: los componentes viajan por nombre.
+#:
+#: W02 añade el índice de frame al final del fichero (§ `SaveInfo`). Un W01 se
+#: sigue leyendo —el bloque nuevo es un sufijo— y se monta con frame 0, que es
+#: exactamente lo que esos ficheros significaban cuando se escribieron.
+MAGIC = b"MOTORW02"
+
+#: Versiones que este motor sabe montar, de la más vieja a la actual.
+MAGICS_LEGIBLES = (b"MOTORW01", b"MOTORW02")
+
+
+@dataclass(frozen=True, slots=True)
+class SaveInfo:
+    """Lo que la partida trae **fuera del `World`**. Hoy: el índice de frame.
+
+    No va en el `World` porque no es del mundo: es del reloj de la ejecución.
+    Y no va en el `checksum` por lo mismo —la huella se calcula desde el mundo y
+    solo del mundo—, así que los tres primeros subcriterios de C5 siguen
+    midiendo lo que medían.
+
+    Que exista este canal es el hallazgo del subcriterio conductual: dos mundos
+    con el mismo checksum se comportan distinto si el contador de frames no
+    viaja, porque los sistemas trocean trabajo por ``ctx.frame``.
+    """
+
+    frame_index: int = 0
 
 
 def checksum(world: World) -> str:
@@ -93,12 +118,20 @@ def _leer_texto(entrada) -> str:
     return _leer_bloque(entrada).decode("utf-8")
 
 
-def save(world: World, ruta) -> int:
+def save(world: World, ruta, *, frame_index: int = 0) -> int:
     """Vuelca el mundo. Devuelve los bytes escritos.
 
     El volcado sale de `snapshot()`, así que hereda su canonicidad: el orden de
     tablas y de columnas no depende de en qué orden se crearon los arquetipos.
+
+    ``frame_index`` es el contador del reloj de la ejecución. Va aquí y no en el
+    `World` porque no es del mundo, y es parámetro y no lectura de un `Engine`
+    porque este módulo es **L2**: guardar no puede exigir un runtime, igual que
+    no puede exigir un adaptador gráfico. Quien tenga el motor delante usa
+    `Engine.save_game()`, que lo rellena solo.
     """
+    if frame_index < 0:
+        raise ValueError("frame_index no puede ser negativo")
     foto = world.snapshot()
     ruta = Path(ruta)
     with ruta.open("wb") as salida:
@@ -125,6 +158,7 @@ def save(world: World, ruta) -> int:
         _escribir_bloque(salida, np.ascontiguousarray(foto.generations).tobytes())
         _escribir_bloque(salida, np.ascontiguousarray(foto.free_list).tobytes())
         salida.write(struct.pack("<q", int(foto.retired)))
+        salida.write(struct.pack("<q", int(frame_index)))
     return ruta.stat().st_size
 
 
@@ -132,18 +166,24 @@ class SaveError(RuntimeError):
     """El fichero no se puede montar sobre este motor."""
 
 
-def load(world: World, ruta) -> None:
+def load(world: World, ruta) -> SaveInfo:
     """Reconstruye el mundo desde el fichero. **El mundo debe estar vacío.**
 
     Cargar sobre un mundo poblado mezclaría dos partidas sin decirlo: se exige
     vacío y se comprueba, en vez de vaciarlo por dentro y que el llamante crea
     que conservó algo.
+
+    Devuelve lo que viaja fuera del mundo (`SaveInfo`). El valor de retorno se
+    puede ignorar y el mundo queda igual de bien montado — y esa comodidad es
+    justo el modo de fallo que `Engine.load_game()` cierra: quien ignore el
+    índice de frame no verá nada roto, solo una partida que se comporta distinto.
     """
     if any(t.count for t in world._tables.values()):
         raise SaveError("load() exige un mundo vacío: hay entidades vivas")
     ruta = Path(ruta)
     with ruta.open("rb") as entrada:
-        if entrada.read(len(MAGIC)) != MAGIC:
+        cabecera = entrada.read(len(MAGIC))
+        if cabecera not in MAGICS_LEGIBLES:
             raise SaveError(f"{ruta}: no es un mundo de este motor")
         (n_tablas,) = struct.unpack("<I", entrada.read(4))
         tablas = []
@@ -170,8 +210,16 @@ def load(world: World, ruta) -> None:
         generaciones = np.frombuffer(_leer_bloque(entrada), dtype=np.int64)
         libres = np.frombuffer(_leer_bloque(entrada), dtype=np.int64)
         (retirados,) = struct.unpack("<q", entrada.read(8))
+        cola = entrada.read(8)
+        if cabecera == b"MOTORW01":
+            frame_index = 0
+        elif len(cola) != 8:
+            raise SaveError(f"{ruta}: fichero W02 truncado, falta el índice de frame")
+        else:
+            (frame_index,) = struct.unpack("<q", cola)
 
     _montar(world, tablas, generaciones, libres, retirados)
+    return SaveInfo(frame_index=frame_index)
 
 
 def _montar(world: World, tablas, generaciones, libres, retirados) -> None:
@@ -224,4 +272,4 @@ def _indice_de(entidad: int) -> int:
     return unpack(entidad)[0]
 
 
-__all__ = ["MAGIC", "SaveError", "checksum", "load", "save"]
+__all__ = ["MAGIC", "MAGICS_LEGIBLES", "SaveError", "SaveInfo", "checksum", "load", "save"]

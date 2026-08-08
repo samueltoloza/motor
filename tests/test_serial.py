@@ -34,7 +34,7 @@ tercera vez en esta fase que el banco elegido esconde una mutación.
 import numpy as np
 import pytest
 
-from engine.ecs import World, component, f32, i32, tag, u32
+from engine.ecs import World, component, f32, i32, system, tag, u32
 from engine.serial import SaveError, checksum, load, save
 
 FRAMES = 120  # ≥ 100, como pide el cuarto subcriterio
@@ -346,6 +346,166 @@ def _registro() -> dict:
     from engine.ecs.components import _registry_by_name
 
     return _registry_by_name
+
+
+#: Frames antes de guardar y después. **Ninguno es múltiplo de los 3 turnos de
+#: `_por_turnos`, y los dos lo eran en el primer intento.**
+#:
+#: Con 60 antes, el frame de guardado cae en el turno 0, que es justo donde
+#: arranca un mundo cargado sin restaurar el reloj: los dos brazos van en fase y
+#: el control no diverge. Con 120 después, cada entidad se mueve exactamente 40
+#: veces empiece donde empiece, y tampoco. Dos veces seguidas el banco aprobaba
+#: sin el arreglo — noveno y décimo caso de «banco que esconde su propia
+#: mutación» de esta fase, los dos cazados al ejecutarlo.
+_ANTES = 61
+_DESPUES = 121
+
+
+class TestContadorDeFrame:
+    """El contador de frames viaja en la partida (deuda pagada de C5(d)).
+
+    El subcriterio conductual de la Fase 10 dejó dos culpables medidos: el
+    contador de frames del `Engine` —que explicaba el 29 % de la divergencia— y
+    el scratch de módulo del gameplay. Esto cierra el primero. El segundo no lo
+    puede cerrar el motor y sigue declarado como deuda.
+
+    El banco necesita una regla que **dependa de `ctx.frame`**: con la regla
+    aburrida de `_simular` este arreglo sería infalsable, porque una simulación
+    que no mira el frame se comporta igual empiece donde empiece. Ese es el caso
+    cómodo que hay que no elegir.
+    """
+
+    def _motor(self):
+        from engine.core import EngineConfig, RunMode
+        from engine.runtime import Engine
+
+        engine = Engine(EngineConfig(app_name="c5d", mode=RunMode.PERF), headless=True)
+        engine.add_system(_por_turnos)
+        return engine
+
+    def _huella(self, world: World) -> dict:
+        """Posición **por entidad**, no por orden de iteración.
+
+        Comparar listas en orden de query compararía además el orden de las
+        tablas, que el mundo cargado reordena a canónico (subcriterio (c)): el
+        primer intento de este banco daba divergencia en los dos brazos por eso,
+        y habría marcado como fallo del contador algo que era del recorrido.
+        """
+        huella = {}
+        for ids, pos in world.query(Pos, entities=True):
+            for entidad, xyz in zip(np.asarray(ids), np.asarray(pos.xyz), strict=True):
+                huella[int(entidad)] = np.array(xyz, copy=True)
+        return huella
+
+    @staticmethod
+    def _iguales(a: dict, b: dict) -> bool:
+        return a.keys() == b.keys() and all(np.array_equal(a[k], b[k]) for k in a)
+
+    def test_el_indice_de_frame_viaja_en_el_fichero(self, tmp_path) -> None:
+        ruta = tmp_path / "partida.mw"
+        save(_mundo(), ruta, frame_index=1234)
+        destino = World()
+        info = load(destino, ruta)
+        assert info.frame_index == 1234
+
+    def test_sin_frame_index_el_fichero_dice_cero_y_no_none(self, tmp_path) -> None:
+        """Cero es un frame; `None` sería «no sé», y el llamante tendría que
+        decidir qué hacer con eso en el sitio donde menos contexto tiene."""
+        ruta = tmp_path / "partida.mw"
+        save(_mundo(), ruta)
+        assert load(World(), ruta).frame_index == 0
+
+    def test_un_fichero_W01_se_sigue_montando(self, tmp_path) -> None:
+        """El bloque nuevo es un sufijo, así que la versión vieja se lee. Se
+        monta con frame 0, que es lo que esos ficheros significaban."""
+        from engine.serial.formato import MAGIC
+
+        ruta = tmp_path / "vieja.mw"
+        save(_mundo(), ruta, frame_index=99)
+        crudo = ruta.read_bytes()
+        assert crudo[: len(MAGIC)] == MAGIC
+        ruta.write_bytes(b"MOTORW01" + crudo[len(MAGIC) : -8])
+
+        destino = World()
+        info = load(destino, ruta)
+        assert info.frame_index == 0
+        assert checksum(destino) == checksum(_mundo())
+
+    def test_un_W02_truncado_no_se_monta_en_silencio(self, tmp_path) -> None:
+        ruta = tmp_path / "rota.mw"
+        save(_mundo(), ruta, frame_index=7)
+        ruta.write_bytes(ruta.read_bytes()[:-4])
+        with pytest.raises(SaveError, match="truncado"):
+            load(World(), ruta)
+
+    def test_un_frame_negativo_se_rechaza_al_guardar(self, tmp_path) -> None:
+        with pytest.raises(ValueError):
+            save(_mundo(), tmp_path / "x.mw", frame_index=-1)
+
+    def test_el_motor_restaura_el_contador_y_el_comportamiento_converge(self, tmp_path) -> None:
+        """El criterio: cargar y seguir 120 frames da lo mismo que no guardar.
+
+        Y el brazo de control, que es lo que hace que este test valga algo: con
+        `load()` a pelo —sin restaurar el reloj— el mismo mundo, con el mismo
+        checksum, **tiene que divergir**. Si no divergiera, la regla no dependería
+        del frame y el test estaría aprobándose a sí mismo.
+        """
+        ruta = tmp_path / "partida.mw"
+
+        vivo = self._motor()
+        vivo.start(scene=_poblar)
+        for _ in range(_ANTES):
+            vivo.step(1 / 60, tick=True)
+        vivo.save_game(ruta)
+        huella_guardado = checksum(vivo.world)
+        for _ in range(_DESPUES):
+            vivo.step(1 / 60, tick=True)
+        referencia = self._huella(vivo.world)
+        vivo.close()
+
+        bueno = self._motor()
+        bueno.start(scene=lambda w: None)
+        info = bueno.load_game(ruta)
+        assert info.frame_index == _ANTES
+        assert bueno.app.clock.frame_index == _ANTES
+        assert checksum(bueno.world) == huella_guardado, "el estado ECS cargado ya difiere"
+        for _ in range(_DESPUES):
+            bueno.step(1 / 60, tick=True)
+        restaurado = self._huella(bueno.world)
+        bueno.close()
+
+        malo = self._motor()
+        malo.start(scene=lambda w: None)
+        load(malo.world, ruta)  # el camino de L2, sin tocar el reloj
+        assert checksum(malo.world) == huella_guardado
+        for _ in range(_DESPUES):
+            malo.step(1 / 60, tick=True)
+        sin_restaurar = self._huella(malo.world)
+        malo.close()
+
+        assert self._iguales(referencia, restaurado)
+        assert not self._iguales(referencia, sin_restaurar), (
+            "el brazo de control no diverge: la regla no depende de ctx.frame y el banco no vale"
+        )
+
+
+@system(
+    queries=[dict(comps=(Pos, Vel), write=(Pos,))],
+    reads=(Pos, Vel),
+    writes=(Pos,),
+)
+def _por_turnos(ctx) -> None:
+    """Mueve **un tercio** de las entidades por frame, el turno que toca.
+
+    Es el patrón que la Fase 6 entrega y que el gameplay real usa: trocear
+    trabajo por `ctx.frame` para repartir el coste. Aquí está reducido a lo
+    mínimo que hace falta para que empezar en el frame 0 en vez de en el 60 sea
+    observable.
+    """
+    turno = int(ctx.frame) % 3
+    for pos, vel in ctx.queries[0]:
+        n = len(pos.xyz)
+        pos.xyz[turno:n:3] += vel.xyz[turno:n:3] * np.float32(0.01)
 
 
 class TestSnapshot:
