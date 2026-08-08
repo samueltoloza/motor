@@ -1,8 +1,13 @@
 # Fase 11 — La simulación cabe en el presupuesto (v2)
 
-**Diseño v2**, reescrito tras el rechazo del
-[panel de jueces](fase11-v1-panel.md) a la [v1](fase11-v1.md). Estado:
-*pendiente de panel*.
+**Diseño v2. SUSTITUIDO por la [v3](fase11-v3.md)**, que amplía el alcance por
+decisión del director: mismos cuatro subsistemas más las tres deudas de
+instrumento que la Fase 10 dejó medidas y sin pagar. Este documento se conserva
+porque su §1–§3 es la argumentación que justifica el cambio de objetivo, y la v3
+la hereda entera.
+
+Reescrito en su momento tras el rechazo del
+[panel de jueces](fase11-v1-panel.md) a la [v1](fase11-v1.md).
 
 La v1 proponía llevar la simulación a la GPU. El panel la rechazó con seis
 bloqueantes, y el que los ordena todos es el primero: **el objetivo era
