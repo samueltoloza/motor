@@ -1,0 +1,176 @@
+[
+  {
+    "id": "C01-picking-antes-que-ui",
+    "descripcion": "el clic resuelto contra el mundo antes que contra la interfaz",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_un_clic_en_un_boton_no_le_pregunta_al_mundo"
+    ]
+  },
+  {
+    "id": "C02-clic-sin-picking",
+    "descripcion": "el clic fuera de la interfaz que no llega a preguntar al mundo",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_un_clic_en_un_boton_no_le_pregunta_al_mundo",
+      "TestSliceCompleto::test_el_cuerpo_seleccionado_es_el_del_color_de_ese_pixel",
+      "TestSliceCompleto::test_seleccionar_un_cuerpo_mueve_el_azimut_del_audio"
+    ]
+  },
+  {
+    "id": "C03-hud-en-escena",
+    "descripcion": "el HUD dibujado en la etapa de escena, o sea a través de la curva",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_el_hud_va_despues_de_la_curva_y_no_a_traves_de_ella"
+    ]
+  },
+  {
+    "id": "C04-audio-sin-cebar",
+    "descripcion": "el anillo sin cebar antes de abrir el flujo",
+    "estado": "sobrevive",
+    "tests_que_la_cazan": []
+  },
+  {
+    "id": "C05-audio-sin-arrancar",
+    "descripcion": "el dispositivo de audio que nunca se abre",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_todos_los_subsistemas_dejan_su_huella_en_el_mismo_frame",
+      "TestSliceCompleto::test_el_audio_no_pierde_bloques_con_el_motor_dibujando"
+    ]
+  },
+  {
+    "id": "C06-blit-encima-de-las-mallas",
+    "descripcion": "el fondo del raymarcher pintado DESPUÉS de las mallas",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_apagar_la_sombra_cambia_la_imagen",
+      "TestSliceCompleto::test_encender_el_pbr_en_caliente_cambia_la_imagen"
+    ]
+  },
+  {
+    "id": "C07-sin-paso-de-audio",
+    "descripcion": "el frame que no alimenta el audio ni mueve el azimut",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_seleccionar_un_cuerpo_mueve_el_azimut_del_audio",
+      "TestSliceCompleto::test_el_audio_no_pierde_bloques_con_el_motor_dibujando"
+    ]
+  },
+  {
+    "id": "C08-hud-sin-limpiar",
+    "descripcion": "el HUD que no se limpia entre frames (crece sin parar)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_el_hud_no_crece_frame_a_frame"
+    ]
+  },
+  {
+    "id": "C09-orbita-ejes-cambiados",
+    "descripcion": "la órbita con los ejes X y Z intercambiados",
+    "estado": "sobrevive",
+    "tests_que_la_cazan": []
+  },
+  {
+    "id": "C10-fase-que-no-acumula",
+    "descripcion": "la fase de la órbita asignada en vez de acumulada (los cuerpos no giran)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_seleccionar_un_cuerpo_mueve_el_azimut_del_audio"
+    ]
+  },
+  {
+    "id": "C11-cargar-sin-cargar",
+    "descripcion": "`cargar()` que devuelve la huella sin montar el fichero",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_la_partida_sobrevive_al_viaje_y_sigue_comportandose_igual"
+    ]
+  },
+  {
+    "id": "C12-sombra-no-llega-a-la-escena",
+    "descripcion": "el mapa de sombra que se dibuja pero la escena no consume",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_apagar_la_sombra_cambia_la_imagen"
+    ]
+  },
+  {
+    "id": "C13-picking-a-media-resolucion",
+    "descripcion": "el buffer de identificadores dimensionado a la mitad",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_el_buffer_de_identificadores_es_del_tamano_del_frame",
+      "TestSliceCompleto::test_el_cuerpo_seleccionado_es_el_del_color_de_ese_pixel"
+    ]
+  },
+  {
+    "id": "C14-sin-identidades-en-el-picking",
+    "descripcion": "el pase de identificadores escribiendo materiales en vez de entidades",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_el_cuerpo_seleccionado_es_el_del_color_de_ese_pixel"
+    ]
+  },
+  {
+    "id": "C15-una-sola-luz",
+    "descripcion": "la luz de punto del agujero que nunca se añade",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_todos_los_subsistemas_dejan_su_huella_en_el_mismo_frame"
+    ]
+  },
+  {
+    "id": "C16-tonemap-a-oscuras",
+    "descripcion": "el tone mapping con exposición cero (imagen negra al final)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_la_secuencia_de_pases_es_la_declarada",
+      "TestSliceCompleto::test_todos_los_subsistemas_dejan_su_huella_en_el_mismo_frame",
+      "TestSliceCompleto::test_el_clic_en_un_boton_no_llega_al_mundo",
+      "TestSliceCompleto::test_un_clic_en_un_boton_no_le_pregunta_al_mundo",
+      "TestSliceCompleto::test_el_hud_no_crece_frame_a_frame",
+      "TestSliceCompleto::test_apagar_la_sombra_cambia_la_imagen",
+      "TestSliceCompleto::test_el_buffer_de_identificadores_es_del_tamano_del_frame",
+      "TestSliceCompleto::test_el_cuerpo_seleccionado_es_el_del_color_de_ese_pixel",
+      "TestSliceCompleto::test_el_raymarcher_avanza_en_el_tiempo",
+      "TestSliceCompleto::test_la_camara_publica_el_ojo_y_no_solo_la_matriz",
+      "TestSliceCompleto::test_seleccionar_un_cuerpo_mueve_el_azimut_del_audio",
+      "TestSliceCompleto::test_la_partida_sobrevive_al_viaje_y_sigue_comportandose_igual",
+      "TestSliceCompleto::test_encender_el_pbr_en_caliente_cambia_la_imagen",
+      "TestSliceCompleto::test_el_hud_va_despues_de_la_curva_y_no_a_traves_de_ella",
+      "TestSliceCompleto::test_el_audio_no_pierde_bloques_con_el_motor_dibujando"
+    ]
+  },
+  {
+    "id": "C17-tonemap-de-la-fuente-equivocada",
+    "descripcion": "el tone mapping leyendo el target del raymarcher en vez de la escena",
+    "estado": "sobrevive",
+    "tests_que_la_cazan": []
+  },
+  {
+    "id": "C18-raymarcher-congelado",
+    "descripcion": "el uniforme del raymarcher que no avanza en el tiempo",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_el_raymarcher_avanza_en_el_tiempo"
+    ]
+  },
+  {
+    "id": "C19-camara-sin-ojo",
+    "descripcion": "la cámara de la escena sin la posición del ojo (especular y PBR ciegos)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_la_camara_publica_el_ojo_y_no_solo_la_matriz"
+    ]
+  },
+  {
+    "id": "C20-audio-un-bloque-por-frame",
+    "descripcion": "el productor que empuja un solo bloque por frame en vez de llenar",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestSliceCompleto::test_el_audio_no_pierde_bloques_con_el_motor_dibujando"
+    ]
+  }
+]

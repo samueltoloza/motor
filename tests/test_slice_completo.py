@@ -133,6 +133,219 @@ class TestSliceCompleto:
             escena.cerrar()
             engine.close()
 
+    def test_un_clic_en_un_boton_no_le_pregunta_al_mundo(self) -> None:
+        """La enmienda E2 **verificada de verdad**, no por casualidad.
+
+        El test de al lado comprueba que tras pulsar un botón no hay selección
+        —y pasa igual con el picking resuelto primero, porque encima de los
+        botones no hay ningún cuerpo que seleccionar—. La campaña de mutación lo
+        cazó: invertir el orden sobrevivía entero.
+
+        Lo que E2 dice es que el mundo **no se entera**, así que eso es lo que se
+        mide: `pick()` no llega a llamarse.
+        """
+        engine = _motor()
+        try:
+            escena = _armar(engine)
+            escena.avanzar(engine, 1 / 60)
+            engine.step(1 / 60, tick=True)
+
+            llamadas = []
+            original = escena.picking.pick
+
+            def espia(x, y):
+                llamadas.append((x, y))
+                return original(x, y)
+
+            escena.picking.pick = espia
+            assert escena.clic(engine, 150.0, 20.0) == "sombras"
+            assert llamadas == [], f"el botón bajó al picking: {llamadas}"
+            # Control: fuera de los widgets sí baja, o el espía no probaría nada.
+            escena.clic(engine, ANCHO - 20.0, ALTO - 20.0)
+            assert len(llamadas) == 1
+        finally:
+            escena.cerrar()
+            engine.close()
+
+    def test_el_hud_no_crece_frame_a_frame(self) -> None:
+        """`instances > 0` no distingue «dibuja» de «acumula sin parar».
+
+        Sin `limpiar()`, el HUD encola las mismas etiquetas otra vez cada frame:
+        la imagen se ve idéntica y el buffer crece hasta reventar. Es una fuga
+        que solo se nota en la partida larga, o aquí.
+        """
+        engine = _motor()
+        try:
+            escena = _armar(engine)
+            cuentas = []
+            for _ in range(3):
+                escena.avanzar(engine, 1 / 60)
+                engine.step(1 / 60, tick=True)
+                cuentas.append(escena.hud.instances)
+            assert cuentas[0] > 0
+            # Acotado, no idéntico: las etiquetas llevan contadores, y el día
+            # que BLOQUES pase de 9 a 10 el conteo sube un glifo con todo el
+            # derecho. Lo que no puede hacer es multiplicarse por frame.
+            assert max(cuentas) < 1.5 * cuentas[0], f"el HUD crece frame a frame: {cuentas}"
+        finally:
+            escena.cerrar()
+            engine.close()
+
+    def test_apagar_la_sombra_cambia_la_imagen(self) -> None:
+        """Que el pase dibuje no significa que la escena lo lea.
+
+        `sombra.draws == 2` sigue siendo 2 aunque la escena no consuma el mapa:
+        desconectarlo sobrevivía a la campaña. Lo que ata los dos extremos es que
+        el botón de SOMBRAS **cambie píxeles**.
+        """
+        engine = _motor()
+        try:
+            escena = _armar(engine)
+            for _ in range(2):
+                escena.avanzar(engine, 1 / 60)
+                engine.step(1 / 60, tick=True)
+            antes = engine.scene_target.read().astype(np.float64)[:, :, :3].copy()
+
+            assert escena.clic(engine, 150.0, 20.0) == "sombras"
+            assert escena.malla.shadow.enabled is False
+            for _ in range(2):
+                engine.step(1 / 60, tick=True)
+            despues = engine.scene_target.read().astype(np.float64)[:, :, :3]
+
+            cubierto = antes.sum(axis=2) > 0.001
+            assert cubierto.sum() > 100
+            dif = np.abs(despues - antes)[cubierto].max()
+            assert dif > 0.01, (
+                f"apagar la sombra apenas cambió la imagen ({dif:.5f}): el mapa se "
+                f"dibuja pero la escena no lo está leyendo"
+            )
+        finally:
+            escena.cerrar()
+            engine.close()
+
+    def test_el_buffer_de_identificadores_es_del_tamano_del_frame(self) -> None:
+        """`pick(x, y)` recibe coordenadas de ventana: el buffer va a esa escala.
+
+        A media resolución todo sigue siendo coherente **consigo mismo** —el test
+        del azimut saca las coordenadas del propio buffer— y el clic del usuario
+        cae en otro sitio. Es el defecto que ningún test que se alimente de su
+        propia salida puede ver.
+        """
+        engine = _motor()
+        try:
+            escena = _armar(engine)
+            escena.avanzar(engine, 1 / 60)
+            engine.step(1 / 60, tick=True)
+            assert escena.picking.read_ids().shape == (ALTO, ANCHO)
+        finally:
+            escena.cerrar()
+            engine.close()
+
+    def test_el_cuerpo_seleccionado_es_el_del_color_de_ese_pixel(self) -> None:
+        """El picking contrastado **contra la paleta**, que no es el picking.
+
+        `completo.py` dice que la paleta es «el referente visual contra el que el
+        picking se puede contrastar sin preguntarle al propio picking», y nadie
+        lo hacía. La campaña enseñó por qué importa: sin anotar entidades,
+        `resolve()` devuelve 0 — que **está** en la lista de cuerpos, porque la
+        primera entidad del mundo es la 0— y el azimut se mueve igual. Todo verde
+        seleccionando siempre lo mismo.
+
+        Aquí se hace clic sobre un píxel, se mira de qué color es en la escena y
+        se comprueba que el material del cuerpo devuelto es el de ese color. El
+        camino de ida (identificadores) y el de vuelta (paleta) son
+        independientes.
+        """
+        from games.gargantua.completo import PALETA, Mat
+
+        engine = _motor()
+        try:
+            escena = _armar(engine, n=12)
+            for _ in range(3):
+                escena.avanzar(engine, 1 / 60)
+                engine.step(1 / 60, tick=True)
+            ids = escena.picking.read_ids()
+            hdr = engine.scene_target.read().astype(np.float64)
+
+            # Un píxel bien dentro de un cuerpo: se toma el identificador más
+            # abundante y su píxel más brillante, para no caer en un borde donde
+            # el color esté mezclado con el fondo.
+            valores, cuentas = np.unique(ids[ids != 0], return_counts=True)
+            elegido = int(valores[int(np.argmax(cuentas))])
+            ys, xs = np.nonzero(ids == elegido)
+            brillos = hdr[ys, xs, :3].sum(axis=1)
+            k = int(np.argmax(brillos))
+            x, y = int(xs[k]), int(ys[k])
+
+            entidad = escena.clic(engine, float(x), float(y))
+            entidad = escena.seleccion
+            assert entidad is not None, "el clic sobre un cuerpo no seleccionó nada"
+
+            slot = None
+            for vistas in engine.world.query(Mat, entities=True):
+                entidades, mat = vistas
+                fila = np.nonzero(np.asarray(entidades) == entidad)[0]
+                if len(fila):
+                    slot = int(mat.slot[int(fila[0])])
+            assert slot is not None, f"la entidad {entidad} no tiene material"
+
+            color = hdr[y, x, :3]
+            color = color / max(float(np.linalg.norm(color)), 1e-9)
+            paleta = np.array(PALETA, dtype=np.float64)
+            paleta /= np.linalg.norm(paleta, axis=1, keepdims=True)
+            mas_cercano = int(np.argmax(paleta @ color))
+        finally:
+            escena.cerrar()
+            engine.close()
+        assert mas_cercano == slot, (
+            f"el píxel ({x}, {y}) tiene el color del material {mas_cercano} y el "
+            f"picking devolvió la entidad {entidad}, que es del material {slot}"
+        )
+
+    def test_el_raymarcher_avanza_en_el_tiempo(self) -> None:
+        """El fondo es una simulación, no una imagen fija.
+
+        Nada del slice miraba su contenido: congelar el uniforme dejaba el
+        agujero negro quieto y todos los tests en verde.
+        """
+        engine = _motor()
+        try:
+            escena = _armar(engine)
+            escena.avanzar(engine, 1 / 60)
+            engine.step(1 / 60, tick=True)
+            primero = escena.raymarch.target.read().astype(np.float64).copy()
+            for _ in range(20):
+                escena.avanzar(engine, 1 / 60)
+                engine.step(1 / 60, tick=True)
+            ultimo = escena.raymarch.target.read().astype(np.float64)
+        finally:
+            escena.cerrar()
+            engine.close()
+        assert float(primero.max()) > 0.0, "el raymarcher no dibuja nada"
+        assert float(np.abs(ultimo - primero).max()) > 0.001, (
+            "veinte frames después el fondo es idéntico: el uniforme no avanza"
+        )
+
+    def test_la_camara_publica_el_ojo_y_no_solo_la_matriz(self) -> None:
+        """Sin el ojo, el especular y el PBR miran desde el origen.
+
+        La imagen sigue cambiando al encender el PBR —hay difuso y compensación—
+        así que el test del botón no lo veía. La órbita de la cámara tiene radio
+        26; eso es lo que tiene que llegar al uniforme.
+        """
+        engine = _motor()
+        try:
+            escena = _armar(engine)
+            escena.avanzar(engine, 1 / 60)
+            engine.step(1 / 60, tick=True)
+            ojo = np.asarray(escena.malla.camera[16:19], dtype=np.float64)
+        finally:
+            escena.cerrar()
+            engine.close()
+        assert float(np.linalg.norm(ojo)) == pytest.approx(27.5, abs=1.0), (
+            f"el ojo que llega al shader es {ojo} y la cámara orbita a 26 con y=9"
+        )
+
     def test_seleccionar_un_cuerpo_mueve_el_azimut_del_audio(self) -> None:
         """Los subsistemas 2 y 4, atados: el picking elige y el audio lo panea.
 

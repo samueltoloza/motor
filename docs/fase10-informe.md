@@ -425,11 +425,14 @@ que lo produce es tan irreproducible como uno sin banda.
    invariantes que el código no impone (`compose_sequence` solo compara
    PRE-SCENE, `pick_id` fuera de rango, `LightSet.capacity`, potencia de dos en
    `SumReduction`).
-5. **`test_slice_completo` sin campaña de mutación.** Es lo que queda del recorte
-   de la revisión. Las otras dos ya la tienen:
-   [`test_pbr`](fase10-mutacion-pbr.md) pasó de **10/20** a **19/20** y
-   [`test_shadow`](fase10-mutacion-shadow.md) de **11/20** a **16/20**, con todos
-   los supervivientes justificados con medición.
+5. ~~Campañas de mutación pendientes.~~ **Pagada.** Las tres:
+   [`test_pbr`](fase10-mutacion-pbr.md) **10/20 → 19/20**,
+   [`test_shadow`](fase10-mutacion-shadow.md) **11/20 → 16/20**,
+   [`test_slice_completo`](fase10-mutacion-slice.md) **10/20 → 17/20**. Todos los
+   supervivientes quedan justificados con medición, no con argumento.
+   Lo que sigue vivo de ahí: **la imagen final no la puede mirar nadie**, porque
+   la RHI no tiene lectura del backbuffer y POST escribe ahí. Un tone mapping
+   leyendo la fuente equivocada es indetectable para este proyecto entero.
 6. **Ninguno de los dos sesgos de sombra por omisión está justificado por
    separado.** Medido: `DEFAULT_DEPTH_BIAS` a cero deja el borde **idéntico a
    cuatro decimales** y sin moteado, también sobre un plano a 5° del rasante; y
