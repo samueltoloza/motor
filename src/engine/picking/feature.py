@@ -25,7 +25,7 @@ from engine.compute import PickReduction
 from engine.ecs import World
 from engine.render.feature import RenderFeature
 from engine.render.passes import DeclaredPass, RenderDestination, RenderStage
-from engine.render.vertex import GEOMETRY_LAYOUTS, WGSL_INSTANCE_WORLD
+from engine.render.vertex import LAYOUT_BASE, InstanceLayout
 from engine.rhi import (
     BindGroupLayoutDesc,
     Binding,
@@ -49,50 +49,61 @@ from engine.rhi import (
 #: Identificador reservado para «aquí no hay nada».
 VACIO = 0
 
-WGSL_IDS = (
-    WGSL_INSTANCE_WORLD
-    + """
-struct Camera {
+
+def wgsl_ids(layout: InstanceLayout = LAYOUT_BASE) -> str:
+    """El pase de identificadores, para la variante de instancia de la escena.
+
+    El identificador tiene que salir de la geometría **dibujada**: si este pase
+    ignorase la rotación, el clic acertaría donde el objeto estaba antes de
+    girar. Por eso el layout llega de fuera y no de una constante.
+    """
+    return (
+        layout.wgsl()
+        + f"""
+struct Camera {{
     view_proj: mat4x4f,
-}
-struct Ident {
+}}
+struct Ident {{
     base: u32,
     pad0: u32,
     pad1: u32,
     pad2: u32,
-}
+}}
 @group(0) @binding(0) var<uniform> cam: Camera;
 @group(0) @binding(1) var<uniform> ident: Ident;
 
-struct VSIn {
+struct VSIn {{
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-    @location(3) ipos: vec3f,
-    @location(4) islot: u32,
-}
-struct VSOut {
+{layout.wgsl_campos()}
+}}
+struct VSOut {{
     @builtin(position) clip: vec4f,
     @location(0) @interpolate(flat) id: u32,
-}
+}}
 
 @vertex
-fn vs(in: VSIn, @builtin(instance_index) inst: u32) -> VSOut {
+fn vs(in: VSIn, @builtin(instance_index) inst: u32) -> VSOut {{
     var out: VSOut;
-    out.clip = cam.view_proj * vec4f(instance_world(in.pos, in.ipos), 1.0);
+    let world = instance_world(in.pos, in.ipos, {layout.expr_quat()}, {layout.expr_escala()});
+    out.clip = cam.view_proj * vec4f(world, 1.0);
     // +1 porque el 0 significa «nada». `base` desplaza cada grupo a su tramo,
     // así que el identificador es único en toda la escena y no solo dentro del
     // draw — que es lo que `instance_index` da por sí solo.
     out.id = ident.base + inst + 1u;
     return out;
-}
+}}
 
 @fragment
-fn fs(in: VSOut) -> @location(0) u32 {
+fn fs(in: VSOut) -> @location(0) u32 {{
     return in.id;
-}
+}}
 """
-)
+    )
+
+
+WGSL_IDS = wgsl_ids()
 
 
 class PickingFeature(RenderFeature):
@@ -164,10 +175,13 @@ class PickingFeature(RenderFeature):
                 Binding(slot=1, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.VERTEX),
             )
         )
+        # Igual que el pase de sombra: la variante la manda el caster, porque es
+        # su geometría la que se enlaza en `draw_geometry`.
+        layout = getattr(self._caster, "instance_layout", LAYOUT_BASE)
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
-                shader_wgsl=WGSL_IDS,
-                vertex_layouts=GEOMETRY_LAYOUTS,
+                shader_wgsl=wgsl_ids(layout),
+                vertex_layouts=layout.layouts(),
                 bind_layouts=(self._layout,),
                 color_formats=destination.color_formats,
                 depth=DepthState(compare=CompareFunction.LESS, write=True),

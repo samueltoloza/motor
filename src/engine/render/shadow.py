@@ -31,7 +31,7 @@ from engine.ecs import World
 from engine.render.camera import look_to, orthographic
 from engine.render.feature import RenderFeature
 from engine.render.passes import DeclaredPass, RenderDestination, RenderStage
-from engine.render.vertex import GEOMETRY_LAYOUTS, WGSL_INSTANCE_WORLD
+from engine.render.vertex import LAYOUT_BASE, InstanceLayout
 from engine.rhi import (
     BindGroupLayoutDesc,
     Binding,
@@ -87,33 +87,44 @@ DEFAULT_DEPTH_BIAS = 0.0015
 #: `docs/fase10-mutacion-shadow.md`.
 DEFAULT_NORMAL_BIAS = 0.004
 
+
 # El pase de sombra es **solo profundidad**: sin fragment y sin targets de
 # color. La RHI ya lo admite (`color_formats=()` con `depth` puesto), y no
 # escribir color es la mitad del ahorro de este pase.
-WGSL_SHADOW = (
-    WGSL_INSTANCE_WORLD
-    + """
-struct LightCam {
+def wgsl_shadow(layout: InstanceLayout = LAYOUT_BASE) -> str:
+    """El shader del pase, para **la variante de instancia que use la escena**.
+
+    Recibe el layout en vez de importar una constante porque el caster y este
+    pase tienen que enlazar los mismos buffers. Cuando eran dos constantes
+    compartidas, añadir un stream a la escena y olvidarlo aquí no daba un error
+    de validación: daba una sombra proyectada desde una geometría sin rotar.
+    """
+    return (
+        layout.wgsl()
+        + f"""
+struct LightCam {{
     view_proj: mat4x4f,
-}
+}}
 @group(0) @binding(0) var<uniform> luz: LightCam;
 
-struct VSIn {
+struct VSIn {{
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-    @location(3) ipos: vec3f,
-    @location(4) islot: u32,
-}
+{layout.wgsl_campos()}
+}}
 
 @vertex
-fn vs(in: VSIn) -> @builtin(position) vec4f {
+fn vs(in: VSIn) -> @builtin(position) vec4f {{
     // `instance_world` es la MISMA función que usa la escena (engine.render.vertex).
-    let world = instance_world(in.pos, in.ipos);
+    let world = instance_world(in.pos, in.ipos, {layout.expr_quat()}, {layout.expr_escala()});
     return luz.view_proj * vec4f(world, 1.0);
-}
+}}
 """
-)
+    )
+
+
+WGSL_SHADOW = wgsl_shadow()
 
 
 def shadow_wgsl(*, group: int = 0, binding: int = 0) -> str:
@@ -269,10 +280,14 @@ class ShadowMapFeature(RenderFeature):
             )
         )
         self._bind_group = gfx.create_bind_group(self._layout, (self._ub,), label="shadow-cam")
+        # El layout sale del CASTER, no de una constante: es la geometría que él
+        # va a enlazar en `draw_geometry`, y declarar otra aquí sería declarar
+        # una sombra de otra escena.
+        layout = getattr(self._caster, "instance_layout", LAYOUT_BASE)
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
-                shader_wgsl=WGSL_SHADOW,
-                vertex_layouts=GEOMETRY_LAYOUTS,
+                shader_wgsl=wgsl_shadow(layout),
+                vertex_layouts=layout.layouts(),
                 bind_layouts=(self._layout,),
                 color_formats=(),
                 depth=DepthState(compare=CompareFunction.LESS, write=True),
@@ -312,4 +327,5 @@ __all__ = [
     "ShadowMapFeature",
     "light_view_proj",
     "shadow_wgsl",
+    "wgsl_shadow",
 ]

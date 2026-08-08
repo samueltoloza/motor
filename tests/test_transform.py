@@ -1,0 +1,477 @@
+"""Banco del subsistema 21: rotación y escala por instancia (criterios C2/C10).
+
+Está partido en tres bloques, y el orden no es casual:
+
+1. **La matemática**, contra valores cerrados. Sin GPU y sin motor: si el
+   cuaternión está mal, todo lo demás miente de forma consistente.
+2. **El layout**, que verifica que los tres pipelines que dibujan la misma
+   geometría —escena, sombra e identificadores— declaran los mismos streams.
+   Es el fallo que esta fase existe para hacer imposible.
+3. **El fotograma** (C10), que compara la silueta dibujada contra la predicción
+   analítica y contra dos sabotajes.
+
+El bloque 3 tiene una trampa que hay que declarar: comparar la GPU contra
+`transform.aplicar()` sería tautológico si las dos tuvieran el mismo error de
+orden. Por eso hay además **una cota calculada a mano** —un caso concreto con
+números que no salen de ninguna de las dos implementaciones— que fija el
+resultado con independencia de ambas.
+"""
+
+import math
+
+import numpy as np
+import pytest
+
+from engine.ecs import World, component, f32
+from engine.render import camera
+from engine.render import transform as T
+from engine.render.instanced import InstancedMeshFeature, cube_mesh
+from engine.render.vertex import LOC_IESCALA, LOC_IQUAT, InstanceLayout
+
+ANCHO, ALTO = 1280, 720
+
+#: Semiancho del volumen ortográfico en x. En z es el proporcional al aspecto,
+#: para que un píxel mida lo mismo en los dos ejes y una diferencia en píxeles
+#: se pueda traducir a mundo con un solo factor.
+EXTENT_X = 4.0
+EXTENT_Z = EXTENT_X * ALTO / ANCHO
+
+#: Mundo por píxel. Un píxel son 0,00625 unidades; la cota de C10 es 1 px.
+MUNDO_POR_PIXEL = 2.0 * EXTENT_X / ANCHO
+
+
+@component
+class Pos:
+    xyz: tuple[f32, 3]
+
+
+@component
+class Rot:
+    xyzw: tuple[f32, 4]
+
+
+@component
+class Esc:
+    xyz: tuple[f32, 3]
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  1. La matemática, contra valores cerrados
+# ══════════════════════════════════════════════════════════════════════════
+
+
+class TestCuaternion:
+    def test_el_convenio_de_mano_es_el_declarado(self) -> None:
+        """+90° sobre +Y manda +X a −Z. Es el convenio de `camera.look_to`.
+
+        Este número es el que fija la mano del sistema. Con el convenio
+        contrario todo sigue siendo consistente consigo mismo —los objetos
+        giran, las sombras acompañan— y solo se nota al importar un glTF, que
+        aparece girado 180° respecto a como lo exportó el artista.
+        """
+        q = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)
+        v = T.rotar(q, np.array([[1.0, 0.0, 0.0]], dtype=np.float32))[0]
+        assert v == pytest.approx([0.0, 0.0, -1.0], abs=1e-6)
+
+    def test_la_matriz_y_el_cuaternion_dicen_lo_mismo(self) -> None:
+        """Dos caminos independientes al mismo resultado.
+
+        `a_matriz` no se usa en el camino caliente; existe para poder componer
+        con otras transformaciones. Que coincida con `rotar` es lo que permite
+        usar cualquiera de las dos sin preguntarse cuál es la buena.
+        """
+        rng = np.random.default_rng(7)
+        for _ in range(20):
+            q = T.normalizar(rng.standard_normal(4).astype(np.float32))
+            v = rng.standard_normal((5, 3)).astype(np.float32)
+            assert T.rotar(q, v) == pytest.approx(v @ T.a_matriz(q).T, abs=2e-6)
+
+    def test_la_rotacion_conserva_la_longitud(self) -> None:
+        rng = np.random.default_rng(11)
+        q = T.normalizar(rng.standard_normal(4).astype(np.float32))
+        v = rng.standard_normal((64, 3)).astype(np.float32)
+        assert np.linalg.norm(T.rotar(q, v), axis=1) == pytest.approx(
+            np.linalg.norm(v, axis=1), rel=1e-5
+        )
+
+    def test_la_composicion_aplica_el_segundo_primero(self) -> None:
+        """`multiplicar(a, b)` = «b y luego a». Invertirlo no lanza: gira mal."""
+        a = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)
+        b = T.de_eje_angulo([1.0, 0.0, 0.0], math.pi / 2)
+        v = np.array([[0.0, 0.0, 1.0]], dtype=np.float32)
+        esperado = T.rotar(a, T.rotar(b, v))
+        assert T.rotar(T.multiplicar(a, b), v) == pytest.approx(esperado, abs=2e-6)
+        # Y la prueba de que el orden importa: al revés da OTRA cosa.
+        assert T.rotar(T.multiplicar(b, a), v) != pytest.approx(esperado, abs=1e-3)
+
+    def test_la_identidad_no_mueve_nada(self) -> None:
+        v = np.array([[1.0, 2.0, 3.0]], dtype=np.float32)
+        assert T.rotar(T.IDENTIDAD, v) == pytest.approx(v)
+        assert T.rotar(np.zeros(4, dtype=np.float32), v) == pytest.approx(v)
+
+    def test_el_eje_nulo_se_rechaza(self) -> None:
+        """Con eje nulo la rotación no está definida; devolver algo sería peor."""
+        with pytest.raises(ValueError, match="nulo"):
+            T.de_eje_angulo([0.0, 0.0, 0.0], 1.0)
+
+    def test_el_eje_se_normaliza(self) -> None:
+        """Pasarlo sin normalizar es el error común, y no debe escalar nada."""
+        a = T.de_eje_angulo([0.0, 3.0, 0.0], 0.7)
+        b = T.de_eje_angulo([0.0, 1.0, 0.0], 0.7)
+        assert a == pytest.approx(b, abs=1e-6)
+
+    def test_aplicar_escala_rota_y_traslada_en_ese_orden(self) -> None:
+        """El caso que distingue el orden correcto de los otros dos plausibles.
+
+        Vértice (1,0,0), escala (2,1,1), rotación +90°Y, posición (10,0,0).
+
+        - correcto (escalar→rotar→trasladar): (10, 0, −2)
+        - rotar antes de escalar:             (10, 0, −1)   ← la escala cae en z
+        - trasladar antes de rotar:           (0, 0, −12)   ← gira sobre el origen
+
+        Los tres son «una transformación»; solo uno es el contrato.
+        """
+        v = np.array([[1.0, 0.0, 0.0]], dtype=np.float32)
+        q = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)
+        out = T.aplicar(v, q, np.array([2.0, 1.0, 1.0]), np.array([10.0, 0.0, 0.0]))
+        assert out[0] == pytest.approx([10.0, 0.0, -2.0], abs=1e-5)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  2. El layout: que los tres pipelines no puedan divergir
+# ══════════════════════════════════════════════════════════════════════════
+
+
+VARIANTES = [
+    InstanceLayout(),
+    InstanceLayout(rotacion=True),
+    InstanceLayout(escala=True),
+    InstanceLayout(rotacion=True, escala=True),
+]
+
+
+class TestLayout:
+    @pytest.mark.parametrize("layout", VARIANTES)
+    def test_el_shader_declara_exactamente_los_streams_del_layout(self, layout) -> None:
+        """Un `@location` de más lee ceros; uno de menos es un error de validación.
+
+        El de menos es ruidoso y se arregla solo. El de MÁS es el peligroso: un
+        `iquat` que el pipeline no enlaza llega como `(0,0,0,0)`, que en la
+        fórmula de rotación **es la identidad**, así que el objeto se dibuja sin
+        girar y nadie ve un error.
+        """
+        campos = layout.wgsl_campos()
+        locs = {int(t.split(")")[0]) for t in campos.split("@location(")[1:]}
+        del_layout = {a.location for b in layout.layouts() if b.per_instance for a in b.attributes}
+        assert locs == del_layout
+        assert (LOC_IQUAT in locs) is layout.rotacion
+        assert (LOC_IESCALA in locs) is layout.escala
+
+    @pytest.mark.parametrize("layout", VARIANTES)
+    def test_los_tres_pases_generan_el_mismo_layout(self, layout) -> None:
+        """Escena, sombra e identificadores enlazan LOS MISMOS buffers.
+
+        Los tres llaman a `layout.layouts()`, así que este test comprueba que
+        ninguno se ha vuelto a colgar de una constante propia — que es el estado
+        del que venía la Fase 11.
+        """
+        from engine.picking.feature import wgsl_ids
+        from engine.render.instanced import _shader
+        from engine.render.shadow import wgsl_shadow
+
+        campos = layout.wgsl_campos()
+        for wgsl in (_shader(layout), wgsl_shadow(layout), wgsl_ids(layout)):
+            assert campos in wgsl, "un pase declara otros streams que el layout"
+            assert "fn instance_world(pos: vec3f, ipos: vec3f, iquat: vec4f" in wgsl
+
+    @pytest.mark.parametrize("layout", VARIANTES)
+    def test_el_ancho_por_instancia_es_el_que_se_publica(self, layout) -> None:
+        suma = sum(b.stride for b in layout.layouts() if b.per_instance)
+        assert suma == layout.bytes_por_instancia
+
+    def test_las_tres_variantes_completas_ocupan_40_bytes(self) -> None:
+        """El número del diseño: 12 + 4 + 16 + 12 = 44 B... 40 sin el material.
+
+        Se fija aquí porque es el que sostiene el cálculo de ancho de banda del
+        diseño v5 (781,2 KB/frame a 20.000 instancias) y un cambio silencioso de
+        layout invalidaría ese presupuesto sin romper nada visible.
+        """
+        completo = InstanceLayout(rotacion=True, escala=True)
+        assert completo.bytes_por_instancia == 44
+        assert InstanceLayout().bytes_por_instancia == 16
+
+    def test_sin_streams_el_shader_usa_identidad_y_la_escala_heredada(self) -> None:
+        """La variante base tiene que dibujar lo de siempre, hasta el 0,5."""
+        base = InstanceLayout()
+        assert base.expr_quat() == "vec4f(0.0, 0.0, 0.0, 1.0)"
+        assert base.expr_escala() == f"vec3f({T.ESCALA_POR_OMISION})"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  3. El fotograma (C10)
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def _vista_proyeccion() -> np.ndarray:
+    """Cenital ortográfica: la pantalla es el plano xz visto desde arriba.
+
+    Ortográfica y no perspectiva porque C10 mide **posiciones de silueta en
+    píxeles**: con escorzo, la misma rotación desplaza el borde según la altura
+    del vértice, y la cota de 1 px dejaría de significar «la rotación es
+    correcta» para significar «la cámara está donde yo creo».
+    """
+    view = camera.look_to(
+        np.array([0.0, 10.0, 0.0], dtype=np.float32),
+        np.array([0.0, -1.0, 0.0], dtype=np.float32),
+        # «Arriba» = (0,0,−1). Con (0,0,+1) la imagen sale espejada en x, que en
+        # una escena simétrica se ve idéntica — el mismo agujero que documenta
+        # `test_shadow._camara_cenital`.
+        np.array([0.0, 0.0, -1.0], dtype=np.float32),
+    )
+    proj = camera.orthographic(-EXTENT_X, EXTENT_X, -EXTENT_Z, EXTENT_Z, 0.01, 40.0)
+    # Vector FILA: el motor multiplica `v @ (vista @ proj)`. Con el orden
+    # contrario la matriz sigue siendo válida y no se dibuja nada.
+    return (view @ proj).astype(np.float32)
+
+
+def _motor(*, quat, escala, pos):
+    from engine.core import EngineConfig, GcPolicy, RunMode
+    from engine.platform import WindowConfig
+    from engine.render import TonemapFeature
+    from engine.runtime import Engine
+
+    engine = Engine(
+        EngineConfig(app_name="transform-test", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+        window_config=WindowConfig(title="transform-test", width=ANCHO, height=ALTO),
+        headless=False,
+        scene_hdr=True,
+        scene_clear=(0.0, 0.0, 0.0, 1.0),
+    )
+    escena = InstancedMeshFeature(
+        engine.gfx,
+        cube_mesh(),
+        Pos,
+        rotation_component=Rot,
+        scale_component=Esc,
+    )
+    # Sin luces direccionales: el ambiente a 1 hace que la silueta sea plana y
+    # el umbral de «hay objeto» no dependa de la orientación de la cara. Con
+    # sombreado, una cara que gira se oscurece y el borde medido se movería por
+    # la ILUMINACIÓN y no por la geometría, que es lo que C10 quiere medir.
+    escena.lights.clear()
+    escena.lights.ambient = (1.0, 1.0, 1.0)
+    escena.set_camera(_vista_proyeccion())
+    engine.add_feature(escena)
+    engine.add_feature(TonemapFeature(engine.gfx, engine.scene_target))
+
+    def poblar(world: World) -> None:
+        world.spawn(Pos(xyz=tuple(pos)), Rot(xyzw=tuple(quat)), Esc(xyz=tuple(escala)))
+
+    engine.start(scene=poblar)
+    return engine
+
+
+def _silueta(engine) -> tuple[float, float, float, float]:
+    """Caja envolvente de lo dibujado, en píxeles: (x0, x1, y0, y1).
+
+    Devuelve los BORDES, no los centros de píxel: un objeto que ocupa la
+    columna 100 llena el intervalo [100, 101).
+    """
+    for _ in range(2):  # el primer frame deja los buffers recién subidos
+        engine.step(1 / 60, tick=True)
+    img = engine.scene_target.read().astype(np.float64)
+    ocupado = img[:, :, 0] > 0.5
+    assert ocupado.any(), "no se dibujó nada; el test no mide lo que cree"
+    cols = np.flatnonzero(ocupado.any(axis=0))
+    filas = np.flatnonzero(ocupado.any(axis=1))
+    return float(cols[0]), float(cols[-1] + 1), float(filas[0]), float(filas[-1] + 1)
+
+
+def _prediccion(quat, escala, pos) -> tuple[float, float, float, float]:
+    """La misma caja, calculada en CPU y proyectada con la misma matriz."""
+    v = cube_mesh().vertices[:, :3].astype(np.float32)
+    mundo = T.aplicar(v, np.asarray(quat, dtype=np.float32), np.asarray(escala), np.asarray(pos))
+    clip = np.column_stack([mundo, np.ones(len(mundo), dtype=np.float32)]) @ _vista_proyeccion()
+    ndc = clip[:, :3] / clip[:, 3:4]
+    px = (ndc[:, 0] * 0.5 + 0.5) * ANCHO
+    py = (1.0 - (ndc[:, 1] * 0.5 + 0.5)) * ALTO
+    return float(px.min()), float(px.max()), float(py.min()), float(py.max())
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestFotograma:
+    """C10: la silueta dibujada cae donde la predice la geometría, ±1 px."""
+
+    @pytest.mark.parametrize("grados", [0.0, 30.0, 45.0, 90.0, 137.0])
+    def test_la_silueta_cae_donde_la_predice_la_geometria(self, grados) -> None:
+        quat = T.de_eje_angulo([0.0, 1.0, 0.0], math.radians(grados))[0]
+        escala, pos = (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)
+        engine = _motor(quat=quat, escala=escala, pos=pos)
+        try:
+            medido = _silueta(engine)
+        finally:
+            engine.close()
+        esperado = _prediccion(quat, escala, pos)
+        assert medido == pytest.approx(esperado, abs=1.0)
+
+    def test_la_cota_calculada_a_mano_a_90_grados(self) -> None:
+        """El ancla que **no** sale de `transform.aplicar()`.
+
+        Cubo unitario (±1) con escala (2, 1, 0,5) y +90° sobre +Y. Antes de
+        girar mide 4 en x y 1 en z; después, la rotación intercambia los ejes,
+        así que mide **1 en x y 4 en z**. Con `EXTENT_X = 4` y 1280 px, eso son
+        160 px de ancho y 640 de alto — números que se pueden verificar sin
+        ejecutar nada de este repositorio.
+
+        Existe porque comparar la GPU contra la CPU es tautológico si las dos
+        comparten el error: un orden de operaciones equivocado en `aplicar()`
+        haría pasar el test anterior con la GPU igual de equivocada.
+        """
+        quat = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)[0]
+        engine = _motor(quat=quat, escala=(2.0, 1.0, 0.5), pos=(0.0, 0.0, 0.0))
+        try:
+            x0, x1, y0, y1 = _silueta(engine)
+        finally:
+            engine.close()
+        assert (x1 - x0) == pytest.approx(160.0, abs=2.0)
+        assert (y1 - y0) == pytest.approx(640.0, abs=2.0)
+
+    def test_sabotaje_ignorar_la_rotacion(self, monkeypatch) -> None:
+        """Si el shader no rota, la silueta se queda como estaba: ≥100 px.
+
+        Se usa una escala NO uniforme a propósito. Con un cubo, girar 90° sobre
+        Y da exactamente la misma silueta, así que un shader que ignore la
+        rotación pasaría el test sin que nadie lo notase — un sabotaje que no
+        se puede detectar no verifica nada.
+        """
+        monkeypatch.setattr(
+            InstanceLayout, "expr_quat", lambda self, entrada="in": "vec4f(0.0, 0.0, 0.0, 1.0)"
+        )
+        quat = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)[0]
+        engine = _motor(quat=quat, escala=(2.0, 1.0, 0.5), pos=(0.0, 0.0, 0.0))
+        try:
+            x0, x1, _, _ = _silueta(engine)
+        finally:
+            engine.close()
+        # Sin rotar mide 4 de ancho (640 px); rotado mide 1 (160 px).
+        assert (x1 - x0) == pytest.approx(640.0, abs=2.0)
+        assert abs((x1 - x0) - 160.0) >= 100.0
+
+    def test_sabotaje_trasladar_antes_de_rotar(self, monkeypatch) -> None:
+        """Girar sobre el origen del mundo en vez de sobre el propio objeto.
+
+        Es el error que más se parece a estar bien: el objeto gira, la
+        iluminación acompaña y la sombra cuadra. Solo se nota en que **el objeto
+        se ha ido de sitio**, y solo si está descentrado — de ahí `x = 2`.
+        """
+        from engine.render import vertex as V
+
+        original = InstanceLayout.wgsl
+        monkeypatch.setattr(
+            InstanceLayout,
+            "wgsl",
+            lambda self: original(self).replace(
+                "return quat_rotar(iquat, pos * iscale) + ipos;",
+                "return quat_rotar(iquat, pos * iscale + ipos);",
+            ),
+        )
+        assert V is not None
+        quat = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)[0]
+        pos = (2.0, 0.0, 0.0)
+        engine = _motor(quat=quat, escala=(0.5, 1.0, 0.5), pos=pos)
+        try:
+            x0, x1, y0, y1 = _silueta(engine)
+        finally:
+            engine.close()
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        bien = _prediccion(quat, (0.5, 1.0, 0.5), pos)
+        centro_bien = ((bien[0] + bien[1]) / 2, (bien[2] + bien[3]) / 2)
+        separacion = math.hypot(cx - centro_bien[0], cy - centro_bien[1])
+        assert separacion >= 100.0, f"el sabotaje solo desplazó {separacion:.1f} px"
+
+    def test_la_normal_gira_con_el_objeto(self) -> None:
+        """Rotar el vértice y no la normal deja el brillo pegado al mundo.
+
+        La escena está elegida para que el estadístico dependa **solo** de la
+        normal. Una losa plana vista desde arriba y una luz que viaja en
+        (−1,−1,0)/√2: al inclinar la losa sobre +Z un ángulo θ, su normal
+        superior pasa a `(−sinθ, cosθ, 0)` y el coseno con la luz vale
+        `(cosθ − sinθ)/√2` — 1,0 a −45°, 0,707 a 0° y **0 a +45°**.
+
+        Si la normal no rota, ese coseno se queda clavado en 0,707 para los tres
+        ángulos. Ese es el fallo que se busca, y es el que se diagnostica como
+        «el PBR está mal» cuando en realidad falta una línea en el vertex.
+
+        El intento anterior de este test giraba sobre +Y con la cámara cenital.
+        No medía nada: desde arriba la cara visible tiene normal (0,1,0) sea cual
+        sea la rotación sobre ese mismo eje, así que una luz horizontal la deja
+        a cero siempre — sana y saboteada.
+        """
+        from engine.core import EngineConfig, GcPolicy, RunMode
+        from engine.light import Light, LightKind
+        from engine.platform import WindowConfig
+        from engine.render import TonemapFeature
+        from engine.runtime import Engine
+
+        def brillo(grados: float) -> float:
+            quat = T.de_eje_angulo([0.0, 0.0, 1.0], math.radians(grados))[0]
+            engine = Engine(
+                EngineConfig(app_name="normal-test", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+                window_config=WindowConfig(title="normal-test", width=ANCHO, height=ALTO),
+                headless=False,
+                scene_hdr=True,
+                scene_clear=(0.0, 0.0, 0.0, 1.0),
+            )
+            escena = InstancedMeshFeature(
+                engine.gfx, cube_mesh(), Pos, rotation_component=Rot, scale_component=Esc
+            )
+            escena.lights.clear()
+            escena.lights.ambient = (0.0, 0.0, 0.0)
+            # Viaja hacia (−x, −y): ilumina lo que mira hacia (+x, +y).
+            r2 = 1.0 / math.sqrt(2.0)
+            escena.lights.add(
+                Light(
+                    kind=LightKind.DIRECTIONAL,
+                    direction=(-r2, -r2, 0.0),
+                    color=(1.0, 1.0, 1.0),
+                    intensity=1.0,
+                )
+            )
+            escena.set_camera(_vista_proyeccion())
+            engine.add_feature(escena)
+            engine.add_feature(TonemapFeature(engine.gfx, engine.scene_target))
+            engine.start(
+                scene=lambda w: w.spawn(
+                    Pos(xyz=(0.0, 0.0, 0.0)),
+                    Rot(xyzw=tuple(quat)),
+                    # Losa plana: la cara que la cámara ve es la superior, y su
+                    # normal es lo único que cambia con el ángulo.
+                    Esc(xyz=(2.0, 0.05, 2.0)),
+                )
+            )
+            try:
+                for _ in range(2):
+                    engine.step(1 / 60, tick=True)
+                img = engine.scene_target.read().astype(np.float64)
+            finally:
+                engine.close()
+            # Una mancha CENTRAL, no la media de lo iluminado. La losa está
+            # centrada en el origen y se inclina sobre él, así que el centro de
+            # la imagen cae siempre en su cara superior — la única cuya normal
+            # es la que este test mide.
+            #
+            # Promediar «los píxeles con brillo > 0» daba 0,9995 a +45°, que es
+            # el resultado contrario al correcto: a ese ángulo la cara superior
+            # queda a cero y el filtro la excluía entera, dejando la media hecha
+            # solo con el canto lateral, que sí está iluminado. El instrumento
+            # medía su propio umbral.
+            c = img[ALTO // 2 - 20 : ALTO // 2 + 20, ANCHO // 2 - 20 : ANCHO // 2 + 20, 0]
+            return float(c.mean())
+
+        # Los tres puntos de la curva `(cosθ − sinθ)/√2`. Con la normal sin
+        # rotar los tres darían el MISMO valor, así que la monotonía es el
+        # discriminante y no la magnitud de ninguno por separado.
+        menos45, cero, mas45 = brillo(-45.0), brillo(0.0), brillo(45.0)
+        assert menos45 > cero > mas45, f"{menos45:.4f} / {cero:.4f} / {mas45:.4f}"
+        assert menos45 - mas45 > 0.3

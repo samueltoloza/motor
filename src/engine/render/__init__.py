@@ -64,7 +64,14 @@ from engine.render.shadow import (
     shadow_wgsl,
 )
 from engine.render.texto import TextOverlayFeature
-from engine.render.vertex import GEOMETRY_LAYOUTS, VERTEX_FLOATS, VERTEX_STRIDE
+from engine.render.transform import ESCALA_POR_OMISION, IDENTIDAD
+from engine.render.vertex import (
+    GEOMETRY_LAYOUTS,
+    LAYOUT_BASE,
+    VERTEX_FLOATS,
+    VERTEX_STRIDE,
+    InstanceLayout,
+)
 
 __all__ = [
     "CURVAS",
@@ -75,8 +82,11 @@ __all__ = [
     "DEFAULT_NORMAL_BIAS",
     "DEFAULT_SHADOW_SIZE",
     "DEFAULT_WHITE",
+    "ESCALA_POR_OMISION",
     "GEOMETRY_LAYOUTS",
     "HDR_FORMATS",
+    "IDENTIDAD",
+    "LAYOUT_BASE",
     "LINEAR_8BIT_FORMATS",
     "LUT_SAMPLES",
     "LUT_SIZE",
@@ -89,6 +99,7 @@ __all__ = [
     "DeclaredPass",
     "FlyCamera",
     "FullscreenPass",
+    "InstanceLayout",
     "InstancedMeshFeature",
     "MaterialError",
     "MaterialTable",

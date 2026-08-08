@@ -349,18 +349,39 @@ class CollisionWorld:
             estaticos_resueltos=est_resueltos,
         )
 
-    def step(self, pos: np.ndarray, *, radio_estatico: float | None = None) -> PhysicsStats:
+    def step(
+        self,
+        pos: np.ndarray,
+        *,
+        radio_estatico: float | None = None,
+        inv_masa: np.ndarray | None = None,
+    ) -> PhysicsStats:
         """Resuelve las colisiones sobre `pos` (n, 3), en su sitio.
 
         Devuelve los contadores del frame. **Léelos**: son lo único que
         distingue esta función de una que no hace nada.
+
+        `inv_masa` es `(n,)` de masas inversas (subsistema 22): la corrección de
+        cada par se reparte `w_i/(w_i+w_j)`, y un cuerpo con `w = 0` no se mueve.
+        Sin él, el reparto es mitad y mitad — que es el caso `w_i = w_j` y por
+        tanto no un caso aparte.
+
+        **Pasar masas fuerza el camino de numpy**, y se dice aquí en vez de
+        degradar en silencio: el kernel nativo del subsistema 17 reparte 50/50
+        dentro del bucle en C y no recibe pesos. La colonia no pasa masas, así
+        que el criterio C1 conserva su camino nativo; un juego que las use paga
+        el precio de numpy y lo sabe.
         """
         n = len(pos)
         if n == 0:
             return PhysicsStats()
         if n > self._cap:
             raise ValueError(f"n={n} supera la capacidad declarada {self._cap}")
-        if self._nativo is not None:
+        if inv_masa is not None:
+            inv_masa = np.asarray(inv_masa, dtype=np.float32)
+            if len(inv_masa) != n:
+                raise ValueError(f"inv_masa de {len(inv_masa)} contra {n} cuerpos")
+        if self._nativo is not None and inv_masa is None:
             return self._step_nativo(pos, radio_estatico=radio_estatico)
         xz = pos[:, ::2]  # vista, no copia: columnas x y z
         self._grid.rebuild(xz)
@@ -406,10 +427,34 @@ class CollisionWorld:
             # instrumento del criterio D.
             resueltos += int(seguro.sum())
             coincidentes += int(len(ci) - seguro.sum())
-            escala = np.zeros_like(dist)
-            np.divide(pen * np.float32(0.5), dist, out=escala, where=seguro)
-            cx = (dx[contacto] * escala).astype(np.float32)
-            cz_ = (dz[contacto] * escala).astype(np.float32)
+            # El reparto de la corrección entre los dos cuerpos del par. Sin
+            # masas es 0,5 y 0,5; con masas es `w/(w_i+w_j)`, que **coincide**
+            # con 0,5 cuando los dos pesan igual — o sea que no son dos caminos
+            # sino uno parametrizado, y por eso el caso sin masas sigue siendo
+            # bit a bit el de antes (el escalar 0,5 se aplica igual).
+            if inv_masa is None:
+                escala = np.zeros_like(dist)
+                np.divide(pen * np.float32(0.5), dist, out=escala, where=seguro)
+                cx = (dx[contacto] * escala).astype(np.float32)
+                cz_ = (dz[contacto] * escala).astype(np.float32)
+                fi = fj = None
+            else:
+                wi = inv_masa[ci]
+                wj = inv_masa[cj]
+                suma = wi + wj
+                # Dos cuerpos inmóviles no se separan: la corrección no tiene a
+                # quién repartirse. Dividir sin esta guarda daría 0/0 y un NaN
+                # que viaja a `pos` y no vuelve — el modo de fallo más caro que
+                # tiene este solver, porque contamina el estado y no lanza.
+                mov = seguro & (suma > np.float32(0.0))
+                unidad = np.zeros_like(dist)
+                np.divide(pen, dist, out=unidad, where=mov)
+                fi = np.zeros_like(dist)
+                fj = np.zeros_like(dist)
+                np.divide(wi, suma, out=fi, where=mov)
+                np.divide(wj, suma, out=fj, where=mov)
+                cx = (dx[contacto] * unidad).astype(np.float32)
+                cz_ = (dz[contacto] * unidad).astype(np.float32)
             acc_x[:] = 0.0
             acc_z[:] = 0.0
             # `np.add.at` **1-D y con los dtypes casados**. Las dos formas malas
@@ -418,10 +463,16 @@ class CollisionWorld:
             # float64 —lo que pasa si un escalar de Python se cuela en el
             # cálculo— cuesta 8,9–40,7×. El `.astype(np.float32)` de arriba no
             # es cosmético: es lo que evita ese factor 40.
-            np.add.at(acc_x, ci, -cx)
-            np.add.at(acc_x, cj, cx)
-            np.add.at(acc_z, ci, -cz_)
-            np.add.at(acc_z, cj, cz_)
+            if fi is None:
+                np.add.at(acc_x, ci, -cx)
+                np.add.at(acc_x, cj, cx)
+                np.add.at(acc_z, ci, -cz_)
+                np.add.at(acc_z, cj, cz_)
+            else:
+                np.add.at(acc_x, ci, (-cx * fi).astype(np.float32))
+                np.add.at(acc_x, cj, (cx * fj).astype(np.float32))
+                np.add.at(acc_z, ci, (-cz_ * fi).astype(np.float32))
+                np.add.at(acc_z, cj, (cz_ * fj).astype(np.float32))
             desp_max = max(desp_max, float(np.abs(acc_x).max()), float(np.abs(acc_z).max()))
             px += acc_x
             pz += acc_z

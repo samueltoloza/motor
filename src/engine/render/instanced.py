@@ -20,9 +20,9 @@ from engine.render.passes import RenderDestination
 from engine.render.pbr import WGSL_BRDF, WGSL_SAMPLING, BrdfLut, PbrParams, wgsl_pbr
 from engine.render.shadow import ShadowMap, shadow_wgsl
 from engine.render.vertex import (
-    GEOMETRY_LAYOUTS,
+    LAYOUT_BASE,
     VERTEX_FLOATS,
-    WGSL_INSTANCE_WORLD,
+    InstanceLayout,
 )
 from engine.rhi import (
     AddressMode,
@@ -90,7 +90,7 @@ def default_light_set() -> LightSet:
 # (una rama del switch por clase) y de la RHI (un binding por clase) a la vez.
 # Escribirlo dos veces es escribirlo mal: el día que MAX_SIZE_CLASSES suba, un
 # switch corto no da error, solo materiales blancos.
-def _shader() -> str:
+def _shader(layout: InstanceLayout = LAYOUT_BASE) -> str:
     bindings = "\n".join(
         f"@group(0) @binding({3 + i}) var albedo{i}: texture_2d_array<f32>;"
         for i in range(MAX_SIZE_CLASSES)
@@ -108,7 +108,10 @@ def _shader() -> str:
     # 1: un pipeline y un layout, no dos caminos de shader que diverjan. El mapa
     # de relleno es de 1×1, así que el coste de tenerlo apagado es un téxel.
     sombra = shadow_wgsl(group=0, binding=SLOT_SHADOW)
-    geometria = WGSL_INSTANCE_WORLD
+    # La geometría de instancia la emite el LAYOUT, no una constante: es lo que
+    # garantiza que el shader declare exactamente los streams que el pipeline
+    # enlaza. Ver `engine.render.vertex.InstanceLayout`.
+    geometria = layout.wgsl()
     # El PBR entra SIEMPRE en el shader, y se apaga con un uniforme. Generar
     # dos programas —uno con PBR y otro sin— sería tener dos caminos que
     # divergen, y el que menos se ejecuta es el que se rompe sin que nadie lo
@@ -151,8 +154,7 @@ struct VSIn {{
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-    @location(3) ipos: vec3f,
-    @location(4) islot: u32,
+{layout.wgsl_campos()}
 }}
 struct VSOut {{
     @builtin(position) clip: vec4f,
@@ -164,7 +166,9 @@ struct VSOut {{
 
 @vertex
 fn vs(in: VSIn) -> VSOut {{
-    let world = instance_world(in.pos, in.ipos);
+    let iquat = {layout.expr_quat()};
+    let iscale = {layout.expr_escala()};
+    let world = instance_world(in.pos, in.ipos, iquat, iscale);
     var out: VSOut;
     out.clip = cam.view_proj * vec4f(world, 1.0);
     out.uv = in.uv;
@@ -172,7 +176,12 @@ fn vs(in: VSIn) -> VSOut {{
     // caída 1/d² evaluada por vértice e interpolada linealmente **no es** 1/d²,
     // y el criterio C10 mide exactamente esa diferencia.
     out.world = world;
-    out.normal = in.normal;
+    // La normal se rota TAMBIÉN. Rotar el vértice y no la normal deja la
+    // iluminación pegada a la orientación original: el objeto gira y su brillo
+    // no, que se lee como «el PBR está mal» y no como «falta rotar la normal».
+    // Con la variante base esto es la identidad bit a bit — la escala 0,5 es
+    // potencia de dos, así que `normalize(n / 0.5)` devuelve `n` exacto.
+    out.normal = instance_normal(in.normal, iquat, iscale);
     out.slot = in.islot;
     return out;
 }}
@@ -292,6 +301,7 @@ class _Grupo:
     __slots__ = (
         "capacity",
         "entidades",
+        "escala_vb",
         "handle",
         "ib",
         "index_count",
@@ -302,6 +312,7 @@ class _Grupo:
         "nombre",
         "pendiente",
         "query",
+        "rot_vb",
         "tables",
         "tag",
         "vb",
@@ -340,6 +351,8 @@ class _Grupo:
         self.query = None
         self.instance_vb = None
         self.material_vb = None
+        self.rot_vb = None
+        self.escala_vb = None
         self.entidades = None
 
 
@@ -391,9 +404,11 @@ class InstancedMeshFeature(RenderFeature):
     __slots__ = (
         "_bind_group",
         "_camera",
+        "_escala_component",
         "_gfx",
         "_grupos",
         "_layout",
+        "_layout_inst",
         "_light_buffer",
         "_material_component",
         "_materials",
@@ -405,6 +420,7 @@ class InstancedMeshFeature(RenderFeature):
         "_pick_entities",
         "_pipeline",
         "_position_component",
+        "_rotacion_component",
         "_shadow_sampler",
         "_shadow_ub",
         "_ub",
@@ -423,6 +439,8 @@ class InstancedMeshFeature(RenderFeature):
         position_component: type,
         *,
         material_component: type | None = None,
+        rotation_component: type | None = None,
+        scale_component: type | None = None,
         materials: MaterialTable | None = None,
         lights: LightSet | None = None,
         shadow: ShadowMap | None = None,
@@ -449,6 +467,19 @@ class InstancedMeshFeature(RenderFeature):
         cambia de dónde sale la luz, no cómo se ve la escena que ya existía. Es
         deliberado: si el fotograma cambiase, las comparaciones contra las
         imágenes de las Fases 5c y 6 dejarían de decir nada.
+
+        ``rotation_component`` es la columna con el cuaternión por instancia
+        —`(n,4)` float32 en ``.xyzw``, convenio `(x,y,z,w)`— y
+        ``scale_component`` la de escala —`(n,3)` en ``.xyz``—. Van en el
+        **mismo query** que la posición por la misma razón que el material: dos
+        queries «iguales» no garantizan el mismo orden de tablas, y una rotación
+        desplazada una fila no lanza — gira el objeto de al lado.
+
+        Declarar una de las dos **cambia el pipeline entero**: el shader de
+        escena, el del mapa de sombras y el del pase de identificadores se
+        generan para esa variante. Sin declararlas, el motor dibuja exactamente
+        lo que dibujaba antes de la Fase 11 —identidad y escala 0,5— y no paga
+        un byte de ancho de banda por streams que nadie usa.
         """
         self._gfx = gfx
         self.lights = lights if lights is not None else default_light_set()
@@ -475,6 +506,12 @@ class InstancedMeshFeature(RenderFeature):
         self._pick_entities = bool(pick_entities)
         self._position_component = position_component
         self._material_component = material_component
+        self._rotacion_component = rotation_component
+        self._escala_component = scale_component
+        self._layout_inst = InstanceLayout(
+            rotacion=rotation_component is not None,
+            escala=scale_component is not None,
+        )
         self._materials = materials
         self._materials_own = materials is None
         self._materials_generation = -1
@@ -498,6 +535,18 @@ class InstancedMeshFeature(RenderFeature):
             if grupo.pendiente is not None:
                 _validar_malla(grupo.pendiente, f"malla estática {nombre}")
             self._grupos.append(grupo)
+
+    @property
+    def instance_layout(self) -> InstanceLayout:
+        """La variante de instancia que esta feature enlaza. **Fija.**
+
+        La publican el pase de sombra y el de identificadores para construir
+        sus pipelines con ella. Es lo que sustituye a la constante compartida
+        que los tres importaban antes de la Fase 11: enlazar cuatro buffers y
+        declarar tres no es un error de validación, es una sombra proyectada
+        desde una geometría sin rotar.
+        """
+        return self._layout_inst
 
     @property
     def mesh_ready(self) -> bool:
@@ -681,8 +730,13 @@ class InstancedMeshFeature(RenderFeature):
         self._rebuild_bind_group()
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
-                shader_wgsl=SHADER,
-                vertex_layouts=GEOMETRY_LAYOUTS,
+                # `SHADER` es la variante base y se conserva como constante
+                # porque hay bancos que la comparan; cuando la escena declara
+                # rotación o escala, el programa se genera para su layout.
+                shader_wgsl=SHADER
+                if self._layout_inst == LAYOUT_BASE
+                else _shader(self._layout_inst),
+                vertex_layouts=self._layout_inst.layouts(),
                 bind_layouts=(self._layout,),
                 color_formats=destino.color_formats,
                 depth=DepthState(),
@@ -698,6 +752,12 @@ class InstancedMeshFeature(RenderFeature):
             componentes = (self._position_component,)
             if self._material_component is not None:
                 componentes += (self._material_component,)
+            # El ORDEN de estos dos importa: `extract` los lee por posición en
+            # la tupla de vistas, y este es el único sitio donde se decide.
+            if self._rotacion_component is not None:
+                componentes += (self._rotacion_component,)
+            if self._escala_component is not None:
+                componentes += (self._escala_component,)
             grupo.query = world.query(*componentes, with_tags=tags, entities=self._pick_entities)
             self._grow(grupo, self._required_capacity(grupo))
 
@@ -767,6 +827,21 @@ class InstancedMeshFeature(RenderFeature):
             usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
             label=f"{grupo.nombre}-instancias-material",
         )
+        # Los streams de transformación solo existen si la escena los declaró.
+        # Crearlos «por si acaso» costaría 28 B por instancia y por frame —781 KB
+        # a 20.000— para dibujar exactamente lo mismo.
+        if self._layout_inst.rotacion:
+            grupo.rot_vb = gfx.create_buffer(
+                size=capacity * 16,
+                usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
+                label=f"{grupo.nombre}-instancias-rot",
+            )
+        if self._layout_inst.escala:
+            grupo.escala_vb = gfx.create_buffer(
+                size=capacity * 12,
+                usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
+                label=f"{grupo.nombre}-instancias-escala",
+            )
         # La tabla de entidades acompaña al buffer: es la traducción
         # «fila del stream → entidad» que el picking necesita para responder
         # con algo que el juego entienda, y crecer una sin la otra dejaría
@@ -886,6 +961,12 @@ class InstancedMeshFeature(RenderFeature):
         instancias = 0
         tablas = 0
         con_material = self._material_component is not None
+        # Los desplazamientos dentro de la tupla de vistas se calculan UNA vez y
+        # aquí, no dentro del bucle de tablas: son fijos desde `build()`, y
+        # recalcularlos por tabla es la clase de coste que a 20.000 instancias
+        # deja de ser gratis.
+        d_rot = int(con_material) + 1
+        d_escala = d_rot + int(self._layout_inst.rotacion)
         for grupo in self._grupos:
             required = self._required_capacity(grupo)
             if required > grupo.capacity:
@@ -910,6 +991,17 @@ class InstancedMeshFeature(RenderFeature):
                     slots = vistas[base + 1].slot
                     gfx.write_buffer(grupo.material_vb, slots, offset=offset * 4)
                     written += slots.nbytes
+                # Cada stream se sube TAL CUAL sale del ECS, sin entrelazar: la
+                # columna ya es contigua y `write_buffer` la toma sin copia. Es
+                # la diferencia medida entre +0,032 ms y +0,134 ms a 5.000.
+                if self._layout_inst.rotacion:
+                    quat = vistas[base + d_rot].xyzw
+                    gfx.write_buffer(grupo.rot_vb, quat, offset=offset * 16)
+                    written += quat.nbytes
+                if self._layout_inst.escala:
+                    esc = vistas[base + d_escala].xyz
+                    gfx.write_buffer(grupo.escala_vb, esc, offset=offset * 12)
+                    written += esc.nbytes
                 offset += n
                 grupo_tablas += 1
             grupo.instances = offset
@@ -981,6 +1073,16 @@ class InstancedMeshFeature(RenderFeature):
             render_pass.set_vertex_buffer(0, grupo.vb)
             render_pass.set_vertex_buffer(1, grupo.instance_vb)
             render_pass.set_vertex_buffer(2, grupo.material_vb)
+            # El MISMO orden que `InstanceLayout.layouts()`: rotación y luego
+            # escala. Los tres pases pasan por aquí, así que un desajuste de
+            # orden sería el mismo desajuste en los tres — que es justo lo que
+            # hace que sea detectable en vez de sutil.
+            siguiente = 3
+            if grupo.rot_vb is not None:
+                render_pass.set_vertex_buffer(siguiente, grupo.rot_vb)
+                siguiente += 1
+            if grupo.escala_vb is not None:
+                render_pass.set_vertex_buffer(siguiente, grupo.escala_vb)
             render_pass.set_index_buffer(grupo.ib, IndexFormat.UINT32)
             render_pass.draw_indexed(grupo.index_count, instances=grupo.instances)
         return len(dibujables)

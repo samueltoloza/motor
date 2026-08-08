@@ -35,7 +35,15 @@ import numpy as np
 from engine.physics.collision import CollisionWorld
 
 RAIZ = Path(__file__).resolve().parent.parent
-FUENTE = RAIZ / "benchmarks" / "s19_colision_nativa" / "colision.c"
+#: El kernel **del motor**, no una copia. Cuando este banco nació, el `.c` vivía
+#: aquí al lado como spike; el commit de U1 lo ascendió a `src/engine/native/` y
+#: dejó esta ruta apuntando a un fichero borrado — el banco moría con
+#: `C1083: No such file or directory` y el número que publicó dejó de ser
+#: reproducible sin que nada avisara. Apuntar al fuente vigente es además lo
+#: correcto: medir una copia mediría otro kernel el día que el motor cambie.
+FUENTE = RAIZ / "src" / "engine" / "native" / "colision.c"
+#: El artefacto del banco sí es propio: compilarlo sobre el del motor lo
+#: bloquearía en Windows si el proceso ya lo tiene cargado.
 DLL = RAIZ / "benchmarks" / "s19_colision_nativa" / "colision.dll"
 
 #: La escala y la configuración EXACTAS del slice.

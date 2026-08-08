@@ -8,8 +8,22 @@ razón por la que la rejilla bajó de capa.
 """
 
 from engine.physics.collision import CollisionWorld, PhysicsStats
+from engine.physics.motion import (
+    DT_CRITERIO,
+    GRAVEDAD,
+    aplicar_impulso,
+    caida_analitica,
+    integrar,
+    masas_a_inversas,
+)
 
 __all__ = [
+    "DT_CRITERIO",
+    "GRAVEDAD",
     "CollisionWorld",
     "PhysicsStats",
+    "aplicar_impulso",
+    "caida_analitica",
+    "integrar",
+    "masas_a_inversas",
 ]
