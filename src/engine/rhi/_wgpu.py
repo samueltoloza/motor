@@ -35,6 +35,7 @@ from engine.rhi.api import (
 from engine.rhi.descriptors import (
     BindGroupLayoutDesc,
     BindingType,
+    BlendMode,
     BufferUsage,
     ComputePipelineDesc,
     GpuTimings,
@@ -88,6 +89,25 @@ _TEXTURE_USAGE_MAP: dict[TextureUsage, int] = {
     TextureUsage.STORAGE: wgpu.TextureUsage.STORAGE_BINDING,
     TextureUsage.COPY_SRC: wgpu.TextureUsage.COPY_SRC,
     TextureUsage.COPY_DST: wgpu.TextureUsage.COPY_DST,
+}
+
+# `None` y no un diccionario «equivalente a opaco»: pasar una mezcla explícita
+# donde antes no había ninguna cambia el pipeline, y el motor tiene once fases de
+# imágenes de referencia que se comparan contra fotogramas concretos.
+_BLEND_MAP: dict[BlendMode, dict | None] = {
+    BlendMode.OPAQUE: None,
+    BlendMode.ALPHA: {
+        "color": {
+            "src_factor": "src-alpha",
+            "dst_factor": "one-minus-src-alpha",
+            "operation": "add",
+        },
+        "alpha": {"src_factor": "one", "dst_factor": "one-minus-src-alpha", "operation": "add"},
+    },
+    BlendMode.ADDITIVE: {
+        "color": {"src_factor": "one", "dst_factor": "one", "operation": "add"},
+        "alpha": {"src_factor": "one", "dst_factor": "one", "operation": "add"},
+    },
 }
 
 _STAGE_MAP: dict[ShaderStage, int] = {
@@ -310,9 +330,47 @@ class WgpuRenderPass(RenderPass):
         self._frame.draws += 1
         self._frame.instances += instances
 
+    def draw_indirect(self, buffer: WgpuBuffer, *, offset: int = 0) -> None:
+        _validar_indirecto(buffer, offset, 16, "draw_indirect")
+        self._native.draw_indirect(buffer.native, offset)
+        self._frame.calls += 1
+        # `draws_indirect`, y **`instances` no se toca**. La CPU no sabe cuántas
+        # instancias se dibujaron —ese es el punto entero— y sumar 1 «por si
+        # acaso» convertiría el contador en una estimación disfrazada de
+        # medición. Un instrumento que inventa es peor que uno que falta.
+        self._frame.draws_indirect += 1
+
+    def draw_indexed_indirect(self, buffer: WgpuBuffer, *, offset: int = 0) -> None:
+        _validar_indirecto(buffer, offset, 20, "draw_indexed_indirect")
+        self._native.draw_indexed_indirect(buffer.native, offset)
+        self._frame.calls += 1
+        self._frame.draws_indirect += 1
+
     def end(self) -> None:
         self._native.end()
         self._frame.calls += 1
+
+
+def _validar_indirecto(buffer: WgpuBuffer, offset: int, bloque: int, quien: str) -> None:
+    """Las tres cosas que WebGPU no perdona y que fallan de forma distinta.
+
+    Sin el flag `INDIRECT` el error viene del validador de wgpu y es legible.
+    Los otros dos no: un `offset` desalineado o un bloque que se sale del buffer
+    **leen los bytes que haya** —o basura— y dibujan una cantidad arbitraria de
+    primitivas. Un millón de instancias por un offset mal puesto cuelga el
+    driver, y el mensaje que llega no menciona el offset.
+    """
+    if BufferUsage.INDIRECT not in buffer.usage:
+        raise RhiValidationError(
+            f"{quien}: el buffer no declara BufferUsage.INDIRECT (declara {buffer.usage})"
+        )
+    if offset < 0 or offset % 4:
+        raise RhiValidationError(f"{quien}: offset={offset} debe ser múltiplo de 4 y no negativo")
+    if offset + bloque > buffer.size:
+        raise RhiValidationError(
+            f"{quien}: el bloque de {bloque} B en offset {offset} se sale de un "
+            f"buffer de {buffer.size} B"
+        )
 
 
 class WgpuComputePass(ComputePass):
@@ -339,6 +397,12 @@ class WgpuComputePass(ComputePass):
             # lee como «el kernel dio cero» en vez de «el kernel no corrió».
             raise RhiValidationError(f"dispatch({x}, {y}, {z}): los grupos deben ser ≥ 1")
         self._native.dispatch_workgroups(x, y, z)
+        self._frame.calls += 1
+        self._frame.dispatches += 1
+
+    def dispatch_indirect(self, buffer: WgpuBuffer, *, offset: int = 0) -> None:
+        _validar_indirecto(buffer, offset, 12, "dispatch_indirect")
+        self._native.dispatch_workgroups_indirect(buffer.native, offset)
         self._frame.calls += 1
         self._frame.dispatches += 1
 
@@ -379,6 +443,7 @@ class WgpuFrame(Frame):
         "creations",
         "dispatches",
         "draws",
+        "draws_indirect",
         "instances",
         "passes",
         "timestamp_overflow",
@@ -402,6 +467,7 @@ class WgpuFrame(Frame):
         self.creations = 0
         self.timestamp_overflow = 0
         self.dispatches = 0
+        self.draws_indirect = 0
 
     @property
     def backbuffer(self) -> BackbufferTarget:
@@ -579,6 +645,7 @@ class WgpuFrame(Frame):
             present_wait_ms=present_wait * 1e3,
             timestamp_overflow=self.timestamp_overflow,
             dispatches=self.dispatches,
+            draws_indirect=self.draws_indirect,
         )
         ctx._end_frame(stats)
         return stats
@@ -932,10 +999,14 @@ class WgpuGraphicsContext(GraphicsContext):
         ]
         fragment = None
         if desc.color_formats:
+            mezcla = _BLEND_MAP[desc.blend]
             fragment = {
                 "module": shader,
                 "entry_point": desc.fs_entry,
-                "targets": [{"format": f.value} for f in desc.color_formats],
+                "targets": [
+                    {"format": f.value} if mezcla is None else {"format": f.value, "blend": mezcla}
+                    for f in desc.color_formats
+                ],
             }
         depth_stencil = None
         if desc.depth is not None:

@@ -153,6 +153,28 @@ class CullMode(enum.Enum):
     BACK = "back"
 
 
+class BlendMode(enum.Enum):
+    """Mezcla del fragmento con el destino. Tres modos, no una ecuación libre.
+
+    La RHI no expone factores y operaciones sueltos a propósito: son seis
+    parámetros cuyas combinaciones válidas son un puñado y cuyas combinaciones
+    inválidas no lanzan —dibujan mal—. Nombrar los tres casos que el motor sabe
+    usar es lo mismo que se hizo con `SamplerDesc` y con `DepthState`.
+
+    - `OPAQUE`: sin mezcla. Es lo que el motor hacía antes de la Fase 11 y sigue
+      siendo el valor por omisión, para que ningún pipeline existente cambie.
+    - `ALPHA`: `src·a + dst·(1−a)`. **Depende del orden de dibujo**, así que
+      exige geometría ordenada por profundidad.
+    - `ADDITIVE`: `src + dst`. Conmutativa, y por eso es la que usan las
+      partículas del subsistema 24, que no están ordenadas y no pueden estarlo
+      sin pagar una ordenación en GPU por frame.
+    """
+
+    OPAQUE = "opaque"
+    ALPHA = "alpha"
+    ADDITIVE = "additive"
+
+
 class CompareFunction(enum.Enum):
     LESS = "less"
     LESS_EQUAL = "less-equal"
@@ -361,6 +383,10 @@ class PipelineDesc:
     depth: DepthState | None = None
     topology: PrimitiveTopology = PrimitiveTopology.TRIANGLE_LIST
     cull: CullMode = CullMode.BACK
+    #: Cómo se combina el fragmento con lo que ya hay. Se aplica a **todos** los
+    #: targets de color, que es lo que el motor necesita hoy; un blend por target
+    #: sería una tupla, y se hará el día que algo lo pida en vez de por si acaso.
+    blend: BlendMode = BlendMode.OPAQUE
     label: str = ""
 
     def __post_init__(self) -> None:
@@ -456,6 +482,13 @@ class RhiFrameStats:
     #: pase y no se lanzó nada», que es la lección literal del criterio B de la
     #: Fase 9 aplicada al subsistema nuevo.
     dispatches: int = 0
+    #: Dibujos **indirectos** del frame, contados aparte de `draws`. Van aparte
+    #: porque de ellos la CPU no sabe cuántas instancias salieron —el buffer de
+    #: argumentos lo escribe la GPU— y por eso tampoco suman a `instances`.
+    #: Mezclarlos con `draws` haría que `instances / draws` dejara de significar
+    #: nada sin avisar; tenerlos como cero cuando el pase sí dibujó sería el
+    #: fallo del criterio B de la Fase 9 otra vez, en el subsistema nuevo.
+    draws_indirect: int = 0
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)

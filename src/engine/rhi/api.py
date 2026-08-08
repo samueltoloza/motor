@@ -209,6 +209,32 @@ class RenderPass(ABC):
     def draw_indexed(self, index_count: int, *, instances: int = 1) -> None: ...
 
     @abstractmethod
+    def draw_indirect(self, buffer: Buffer, *, offset: int = 0) -> None:
+        """Dibuja con los argumentos que hay **en un buffer de la GPU**.
+
+        Subsistema 33 de la Fase 11. Es lo que permite que un compute decida
+        cuántas primitivas se dibujan sin que la CPU lo sepa: sin esto, un
+        sistema de partículas tendría que **traerse el recuento** cada frame, y
+        el proyecto ya midió lo que cuesta un readback bloqueante en el bucle de
+        frame — vacía el anillo de audio (18 de 296 bloques perdidos, Fase 10).
+
+        El buffer lleva cuatro `u32`: `vertex_count`, `instance_count`,
+        `first_vertex`, `first_instance`. `offset` va en bytes y ha de ser
+        múltiplo de 4.
+        """
+
+    @abstractmethod
+    def draw_indexed_indirect(self, buffer: Buffer, *, offset: int = 0) -> None:
+        """Igual, indexado. **Cinco** `u32**, no cuatro: `index_count`,
+        `instance_count`, `first_index`, `base_vertex`, `first_instance`.
+
+        Que sean cinco y no cuatro no es un detalle: escribir el bloque de la
+        versión no indexada en un buffer que se consume indexado no lanza nada
+        —son bytes— y dibuja con un `base_vertex` que en realidad era el
+        `first_instance` de otro. Por eso hay dos métodos y no uno con bandera.
+        """
+
+    @abstractmethod
     def end(self) -> None: ...
 
 
@@ -232,6 +258,16 @@ class ComputePass(ABC):
         techo: `(n + tam - 1) // tam`. Una división entera hacia abajo deja el
         último trozo sin procesar —el sabotaje declarado del criterio C1— y no
         falla: devuelve un resultado que casi está bien.
+        """
+
+    @abstractmethod
+    def dispatch_indirect(self, buffer: Buffer, *, offset: int = 0) -> None:
+        """Lanza los grupos que diga un buffer de la GPU: tres `u32` (x, y, z).
+
+        Cierra el círculo del subsistema 33: un compute que decide cuánto
+        trabajo hay para el siguiente sin pasar por la CPU. Sin él, la cadena
+        «emitir → integrar → dibujar» tendría que romperse en el paso donde el
+        recuento cambia, que es exactamente donde el readback duele.
         """
 
     @abstractmethod

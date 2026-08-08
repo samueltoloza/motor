@@ -1,0 +1,273 @@
+"""Criterio C15 de la Fase 11 — partículas GPU-driven.
+
+C15: 100.000 partículas con emisión, integración y dibujo indirecto, y **cero
+bytes de readback por frame**, con el contador publicado. Sabotaje: traerse el
+recuento a la CPU reproduce el coste del readback y rompe el criterio.
+
+El banco tiene una tensión que hay que declarar: **para comprobar que el sistema
+simula de verdad hay que mirar el recuento alguna vez**, y mirarlo es
+exactamente lo que el criterio prohíbe hacer por frame. Se resuelve con el mismo
+truco que hace honesto al criterio: `vivas_leyendo_la_gpu()` **suma a
+`bytes_readback`**. El test de C15 corre frames sin llamarla y comprueba que el
+contador vale cero; los tests de comportamiento la llaman y aceptan que el
+contador suba. Un instrumento que se cuenta a sí mismo no puede mentir sobre su
+propio coste.
+"""
+
+import numpy as np
+import pytest
+
+from engine.render.particles import BYTES_ARGS, WORKGROUP, ParticleFeature
+from engine.rhi import ColorAttachment, TextureFormat
+
+ANCHO, ALTO = 128, 128
+DT = 1.0 / 60.0
+
+
+def _motor():
+    from engine.core import EngineConfig, GcPolicy, RunMode
+    from engine.platform import WindowConfig
+    from engine.runtime import Engine
+
+    engine = Engine(
+        EngineConfig(app_name="particulas-test", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+        window_config=WindowConfig(title="particulas-test", width=ANCHO, height=ALTO),
+        headless=False,
+    )
+    engine.start(scene=lambda w: None)
+    return engine
+
+
+def _camara_cenital(feature: ParticleFeature) -> None:
+    """Ortográfica desde arriba, con los ejes de billboard explícitos."""
+    from engine.render import look_to, orthographic
+
+    vista = look_to(
+        np.array([0.0, 10.0, 0.0], dtype=np.float32),
+        np.array([0.0, -1.0, 0.0], dtype=np.float32),
+        np.array([0.0, 0.0, -1.0], dtype=np.float32),
+    )
+    proj = orthographic(-8.0, 8.0, -8.0, 8.0, 0.01, 40.0)
+    feature.set_camera(
+        (vista @ proj).astype(np.float32),
+        (0.0, 10.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (0.0, 0.0, -1.0),
+    )
+
+
+def _target(gfx):
+    from engine.render import OffscreenTarget
+
+    return OffscreenTarget(gfx, width=ANCHO, height=ALTO, format=TextureFormat.RGBA8_UNORM)
+
+
+def _sistema(engine, **kwargs) -> tuple[ParticleFeature, object]:
+    from engine.render.passes import RenderDestination
+
+    target = _target(engine.gfx)
+    f = ParticleFeature(engine.gfx, **kwargs)
+    f.build(
+        None,
+        # `depth=None` explícito: el banco dibuja a un target sin profundidad,
+        # y el valor por omisión de `RenderDestination` sí la trae. Con la
+        # profundidad horneada en el pipeline y ausente en el pase, wgpu rechaza
+        # el `set_pipeline` — que es la validación funcionando, no un estorbo.
+        RenderDestination(
+            color_formats=(TextureFormat.RGBA8_UNORM,), depth=None, width=ANCHO, height=ALTO
+        ),
+    )
+    _camara_cenital(f)
+    return f, target
+
+
+def _frame(engine, f: ParticleFeature, target, *, dt: float = DT):
+    """Un frame completo: compute → render. Devuelve (stats, imagen)."""
+    frame = engine.gfx.begin_frame()
+    assert frame is not None
+    f.extract(frame)
+    cp = frame.compute_pass(label="particulas-sim")
+    f.simular(cp, dt)
+    cp.end()
+    rp = frame.render_pass(
+        colors=(ColorAttachment(target=target.texture, clear_value=(0.0, 0.0, 0.0, 1.0)),),
+        label="particulas",
+    )
+    f.render(rp)
+    rp.end()
+    stats = frame.finish()
+    return stats, target.read()
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestC15:
+    def test_cien_mil_particulas_sin_un_byte_de_readback(self) -> None:
+        """El criterio, tal cual: 100.000, 60 frames, `bytes_readback == 0`."""
+        engine = _motor()
+        try:
+            f, target = _sistema(engine, capacidad=100_000, emision_por_segundo=60_000.0)
+            for _ in range(60):
+                stats, img = _frame(engine, f, target)
+            readback = f.bytes_readback
+            pintados = int((img[:, :, 0] > 0.01).sum())
+        finally:
+            engine.close()
+        assert readback == 0, f"{readback} B de readback por frame: C15 suspende"
+        assert stats.draws_indirect == 1, "el dibujo tiene que ser indirecto"
+        assert stats.dispatches == 2, "reiniciar + simular"
+        assert pintados > 0, "60 frames emitiendo y no se pintó una partícula"
+
+    def test_el_sabotaje_de_traer_el_recuento_rompe_el_criterio(self) -> None:
+        """Leer el contador por frame es el sabotaje, y se ve en el contador.
+
+        No se afirma aquí que sea *lento* —eso lo mide el banco S24— sino que
+        **es visible**. Un sabotaje que el instrumento no distingue del camino
+        sano no verifica nada.
+        """
+        engine = _motor()
+        try:
+            f, target = _sistema(engine, capacidad=4096, emision_por_segundo=60_000.0)
+            for _ in range(10):
+                _frame(engine, f, target)
+                f.vivas_leyendo_la_gpu()  # ← el sabotaje
+            readback = f.bytes_readback
+        finally:
+            engine.close()
+        assert readback == 10 * BYTES_ARGS
+        assert readback > 0, "el sabotaje tiene que ser detectable por el propio contador"
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestComportamiento:
+    """Que el sistema simule de verdad. Aquí sí se lee el contador."""
+
+    def test_nace_muerto_y_el_primer_frame_no_pinta_de_la_nada(self) -> None:
+        """Un pozo que naciera vivo pintaría 100.000 partículas en el origen.
+
+        Se comprueba con emisión CERO: sin emitir, la cuenta de vivas tiene que
+        ser 0 en el primer frame y seguirlo estando en el décimo.
+        """
+        engine = _motor()
+        try:
+            f, target = _sistema(engine, capacidad=4096, emision_por_segundo=0.0)
+            _frame(engine, f, target)
+            primero = f.vivas_leyendo_la_gpu()
+            for _ in range(9):
+                _frame(engine, f, target)
+            decimo = f.vivas_leyendo_la_gpu()
+        finally:
+            engine.close()
+        assert primero == 0, f"{primero} partículas vivas sin emitir ninguna"
+        assert decimo == 0
+
+    def test_emite_lo_que_dice_emitir(self) -> None:
+        engine = _motor()
+        try:
+            # 600/s a 1/60 = 10 por frame. Vida larga para que no muera ninguna.
+            f, target = _sistema(
+                engine, capacidad=4096, emision_por_segundo=600.0, vida_inicial=100.0
+            )
+            _frame(engine, f, target)
+            uno = f.vivas_leyendo_la_gpu()
+            for _ in range(4):
+                _frame(engine, f, target)
+            cinco = f.vivas_leyendo_la_gpu()
+        finally:
+            engine.close()
+        assert uno == 10, f"un frame a 10/frame dio {uno}"
+        assert cinco == 50, f"cinco frames a 10/frame dieron {cinco}"
+
+    def test_mueren_cuando_se_les_acaba_la_vida(self) -> None:
+        """Sin muerte, el pozo se llena y el sistema deja de ser un sistema."""
+        engine = _motor()
+        try:
+            f, target = _sistema(
+                engine,
+                capacidad=4096,
+                emision_por_segundo=600.0,
+                vida_inicial=5.0 * DT,  # cinco frames exactos
+            )
+            for _ in range(5):
+                _frame(engine, f, target)
+            pico = f.vivas_leyendo_la_gpu()
+            for _ in range(10):
+                _frame(engine, f, target)
+            meseta = f.vivas_leyendo_la_gpu()
+        finally:
+            engine.close()
+        assert pico > 0
+        # En régimen permanente, vivas ≈ emisión × vida = 10 × 5 = 50. Se acota
+        # en vez de fijarse: la vida se descuenta con el dt en float32 y el
+        # frame de la muerte puede caer a un lado o a otro del límite.
+        assert 30 <= meseta <= 70, f"meseta en {meseta}, se esperaba ~50"
+
+    def test_la_gravedad_las_hace_caer(self) -> None:
+        """La integración existe: con gravedad, la nube baja; sin ella, no.
+
+        Es el par que separa «se emitió» de «se simuló». Un sistema que emite y
+        no integra pinta lo mismo en el frame 1 y en el 30.
+        """
+        engine = _motor()
+        try:
+            f, target = _sistema(
+                engine,
+                capacidad=4096,
+                emision_por_segundo=600.0,
+                vida_inicial=100.0,
+                velocidad_inicial=0.0,
+                gravedad=-20.0,
+            )
+            for _ in range(30):
+                _frame(engine, f, target)
+            con = f.vivas_leyendo_la_gpu()
+            pos = np.frombuffer(
+                engine.gfx.read_buffer(f._pos, size=4096 * 16), dtype=np.float32
+            ).reshape(-1, 4)
+        finally:
+            engine.close()
+        vivas = pos[pos[:, 3] > 0.0]
+        assert con > 0 and len(vivas) > 0
+        # Con v0 = 0 y g = −20, tras la primera emisión toda partícula está por
+        # debajo del origen. La más alta es la recién nacida, en y = 0.
+        assert vivas[:, 1].min() < -0.01, f"la más baja está en y={vivas[:, 1].min()}"
+        assert vivas[:, 1].max() <= 1e-6
+
+    def test_la_division_del_dispatch_va_con_techo(self) -> None:
+        """Una capacidad que NO sea múltiplo del grupo, a propósito.
+
+        Con capacidad múltiplo de 64, la división hacia abajo y la división con
+        techo dan lo mismo y el defecto es indetectable — es literalmente el
+        agujero que la Fase 10 encontró en el criterio C1 con N = 2²⁰. Aquí la
+        capacidad tiene 17 de más para que el último grupo exista.
+        """
+        cap = 4096 + 17
+        engine = _motor()
+        try:
+            f, target = _sistema(
+                engine, capacidad=cap, emision_por_segundo=60_000.0, vida_inicial=100.0
+            )
+            # Emitir MÁS que la capacidad de un frame para que el cursor recorra
+            # el pozo entero y llegue a las últimas ranuras.
+            for _ in range(10):
+                _frame(engine, f, target)
+            vivas = f.vivas_leyendo_la_gpu()
+        finally:
+            engine.close()
+        assert vivas == cap, (
+            f"{vivas} de {cap}: las últimas {cap - vivas} partículas no se simulan, "
+            f"que es exactamente lo que deja una división de dispatch sin techo"
+        )
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestValidacion:
+    def test_una_capacidad_menor_que_un_grupo_se_rechaza(self) -> None:
+        engine = _motor()
+        try:
+            with pytest.raises(ValueError, match="al menos"):
+                ParticleFeature(engine.gfx, capacidad=WORKGROUP - 1)
+        finally:
+            engine.close()
