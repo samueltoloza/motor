@@ -71,11 +71,25 @@ class TestEmpaquetado:
         assert s.data[0, 3] == 0.0
 
     def test_pasarse_de_capacidad_lanza(self) -> None:
-        s = LightSet(capacity=2)
-        s.add(Light())
-        s.add(Light())
+        """Se llena hasta `MAX_LIGHTS` y la siguiente se rechaza.
+
+        Antes esto se probaba con `capacity=2`, que era barato pero medía otra
+        cosa: la capacidad menor no existe desde que la guarda la rechaza —el
+        WGSL declara un array fijo de 16 y una capacidad menor deja el 88 % del
+        array sin respaldo (hallazgo 17 de la revisión)—.
+        """
+        from engine.light import MAX_LIGHTS
+
+        s = LightSet()
+        for _ in range(MAX_LIGHTS):
+            s.add(Light())
         with pytest.raises(ValueError, match="lleno"):
             s.add(Light())
+
+    def test_una_capacidad_menor_que_el_array_del_shader_se_rechaza(self) -> None:
+        """El parámetro prometía un rango [1, 16] del que solo el 16 servía."""
+        with pytest.raises(ValueError, match="array fijo"):
+            LightSet(capacity=2)
 
     def test_una_direccional_sin_direccion_se_rechaza(self) -> None:
         with pytest.raises(ValueError, match="dirección nula"):

@@ -94,8 +94,17 @@ class LightSet:
     __slots__ = ("_count", "_data")
 
     def __init__(self, capacity: int = MAX_LIGHTS, *, ambient=(0.0, 0.0, 0.0)) -> None:
-        if not 1 <= capacity <= MAX_LIGHTS:
-            raise ValueError(f"capacity {capacity} fuera de [1, {MAX_LIGHTS}]")
+        # **Solo `MAX_LIGHTS`.** El WGSL emite un `array<vec4f, 34u>` de tamaño
+        # fijo —544 B—, así que un conjunto de capacidad 1 respalda 64 B y deja
+        # el **88,2 % del array del shader sin memoria detrás**. La guarda vieja
+        # aceptaba [1, 16] y de ese rango solo el 16 servía: prometía un
+        # parámetro que no existe (hallazgo 17 de la revisión). Ocurrencias en
+        # el repo con capacidad distinta: cero, así que esto no rompe a nadie.
+        if capacity != MAX_LIGHTS:
+            raise ValueError(
+                f"capacity {capacity}: el WGSL declara un array fijo de "
+                f"{MAX_LIGHTS} luces y una capacidad menor lo deja sin respaldo"
+            )
         self._data = np.zeros((capacity + 1, FLOATS_PER_LIGHT), dtype=np.float32)
         self._count = 0
         self.ambient = ambient

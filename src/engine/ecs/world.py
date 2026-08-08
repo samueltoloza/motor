@@ -712,6 +712,16 @@ class World:
 
         tablas = []
         for tabla in self._tables.values():
+            # Una tabla **vacía no es contenido**: un arquetipo creado y vaciado
+            # deja una tabla con `count == 0` que no aporta una sola entidad, y
+            # meterla en la foto hacía que el mundo cargado tuviera otra huella
+            # que el guardado —medido: `9f2158d0c0f678e0` contra
+            # `06ea98c03ed4775b` con las diez entidades vivas e idénticas—. El
+            # daño era sobre el oráculo del subcriterio (a) de C5, no sobre el
+            # estado, que es peor: el checksum decía que el mundo era otro
+            # cuando no lo era (hallazgo 12 de la revisión).
+            if not tabla.count:
+                continue
             nombres = tuple(sorted(meta_by_id(cid).qualified_name for cid in tabla.signature))
             columnas = {}
             for cid, campos in tabla.columns.items():

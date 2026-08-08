@@ -128,6 +128,19 @@ class TestComposicion:
 
 
 class TestGuardaDeEtapa:
+    def test_una_pre_escena_no_puede_llamarse_scene_ni_post(self) -> None:
+        """Los dos labels fijos también son labels.
+
+        Una feature PRE-ESCENA llamada `scene` pasaba el compose y reventaba con
+        `RhiValidationError` en el primer frame, ya con el frame abierto. El
+        sitio para negarse es al componer (hallazgo 15 de la revisión).
+        """
+        for label in ("scene", "post"):
+            f = _Falsa(RenderStage.PRE_SCENE)
+            f.pass_label = label
+            with pytest.raises(StageMismatch, match="label"):
+                compose_sequence([f])
+
     def test_dibujar_en_otra_etapa_lanza(self) -> None:
         f = _Falsa(RenderStage.SCENE)
         with pytest.raises(StageMismatch, match="SCENE"):

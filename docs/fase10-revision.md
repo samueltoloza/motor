@@ -225,7 +225,41 @@ Corrección: bajar el marcado de la clase al método.
 | 2 | Ceguera del primer frame | **ARREGLADO** (mismo origen) |
 | 3 | `read_texture_region` devuelve otra columna | **ARREGLADO** |
 | 4 | `executed_passes` sobrevive a un frame que no ocurrió | **ARREGLADO** |
-| 5–24 | El resto | pendientes |
+| 5–23 | El resto | **ARREGLADOS** (2026-08-08, ver abajo) |
+
+## Cierre de los 19 restantes (2026-08-08, antes de abrir la Fase 11)
+
+| # | Hallazgo | Cómo se cerró |
+|---|---|---|
+| 5 | El banco de lectura por región elegía el único `x` alineado | Parametrizado sobre seis `x`, con los del borde |
+| 6 | `read_buffer(size=0)` devolvía el buffer entero | Cero es cero: `memoryview` vacío, con test |
+| 7 | `AccumulateFeature` sin `resize()` | Implementado; recrea destinos y los dos bind groups, y reinicia |
+| 8 | `RaymarchBlit` congelaba el ping-pong | Sigue `source.target` por identidad, **en `render()`** |
+| 9 | `SumReduction` perdía sumandos con workgroup no potencia de dos | Validado en el constructor |
+| 10 | `AudioRing` copiaba fuera del candado | Copia dentro, en `push` y en `pop` |
+| 11 | `hit` y `hit_many` discrepaban en `np.float64` | `hit` castea a float32, como el lote |
+| 12 | Una tabla vacía cambiaba la huella del mundo | `snapshot()` salta las tablas con `count == 0` |
+| 13 | C4 verificaba el dominio contra sus propias constantes | Literales en el banco, ±90° del ADR-0007 |
+| 14 | El test de bordes de la UI usaba z iguales | z distintos: el borde exacto ya discrimina |
+| 15 | `compose_sequence` no comparaba contra `scene`/`post` | El conjunto nace sembrado con los dos |
+| 16 | Un clic fuera de la ventana devolvía el objeto del borde | Guarda de rango en `pick_id` → VACÍO |
+| 17 | `LightSet` aceptaba capacidades sin respaldo en el WGSL | Solo `MAX_LIGHTS`; el resto se rechaza |
+| 18 | Un widget con `z=NaN` se llevaba todos los clics | `isfinite(z)` en `__post_init__` |
+| 19 | Una voz con azimut NaN anulaba la mezcla entera | Finitud comprobada al construir la voz |
+| 20 | C2 publicaba 512 clics y 80 tocaban entidad | Los dos números se cuentan y se publican aparte |
+| 21 | El «< 10⁻¹²°» de C4 era el camino analítico | Publicado 4,06 × 10⁻⁶° y de qué camino sale |
+| 22 | El control nulo de C1 no se reproducía | Publicado 1,608 × 10⁻⁷ = 1,83 eps |
+| 23 | Dos tests sin GPU marcados `gpu+window` | Marcado bajado al método; el jitter, a su propia clase |
+
+Cada arreglo lleva su test, y **cuatro de ellos corrigen a la vez un banco que
+escondía su mutación** (12, 13, 14 y 20): el de `test_serial` vaciaba un
+arquetipo de la misma firma que otro poblado, el de `test_audio` importaba las
+constantes que decía verificar, el de la UI daba z iguales a los widgets
+pegados, y el de C2 sumaba en un solo contador dos criterios distintos.
+
+Las cuatro campañas de mutación se reejecutaron tras los cambios sin
+variación: **19/20** en PBR, **16/20** en sombras, **17/20** en el slice y
+**7/7** en el PBR por material.
 
 **Cómo se arregló el crítico.** La causa raíz no estaba en el picking: el `Engine`
 recorre las features en orden de **registro** para extraer y en orden de **etapa**

@@ -200,6 +200,23 @@ class RaymarchBlit(RenderFeature):
         return 0
 
     def render(self, render_pass: RenderPass) -> None:
+        # La fuente puede **cambiar de textura entre frames**: el acumulador
+        # hace ping-pong entre dos destinos, y capturarla al construir dejaba el
+        # blit clavado en `destinos[0]`, mostrando solo los frames pares
+        # (hallazgo 8 de la revisión).
+        #
+        # Va aquí y **no en `extract`**: el acumulador es PRE-ESCENA y escribe su
+        # muestra durante su propio pase, así que en `extract` —que corre antes
+        # de abrir ningún pase— `target` todavía apunta a la muestra ANTERIOR.
+        # Bindear ahí cambia un parpadeo por otro. Crear un bind group no es una
+        # operación del codificador, así que hacerlo con el pase abierto es
+        # legal; solo hay que hacerlo antes del `draw`.
+        #
+        # Se compara por identidad y solo se rebindea cuando de verdad cambia:
+        # rehacer el grupo cuesta 25,7 µs y aquí casi siempre es el mismo objeto.
+        vigente = self._source.target
+        if vigente is not self._upscale.source:
+            self._upscale.rebind_source(vigente)
         self._upscale.draw(render_pass)
 
 

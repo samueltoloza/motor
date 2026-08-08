@@ -228,6 +228,39 @@ class AccumulateFeature(RenderFeature):
             self._muestreador,
         )
 
+    def resize(self, width: int, height: int) -> None:
+        """La fuente se redimensionó: hay que rehacer destinos y bind groups.
+
+        Sin esto **no salta nada**: las texturas viejas siguen vivas por
+        refcount, el bind group sigue siendo válido y la imagen se queda
+        congelada al tamaño anterior — con `reiniciar()` sin efecto, porque el
+        problema no es la cuenta de muestras sino a qué textura apunta el grupo
+        (hallazgo 7 de la revisión).
+
+        Las medidas del destino salen de la **fuente**, no de los argumentos: el
+        raymarcher dibuja a una fracción del framebuffer, y copiar aquí el
+        tamaño de la ventana acumularía sobre un lienzo del tamaño que no es.
+        """
+        objetivo = self._source.target
+        if objetivo.width == self.destinos[0].width and objetivo.height == self.destinos[0].height:
+            return
+        self.destinos = [
+            OffscreenTarget(
+                self._gfx,
+                width=objetivo.width,
+                height=objetivo.height,
+                format=TextureFormat.RGBA32_FLOAT,
+                label=f"{self.pass_label}-{i}",
+            )
+            for i in range(2)
+        ]
+        self._binds = [self._entradas(0), self._entradas(1)]
+        if self._pass is not None:
+            self._pass.rebind(self._binds[0])
+        # Lo acumulado era de otro tamaño: promediar encima mezclaría dos
+        # imágenes distintas y el rastro duraría hasta la siguiente parada.
+        self.reiniciar()
+
     def reiniciar(self) -> None:
         """Empieza otra acumulación. Se llama al mover la cámara.
 

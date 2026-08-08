@@ -22,7 +22,7 @@ Números medidos en esta máquina:
 | Medida | Valor |
 |---|---|
 | Error del kernel contra numpy en float64 | **1,905 × 10⁻⁷** |
-| Control nulo (dos órdenes de numpy) | **2,381 × 10⁻⁷** = 2,74 eps |
+| Control nulo (dos órdenes de numpy) | **1,608 × 10⁻⁷** = 1,83 eps |
 | Tolerancia declarada del kernel | 1 × 10⁻⁵ |
 | Compute p50 sobre la reducción de identificadores | **2,03 ms** [1,63 … 2,26] |
 | CPU p50 (buffer entero de 1280×720) | **3,58 ms** [3,45 … 5,00] |
@@ -310,6 +310,57 @@ class TestCocienteComputeCpu:
 
 @pytest.mark.window
 @pytest.mark.gpu
+@pytest.mark.window
+@pytest.mark.gpu
+class TestGuardasDelKernel:
+    """Las invariantes que el código documentaba y no imponía."""
+
+    def test_un_workgroup_que_no_es_potencia_de_dos_se_rechaza(self) -> None:
+        """La reducción en árbol divide el paso por dos con división entera.
+
+        Con 96 se perdía un tercio de los sumandos —21.977,23 contra
+        32.903,59—, el dispatch era válido, el kernel no lanzaba y el número
+        salía plausible. El docstring decía «log2(64) = 6 pasos» y documentaba
+        una invariante que nadie imponía (hallazgo 9 de la revisión).
+        """
+        from engine.compute import SumReduction
+
+        engine = _motor()
+        try:
+            for malo in (96, 48, 100, 0):
+                with pytest.raises(ValueError, match="potencia de dos"):
+                    SumReduction(engine.gfx, workgroup=malo)
+            SumReduction(engine.gfx, workgroup=64).grupos == 0  # noqa: B015
+        finally:
+            engine.close()
+
+    def test_leer_cero_bytes_devuelve_cero_bytes(self) -> None:
+        """`size=0` es cero, no «hasta el final del buffer».
+
+        wgpu interpreta el cero como «todo», así que un tamaño **calculado** que
+        salía cero devolvía el buffer entero: datos viejos, plausibles y sin una
+        sola excepción (hallazgo 6).
+        """
+        from engine.rhi import BufferUsage
+
+        engine = _motor()
+        try:
+            gfx = engine.gfx
+            datos = np.arange(16, dtype=np.uint32)
+            buf = gfx.create_buffer(
+                size=datos.nbytes,
+                usage=BufferUsage.STORAGE | BufferUsage.COPY_DST | BufferUsage.COPY_SRC,
+                label="cero",
+            )
+            gfx.write_buffer(buf, datos)
+            assert len(gfx.read_buffer(buf, size=0)) == 0
+            assert len(gfx.read_buffer(buf, offset=8, size=0)) == 0
+            # Y el camino normal sigue leyendo lo que se le pide.
+            assert len(gfx.read_buffer(buf, size=8)) == 8
+        finally:
+            engine.close()
+
+
 class TestLecturaPorRegion:
     """La pieza de L0 que el picking necesita (enmienda E4 del panel)."""
 

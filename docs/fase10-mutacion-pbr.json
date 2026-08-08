@@ -42,7 +42,8 @@
     "estado": "cazada",
     "tests_que_la_cazan": [
       "TestPiezasContraLaAnalitica::test_el_especular_en_el_espejo_vale_lo_que_dice_la_analitica",
-      "TestPiezasContraLaAnalitica::test_un_metal_refleja_mucho_mas_que_un_dielectrico"
+      "TestPiezasContraLaAnalitica::test_un_metal_refleja_mucho_mas_que_un_dielectrico",
+      "TestPbrEnLaEscena::test_dos_materiales_con_rugosidades_distintas_en_un_solo_draw"
     ]
   },
   {

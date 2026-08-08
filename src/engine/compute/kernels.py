@@ -94,6 +94,17 @@ class SumReduction:
     def __init__(self, gfx, *, workgroup: int = WORKGROUP) -> None:
         self._gfx = gfx
         self.workgroup = int(workgroup)
+        # La reducción en árbol divide el paso por dos hasta llegar a cero, y con
+        # división entera un tamaño que no sea potencia de dos **pierde sumandos
+        # en silencio**: medido, w=96 sobre 2¹⁶+17 valores da 21.977,23 contra
+        # 32.903,59, un tercio corto, con el dispatch válido y sin una sola
+        # excepción. El docstring decía «log2(64) = 6 pasos» y documentaba una
+        # invariante que el código no imponía (hallazgo 9 de la revisión).
+        if self.workgroup < 1 or self.workgroup & (self.workgroup - 1):
+            raise ValueError(
+                f"workgroup {self.workgroup} no es potencia de dos: la reducción "
+                f"en árbol perdería sumandos sin avisar"
+            )
         self.grupos = 0
         self._layout = BindGroupLayoutDesc(
             bindings=(

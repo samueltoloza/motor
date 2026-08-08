@@ -214,6 +214,7 @@ class TestCriterioC2:
             comprobados = 0
             desajustes = 0
             intentos = 0
+            sobre_entidad = 0
             while comprobados < CLICS and intentos < CLICS * 20:
                 intentos += 1
                 x = int(rng.integers(0, ANCHO))
@@ -226,12 +227,53 @@ class TestCriterioC2:
                 if esperado == -1:
                     if entidad is not None:
                         desajustes += 1
-                elif entidad is None or por_entidad.get(entidad) != esperado:
-                    desajustes += 1
+                else:
+                    sobre_entidad += 1
+                    if entidad is None or por_entidad.get(entidad) != esperado:
+                        desajustes += 1
         finally:
             engine.close()
         assert comprobados >= 500, f"solo se comprobaron {comprobados} clics"
         assert desajustes == 0, f"{desajustes} desajustes de {comprobados} clics"
+        # Los dos números por separado, porque no miden lo mismo y publicar solo
+        # el total se lee como 512 comprobaciones de identidad. La escena cubre
+        # el 16,19 % de la pantalla, así que de los 512 clics **80 caen sobre una
+        # entidad** y 432 sobre el fondo. Los de fondo no son de relleno —ahí es
+        # donde aparecería un identificador fantasma— pero comprobar identidad y
+        # comprobar ausencia son dos criterios (hallazgo 20 de la revisión).
+        print(
+            f"\nC2: {comprobados} clics comprobados = {sobre_entidad} sobre entidad "
+            f"+ {comprobados - sobre_entidad} sobre fondo, {desajustes} desajustes"
+        )
+        assert sobre_entidad >= 50, (
+            f"solo {sobre_entidad} de {comprobados} clics tocaron una entidad: el "
+            f"criterio de identidad se apoya en muy pocos"
+        )
+
+    def test_un_clic_fuera_de_la_ventana_es_vacio(self) -> None:
+        """Fuera es VACÍO, no «el objeto del borde».
+
+        El kernel acota con `min(x, ancho-1)`, así que sin guarda un clic en
+        x=256, en x=756 y en x=1.000.000 sobre una textura de 256 devolvían
+        **los tres exactamente lo mismo**: el objeto de la última columna. La API
+        no podía distinguir «fuera de la ventana» de «sobre ese objeto», y el
+        otro camino que el criterio C2 compara —`read_ids()`— lanza `IndexError`
+        justo ahí (hallazgo 16 de la revisión).
+        """
+        from engine.picking import VACIO
+
+        engine, _escena_f, picking, _entidades = _escena()
+        try:
+            for _ in range(2):
+                engine.step(1 / 60, tick=True)
+            dentro = picking.pick_id(ANCHO - 1, ALTO // 2)
+            for x, y in ((ANCHO, ALTO // 2), (ANCHO + 500, ALTO // 2), (-1, 0), (0, ALTO)):
+                assert picking.pick_id(x, y) == (VACIO, 0), f"({x}, {y}) no dio VACÍO"
+                assert picking.pick(x, y) is None
+            # Control: el borde válido sigue respondiendo lo que respondía.
+            assert picking.pick_id(ANCHO - 1, ALTO // 2) == dentro
+        finally:
+            engine.close()
 
     def test_el_primer_frame_ya_escribe_identificadores(self) -> None:
         """**Sin calentamiento.** Un solo `step` y el picking tiene que funcionar.

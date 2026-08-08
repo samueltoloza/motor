@@ -6,7 +6,8 @@ el mundo no es la partida. Está medido, localizado y declarado como deuda.
 
 Diseño: [fase10-v2.md](design/fase10-v2.md), enmendado por
 [su panel](design/fase10-v1-panel.md). Revisión adversarial:
-[fase10-revision.md](fase10-revision.md). **590 tests** con `--hardware`.
+[fase10-revision.md](fase10-revision.md), con sus **24 hallazgos cerrados**.
+**636 tests** con `--hardware`.
 
 ---
 
@@ -438,11 +439,13 @@ que lo produce es tan irreproducible como uno sin banda.
    región **y** asincronía con anillo; se entrega la región y el compute, no la
    asincronía. Coste medido de la deuda: encadenar consultas en un frame vacía
    el anillo de audio (18/296 bloques).
-4. **20 hallazgos de la revisión sin corregir**, todos medios y bajos, con su
-   número en el informe de revisión. Entre ellos cuatro guardas que documentan
-   invariantes que el código no impone (`compose_sequence` solo compara
-   PRE-SCENE, `pick_id` fuera de rango, `LightSet.capacity`, potencia de dos en
-   `SumReduction`).
+4. ~~20 hallazgos de la revisión sin corregir.~~ **Pagada** (2026-08-08): los
+   **24 están arreglados**, cada uno con su test
+   ([tabla de cierre](fase10-revision.md#cierre-de-los-19-restantes-2026-08-08-antes-de-abrir-la-fase-11)).
+   Las cuatro guardas que documentaban invariantes que el código no imponía ya
+   las impone: `compose_sequence` compara también contra `scene`/`post`,
+   `pick_id` fuera de rango devuelve VACÍO, `LightSet` solo acepta la capacidad
+   que el WGSL respalda y `SumReduction` exige potencia de dos.
 5. ~~Campañas de mutación pendientes.~~ **Pagada.** Las tres:
    [`test_pbr`](fase10-mutacion-pbr.md) **10/20 → 19/20**,
    [`test_shadow`](fase10-mutacion-shadow.md) **11/20 → 16/20**,
@@ -458,9 +461,11 @@ que lo produce es tan irreproducible como uno sin banda.
    mide es que no sean **ambos** cero. Los valores siguen puestos —quitarlos a
    ciegas sería cambiar un número explicado por otro sin explicar— pero su
    necesidad individual es deuda, no resultado.
-7. **`AccumulateFeature` no tiene `resize()`** y `RaymarchBlit` captura el
-   target una vez: redimensionar con acumulación activa congela la
-   previsualización (hallazgos 7 y 8 de la revisión).
+7. ~~`AccumulateFeature` sin `resize()` y `RaymarchBlit` con el target
+   capturado.~~ **Pagada.** El acumulador recrea destinos y bind groups, y el
+   blit sigue el ping-pong por identidad — **en `render()` y no en `extract()`**,
+   porque el acumulador escribe su muestra durante su propio pase y bindear
+   antes cambiaba un parpadeo por otro.
 
 **Heredada, y sigue viva:** el slice a 20.000 agentes está 6–7× fuera de
 presupuesto de CPU (Fase 6b).
@@ -484,3 +489,28 @@ subsistemas: un criterio con umbral, sabotaje y mutación **sigue sin valer nada
 si el caso elegido hace que el defecto no se note. Las dos últimas son las que
 más enseñan, porque salieron **después** de escribir esa frase, buscándolo a
 propósito, y aun así hubo que ejecutarlo para verlas.
+
+---
+
+## 8. Estado para abrir la Fase 11
+
+La Fase 10 queda **cerrada**: diseño, panel, implementación, revisión con sus 24
+hallazgos corregidos, cuatro campañas de mutación, informe y commits. Lo que
+cruza a la Fase 11 va aquí, con lo que se sabe de cada cosa.
+
+**Deuda pagada desde el informe original:** el contador de frame viaja en la
+partida, las tres campañas de mutación, el PBR por material, y los 19 hallazgos
+medios y bajos que quedaban.
+
+**Lo que cruza, y por qué no se ha arreglado:**
+
+| Qué | Por qué sigue abierto |
+|---|---|
+| **C5(d)**: 15 de 400 agentes divergen tras cargar | Lo que queda es **scratch de módulo del gameplay**, no del motor. Cerrarlo pide que el juego declare su estado, y eso es diseño de gameplay con criterio propio |
+| **Readback asíncrono del picking** (media enmienda E4) | Es un anillo de lecturas en L0 con su propio criterio de latencia. Coste medido de no tenerlo: encadenar consultas en un frame vacía el anillo de audio (18/296 bloques) |
+| **La imagen final no se puede observar** | La RHI no tiene lectura del backbuffer y POST escribe ahí. Un tone mapping leyendo la fuente equivocada es indetectable para el proyecto entero — lo demostró la campaña del slice |
+| **Los dos sesgos de sombra, sin justificar por separado** | Es un **resultado medido**, no un fallo: cada uno solo ya evita el acné. Cambiar los valores a ciegas sería sustituir un número explicado por otro sin explicar |
+| **20.000 agentes fuera de presupuesto de CPU** | Heredado de la Fase 6b, 6–7× por encima. Es trabajo de arquitectura de simulación, no de esta fase |
+
+Los tres primeros son candidatos naturales a criterio de la Fase 11; los dos
+últimos son deuda declarada con su número, que es distinto de deuda olvidada.

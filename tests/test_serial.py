@@ -524,6 +524,42 @@ class TestSnapshot:
         vivas = sum(t.count for t in mundo._tables.values())
         assert foto.entity_count == vivas
 
+    def test_una_tabla_vaciada_no_cambia_la_huella(self) -> None:
+        """Un arquetipo creado y vaciado **no es contenido**.
+
+        Antes lo era: el mundo cargado tenía una tabla vacía menos que el
+        original y el checksum decía que era otro mundo —`9f2158d0c0f678e0`
+        contra `06ea98c03ed4775b`— con las entidades vivas e idénticas. El daño
+        iba sobre el **oráculo** del subcriterio (a) de C5, que es peor que
+        sobre el estado: el instrumento acusaba a un mundo correcto.
+
+        El banco anterior no lo veía porque vaciaba un arquetipo de la **misma
+        firma** que otro poblado, y ahí los dos mundos convergen igual: sexto
+        caso de banco que esconde su propia mutación (hallazgo 12).
+        """
+        poblado = _mundo()
+        referencia = checksum(poblado)
+
+        con_hueco = _mundo()
+        # La tabla vacía se crea por el MISMO camino que la crea `load()`
+        # —`_table_for` sobre una firma nueva— y no con spawn+despawn: eso
+        # movería generaciones y free-list, que sí son estado y sí cuentan. Lo
+        # que se mide aquí es la tabla vacía sola.
+        from engine.ecs.components import _registry_by_name
+
+        firma = frozenset({_registry_by_name["test_serial.Marca"].id})
+        con_hueco._table_for(firma)
+
+        vivas_poblado = sum(t.count for t in poblado._tables.values())
+        vivas_hueco = sum(t.count for t in con_hueco._tables.values())
+        assert vivas_poblado == vivas_hueco, "los dos mundos no tienen el mismo contenido"
+        assert len(con_hueco._tables) > len(poblado._tables), (
+            "el banco no creó ninguna tabla de más: no probaría nada"
+        )
+        assert checksum(con_hueco) == referencia, (
+            "una tabla vacía cambia la huella: el checksum acusa a un mundo correcto"
+        )
+
     def test_es_una_copia_y_no_una_vista(self) -> None:
         """Una foto que cambia cuando el mundo sigue simulando no es una foto:
         comparar «antes y después» compararía el después consigo mismo."""

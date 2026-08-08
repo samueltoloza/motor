@@ -26,7 +26,8 @@ Números medidos en esta máquina (bloque de 256 a 48 kHz = plazo de 5,3333 ms):
 
 | Medida | Valor |
 |---|---|
-| Azimut, peor error sobre 37 puntos de `[−90°, +90°]` | **< 10⁻¹²°** |
+| Azimut **por el búfer**, peor error sobre 37 puntos de `[−90°, +90°]` | **4,06 × 10⁻⁶°** |
+| Azimut por el camino analítico (no es lo que mide el criterio) | 1,42 × 10⁻¹⁴° |
 | Potencia total de la ley sana | **0,000000 dB** de variación |
 | Agujero de potencia de la ley lineal (sabotaje) | **3,0103 dB** |
 | *Underruns* con el motor alimentando | **0 de 226 bloques** (3 corridas) |
@@ -47,8 +48,6 @@ import numpy as np
 import pytest
 
 from engine.audio import (
-    AZIMUT_MAX,
-    AZIMUT_MIN,
     BLOQUE,
     FRECUENCIA,
     AudioRing,
@@ -63,7 +62,14 @@ from engine.audio import (
     tono,
 )
 
-AZIMUTES = np.linspace(AZIMUT_MIN, AZIMUT_MAX, 37)  # cada 5°
+#: El dominio declarado, **como literales y no importado del módulo**. Con las
+#: constantes importadas, cambiar `AZIMUT_MAX` de 90 a 60 dejaba los quince
+#: tests en verde pese a que la ley pasa de L=0,2588/R=0,9659 a L=0/R=1 en el
+#: extremo: el banco verificaba el dominio contra sí mismo (hallazgo 13 de la
+#: revisión). El ADR-0007 declara ±90°, así que ±90° es lo que se escribe aquí.
+ARCO_DECLARADO = (-90.0, 90.0)
+
+AZIMUTES = np.linspace(*ARCO_DECLARADO, 37)  # cada 5°
 PUERTA_GRADOS = 1.0
 PUERTA_POTENCIA_DB = 0.5
 
@@ -116,7 +122,7 @@ class TestCriterioC4Azimut:
         def decodificador_lineal(izquierda, derecha):
             total = np.asarray(izquierda) + np.asarray(derecha)
             t = np.asarray(derecha) / np.maximum(total, 1e-12)
-            return AZIMUT_MIN + t * (AZIMUT_MAX - AZIMUT_MIN)
+            return ARCO_DECLARADO[0] + t * (ARCO_DECLARADO[1] - ARCO_DECLARADO[0])
 
         izquierda, derecha = ganancias_lineales(AZIMUTES)
         propio = decodificador_lineal(izquierda, derecha)
@@ -164,12 +170,37 @@ class TestCriterioC4Azimut:
         canales y una diferencia de amplitud, delante y detrás son el mismo
         sonido.
         """
-        assert azimut_de_bloque(_bloque_de(135.0)) == pytest.approx(AZIMUT_MAX, abs=1e-3)
-        assert azimut_de_bloque(_bloque_de(-135.0)) == pytest.approx(AZIMUT_MIN, abs=1e-3)
+        # Literales: un azimut fuera del arco se acota **al arco declarado**,
+        # y el arco declarado es ±90° por ADR-0007, no lo que diga el módulo.
+        assert azimut_de_bloque(_bloque_de(135.0)) == pytest.approx(90.0, abs=1e-3)
+        assert azimut_de_bloque(_bloque_de(-135.0)) == pytest.approx(-90.0, abs=1e-3)
 
 
 class TestMezcla:
     """El subcriterio aparte, con el contador de voces publicado."""
+
+    def test_una_voz_no_finita_se_rechaza_al_crearla(self) -> None:
+        """`np.clip` **no acota NaN**, así que una sola voz mala se llevaba la
+        mezcla entera: 512 de 512 muestras NaN con nueve voces buenas, y
+        `voces_activas=10`, `push=True`, `pop=True`, `underruns=0`. Silencio
+        absoluto sin que un contador lo dijera (hallazgo 19 de la revisión).
+
+        Se rechaza en la puerta y no se sanea por dentro: un azimut NaN es un
+        error de quien coloca la voz, y taparlo lo deja vivo.
+        """
+        onda = tono(440.0, BLOQUE)
+        for malo in (float("nan"), float("inf"), float("-inf")):
+            with pytest.raises(ValueError, match="no-finito"):
+                Voice(onda, azimut=malo)
+            with pytest.raises(ValueError, match="no-finito"):
+                Voice(onda, ganancia=malo)
+
+        # Control: nueve voces buenas y una mala ya no pueden convivir, pero las
+        # nueve buenas solas mezclan sin un solo NaN.
+        mezclador = Mixer()
+        for i in range(9):
+            mezclador.add(Voice(onda, azimut=float(i * 10 - 40), ganancia=0.1))
+        assert np.all(np.isfinite(mezclador.mezclar()))
 
     def test_dos_voces_no_se_pueden_desmezclar(self) -> None:
         """Y por eso el azimut se mide con una sola.

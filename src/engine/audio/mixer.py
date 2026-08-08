@@ -66,8 +66,18 @@ class Voice:
         self.onda = np.ascontiguousarray(onda, dtype=np.float32).reshape(-1)
         if self.onda.size == 0:
             raise ValueError("una voz sin muestras no es una voz")
+        # Finitud comprobada en la puerta: `np.clip` **no acota NaN**, así que
+        # una sola voz con azimut NaN se llevaba la mezcla entera por delante
+        # —medido: 512 de 512 muestras NaN con nueve voces buenas— con
+        # `voces_activas=10`, `push=True`, `pop=True` y `underruns=0`. Silencio
+        # absoluto sin que un solo contador lo delatara (hallazgo 19).
         self.azimut = float(azimut)
         self.ganancia = float(ganancia)
+        if not np.isfinite(self.azimut) or not np.isfinite(self.ganancia):
+            raise ValueError(
+                f"voz con azimut {azimut} y ganancia {ganancia}: un no-finito "
+                f"contamina la mezcla entera y ningún contador lo dice"
+            )
         self.bucle = bool(bucle)
         self.posicion = 0
         self.viva = True
@@ -128,12 +138,19 @@ class AudioRing:
         sobrescribir sonaría a chasquido igual que un hueco. El productor
         simplemente no adelanta trabajo que no cabe.
         """
+        # La copia va **dentro** del candado. Fuera, el productor escribía la
+        # ranura mientras el consumidor la leía tras dar la vuelta al anillo:
+        # medido, 4 de 79.053 bloques (0,0051 %) con muestras de dos escrituras
+        # distintas —un chasquido—, y hasta 0,27 % amplificando el régimen. En
+        # el patrón real de la Fase 10 la tasa medida es cero, pero cero medido
+        # no es cero garantizado, y el candado cuesta microsegundos en un hilo
+        # que no es de tiempo real (hallazgo 10 de la revisión).
         with self._candado:
             if self._escritos - self._leidos >= self.profundidad:
                 return False
             indice = self._escritos % self.profundidad
+            self._bloques[indice] = datos
             self._escritos += 1
-        self._bloques[indice] = datos
         return True
 
     def pop(self, salida: np.ndarray) -> bool:
@@ -148,8 +165,8 @@ class AudioRing:
                 salida[:] = 0.0
                 return False
             indice = self._leidos % self.profundidad
+            salida[:] = self._bloques[indice]
             self._leidos += 1
-        salida[:] = self._bloques[indice]
         return True
 
 

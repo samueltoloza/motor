@@ -275,5 +275,29 @@ class Upscale:
         """Re-bindea tras un redimensionado del origen."""
         self._pass.rebind(((self._source.texture, TextureViewDesc()), self._sampler))
 
+    @property
+    def source(self) -> OffscreenTarget:
+        return self._source
+
+    def rebind_source(self, source: OffscreenTarget) -> None:
+        """Apunta a OTRA textura del mismo formato.
+
+        Lo pide el ping-pong del acumulador: su `target` alterna entre dos
+        texturas y quien capture una al construir se queda mirando la que toca
+        los frames pares. Medido sobre la previsualización: RMSE contra el
+        acumulado vigente del **105,9 %** a una muestra, 14,3 % a tres y 0,54 %
+        a 65 — un parpadeo que no lanza nada (hallazgo 8 de la revisión).
+
+        El formato tiene que coincidir: el layout declara el `sample_type` y el
+        tipo de sampler, y cambiarlo exigiría otro pipeline.
+        """
+        if source.format is not self._source.format:
+            raise ValueError(
+                f"rebind_source de {self._source.format} a {source.format}: el "
+                f"layout declara el tipo de muestreo y no se puede cambiar"
+            )
+        self._source = source
+        self.resync()
+
     def draw(self, render_pass: RenderPass) -> None:
         self._pass.draw(render_pass)

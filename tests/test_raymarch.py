@@ -364,6 +364,28 @@ class TestRadioDeSombra:
         )
 
 
+class TestJitter:
+    """La secuencia de sub-píxel, que es **aritmética y no necesita adaptador**.
+
+    Vive en su propia clase por eso: estaba dentro de `TestAcumulacion`, marcada
+    `gpu+window` a nivel de clase, así que el CI por omisión se la saltaba sin
+    que nadie lo hubiera decidido — cobertura que existe y no corre (hallazgo 23
+    de la revisión).
+    """
+
+    def test_el_jitter_cubre_el_pixel_sin_repetirse(self) -> None:
+        """Halton (2, 3), no ruido: baja discrepancia desde las primeras
+        muestras. Con ruido blanco, 16 muestras dejan huecos y grumos."""
+        from engine.render.raymarch import jitter_halton
+
+        puntos = np.array([jitter_halton(i) for i in range(64)])
+        assert puntos.min() >= -0.5 and puntos.max() <= 0.5
+        assert len(np.unique(puntos, axis=0)) == 64, "la secuencia se repite"
+        # Baja discrepancia: cada cuadrante recibe entre 12 y 20 de 64 muestras.
+        cuadrantes = np.histogram2d(puntos[:, 0], puntos[:, 1], bins=2)[0]
+        assert cuadrantes.min() >= 12, f"reparto desigual entre cuadrantes: {cuadrantes}"
+
+
 @pytest.mark.window
 @pytest.mark.gpu
 class TestAcumulacion:
@@ -438,17 +460,67 @@ class TestAcumulacion:
             "la primera muestra no sale intacta: el peso no es 1/(n+1)"
         )
 
-    def test_el_jitter_cubre_el_pixel_sin_repetirse(self) -> None:
-        """Halton (2, 3), no ruido: baja discrepancia desde las primeras
-        muestras. Con ruido blanco, 16 muestras dejan huecos y grumos."""
-        from engine.render.raymarch import jitter_halton
+    def test_el_blit_sigue_el_ping_pong_del_acumulador(self) -> None:
+        """La previsualización tiene que mostrar el acumulado **vigente**.
 
-        puntos = np.array([jitter_halton(i) for i in range(64)])
-        assert puntos.min() >= -0.5 and puntos.max() <= 0.5
-        assert len(np.unique(puntos, axis=0)) == 64, "la secuencia se repite"
-        # Baja discrepancia: cada cuadrante recibe entre 12 y 20 de 64 muestras.
-        cuadrantes = np.histogram2d(puntos[:, 0], puntos[:, 1], bins=2)[0]
-        assert cuadrantes.min() >= 12, f"reparto desigual entre cuadrantes: {cuadrantes}"
+        El blit capturaba el `OffscreenTarget` al construirse, y el acumulador
+        alterna entre dos: quedaba clavado en `destinos[0]`, o sea mostrando los
+        frames pares. Medido antes del arreglo, RMSE contra el vigente en % de
+        su media: **105,9 % a una muestra**, 14,3 % a tres, 0,54 % a 65. Un
+        parpadeo que no lanza nada (hallazgo 8 de la revisión).
+        """
+        from games.gargantua.cine import Cine, _motor
+
+        engine = _motor(320, 180, ventana=(320, 180))
+        try:
+            escena = Cine(engine, ancho=320, alto=180, pasos=64, phi_max=4.8 * np.pi)
+            engine.start(scene=lambda w: None)
+            vistos = []
+            for _ in range(4):
+                escena.avanzar(1 / 60, congelar=True)
+                engine.step(1 / 60, tick=True)
+                vistos.append(escena.blit._upscale.source is escena.acumulador.target)
+            # Y que de verdad alterna: si los dos destinos fueran el mismo
+            # objeto, seguir al vigente sería gratis y el test no probaría nada.
+            alterna = escena.acumulador.destinos[0] is not escena.acumulador.destinos[1]
+        finally:
+            engine.close()
+        assert alterna, "el acumulador no hace ping-pong: el test no probaría nada"
+        assert all(vistos), f"el blit dejó de mirar el acumulado vigente: {vistos}"
+
+    def test_el_acumulador_se_redimensiona_con_su_fuente(self) -> None:
+        """Sin `resize()` no salta nada y la imagen se congela.
+
+        Las texturas viejas siguen vivas por refcount y el bind group sigue
+        siendo válido, así que redimensionar la ventana con acumulación activa
+        dejaba la previsualización clavada al tamaño anterior — y `reiniciar()`
+        no lo arreglaba, porque el problema no era la cuenta de muestras
+        (hallazgo 7 de la revisión).
+        """
+        from games.gargantua.cine import Cine, _motor
+
+        engine = _motor(320, 180, ventana=(320, 180))
+        try:
+            escena = Cine(engine, ancho=320, alto=180, pasos=64, phi_max=4.8 * np.pi)
+            engine.start(scene=lambda w: None)
+            for _ in range(3):
+                escena.avanzar(1 / 60, congelar=True)
+                engine.step(1 / 60, tick=True)
+            antes = escena.acumulador.destinos[0].width
+            assert escena.acumulador.muestras == 3
+
+            escena.raymarch.resize(640, 360)
+            escena.acumulador.resize(640, 360)
+            fuente = escena.raymarch.target
+            destinos = escena.acumulador.destinos
+        finally:
+            engine.close()
+        assert destinos[0].width != antes, "los destinos no cambiaron de tamaño"
+        assert (destinos[0].width, destinos[0].height) == (fuente.width, fuente.height), (
+            f"el acumulado quedó a {destinos[0].width}×{destinos[0].height} y la "
+            f"fuente está a {fuente.width}×{fuente.height}"
+        )
+        assert destinos[0].texture is not destinos[1].texture
 
     def test_reiniciar_vuelve_a_una_muestra(self) -> None:
         """Es lo que hace al mover la cámara: sin reinicio, se promedian

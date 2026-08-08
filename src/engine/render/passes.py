@@ -185,7 +185,11 @@ def compose_sequence(
     post = [f for f in features if f.stage is RenderStage.POST]
 
     steps: list[SequenceStep] = []
-    seen: set[str] = set()
+    # Sembrado con los dos labels fijos: una feature PRE-ESCENA que se llame
+    # `scene` o `post` pasaba el compose y reventaba con `RhiValidationError` en
+    # el primer frame, ya con el frame abierto. Ruidoso, pero el sitio para
+    # negarse es aquí (hallazgo 15 de la revisión).
+    seen: set[str] = {scene_label, post_label}
     for feature in pre:
         label = getattr(feature, "pass_label", None) or type(feature).__name__.lower()
         if label in seen:

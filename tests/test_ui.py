@@ -261,20 +261,57 @@ class TestResolucion:
     def test_los_bordes_no_se_solapan_consigo_mismos(self) -> None:
         """Intervalo semiabierto `[x, x+ancho)`: dos widgets pegados no
         comparten la columna de píxeles del borde."""
+        # Los z son DISTINTOS a propósito. Con z iguales gana el registrado más
+        # tarde, o sea `der`, que es la misma respuesta que da un `<=` roto: la
+        # mutación del intervalo semiabierto pasaba el banco entero. Con `izq`
+        # por encima, el borde exacto solo cae en `der` si la comparación es
+        # estricta (hallazgo 14 de la revisión).
         ui = Ui(
             [
-                Widget(x=0, y=0, ancho=10, alto=10, comando="izq"),
-                Widget(x=10, y=0, ancho=10, alto=10, comando="der"),
+                Widget(x=0, y=0, ancho=10, alto=10, z=9.0, comando="izq"),
+                Widget(x=10, y=0, ancho=10, alto=10, z=0.0, comando="der"),
             ]
         )
         assert ui.click(9.999, 5) == "izq"
         assert ui.click(10.0, 5) == "der"
 
+    def test_hit_y_hit_many_resuelven_igual_en_float64(self) -> None:
+        """Las dos rutas son la misma resolución, y el tipo no puede cambiarla.
 
-@pytest.mark.window
-@pytest.mark.gpu
+        Medido antes del arreglo: **59,77 %** de discrepancia con `np.float64` y
+        0,00 % con `float` de Python — el único tipo que el banco pasaba
+        (hallazgo 11). El caso mínimo es un widget en x=0,1: `hit` decía NADA y
+        `hit_many` decía 0.
+        """
+        ui = Ui([Widget(x=0.1, y=0.0, ancho=10.0, alto=10.0, comando="uno")])
+        assert ui.hit(np.float64(0.1), np.float64(0.5)) == 0
+        assert int(ui.hit_many([[0.1, 0.5]])[0]) == 0
+
+        rng = np.random.default_rng(5)
+        puntos = rng.uniform(-1.0, 12.0, (2000, 2)).astype(np.float64)
+        uno = np.array([ui.hit(float(px), float(py)) for px, py in puntos])
+        lote = ui.hit_many(puntos)
+        assert np.array_equal(uno, lote), (
+            f"{int(np.count_nonzero(uno != lote))} de {len(puntos)} puntos se "
+            f"resuelven distinto según por qué API entren"
+        )
+
+    def test_un_widget_con_z_no_finito_se_rechaza(self) -> None:
+        """Un `z` NaN se llevaba **todos** los clics, en los dos órdenes de
+        registro probados, sin lanzar nada (hallazgo 18)."""
+        with pytest.raises(ValueError, match="z"):
+            Widget(x=0, y=0, ancho=10, alto=10, z=float("nan"))
+        with pytest.raises(ValueError, match="z"):
+            Widget(x=0, y=0, ancho=10, alto=10, z=float("inf"))
+
+
 class TestDibujo:
-    """La mitad visible: el mismo orden que resuelve es el que pinta."""
+    """La mitad visible: el mismo orden que resuelve es el que pinta.
+
+    Los marcadores van **por método** y no por clase: agrupar por clase dejaba
+    fuera del CI por omisión un test que no necesita adaptador ninguno, y eso no
+    era una decisión declarada sino un efecto colateral (hallazgo 23).
+    """
 
     def test_se_dibuja_en_orden_de_z_creciente(self) -> None:
         from engine.ui.feature import dibujar
@@ -302,6 +339,8 @@ class TestDibujo:
         assert overlay.rects[0][0] == 1.0
         assert overlay.rects[1][0] == 0.0
 
+    @pytest.mark.window
+    @pytest.mark.gpu
     def test_el_overlay_real_acepta_lo_que_la_ui_le_pide(self) -> None:
         """Contra el `TextOverlayFeature` de verdad, no contra un doble: un
         doble solo demuestra que la UI llama a los métodos que el doble tiene."""

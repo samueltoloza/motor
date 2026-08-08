@@ -1297,6 +1297,12 @@ class WgpuGraphicsContext(GraphicsContext):
             raise RhiValidationError(
                 f"read_buffer fuera de rango: offset {offset} + size {size} > {total}"
             )
+        if size == 0:
+            # wgpu interpreta `size=0` como «hasta el final del buffer», así que
+            # un tamaño **calculado** que sale cero devolvía el buffer entero:
+            # datos viejos, plausibles y sin una sola excepción. Aquí cero es
+            # cero (hallazgo 6 de la revisión de la Fase 10).
+            return memoryview(b"")
         if BufferUsage.COPY_SRC not in buffer.usage:
             # wgpu lo rechazaría con un mensaje sobre usages; aquí se dice qué
             # hay que cambiar y dónde.

@@ -306,6 +306,15 @@ class PickingFeature(RenderFeature):
         del subsistema (el panel lo pidió como enmienda E4 y aquí se entrega la
         mitad: región y compute sí, asincronía no).
         """
+        # Fuera de la textura es VACÍO, no «lo que haya en el borde». El kernel
+        # acota con `min(params.x, dims.x-1u)`, así que sin esta guarda un clic
+        # en x=256, x=756 o x=1.000.000 sobre una textura de 256 devolvía **los
+        # tres exactamente el mismo objeto**: el del borde. La API no podía
+        # distinguir «fuera de la ventana» de «sobre ese objeto», y los dos
+        # caminos que compara el criterio C2 discrepaban justo ahí —`read_ids()`
+        # lanza `IndexError` en el mismo punto— (hallazgo 16 de la revisión).
+        if not (0 <= x < self.ancho and 0 <= y < self.alto):
+            return VACIO, 0
         self._pick.apuntar(x, y, radio=radio)
         frame = self._gfx.begin_frame()
         if frame is None:

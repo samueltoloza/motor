@@ -20,6 +20,7 @@ desempate declarado: **a igual z gana el registrado más tarde**, que es el
 convenio de «lo último que se dibuja está encima».
 """
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -48,6 +49,12 @@ class Widget:
     def __post_init__(self) -> None:
         if self.ancho <= 0 or self.alto <= 0:
             raise ValueError(f"widget {self.comando!r} con tamaño {self.ancho}×{self.alto}")
+        # Un `z` no finito se lleva TODOS los clics: `argmax` sobre `-inf`
+        # rellenado da siempre el NaN, así que ni el z declarado ni el orden de
+        # registro deciden nada —lo contrario de lo que promete `hit`—. Medido:
+        # 2 de 2 órdenes de registro devuelven el widget NaN (hallazgo 18).
+        if not math.isfinite(self.z):
+            raise ValueError(f"widget {self.comando!r} con z {self.z}: el orden dejaría de existir")
 
     def contiene(self, x: float, y: float) -> bool:
         return self.x <= x < self.x + self.ancho and self.y <= y < self.y + self.alto
@@ -106,6 +113,14 @@ class Ui:
         """
         if not self.widgets:
             return NADA
+        # El mismo float32 que usa `hit_many`. Sin esto, las dos rutas
+        # discrepaban en el **59,77 %** de los puntos cuando las coordenadas
+        # llegaban en `np.float64` —el borde x=0,1 redondea a un lado en 32 bits
+        # y al otro en 64—, y el docstring vendía `hit_many` como la misma
+        # resolución en lote. El banco pasaba `float` de Python, el único tipo
+        # con el que las dos coincidían (hallazgo 11 de la revisión).
+        x = float(np.float32(x))
+        y = float(np.float32(y))
         dentro = (
             (self._x <= x)
             & (x < self._x + self._ancho)
