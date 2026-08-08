@@ -495,3 +495,149 @@ def test_el_control_del_test_de_frontera() -> None:
     """
     fuente = (RAIZ / "src" / "engine" / "native" / "__init__.py").read_text(encoding="utf-8")
     assert "import ctypes" in fuente
+
+
+# --- C8 y C9: `asignar_objetivos` y la consulta `nearest` --------------------
+
+
+@requiere_nativo
+class TestNearestNativo:
+    """El subsistema 20: el 72,9–83,8 % de `asignar_objetivos`, en C.
+
+    C9 exige **identidad exacta** de los índices, no cercanía: son enteros y la
+    consulta es determinista. Un «casi» aquí significaría que dos agentes eligen
+    recursos distintos según por qué camino entre la consulta, y eso cambia la
+    partida sin cambiar ningún número que nadie mire.
+    """
+
+    @staticmethod
+    def _caso(n: int, m: int, rings: int, semilla: int = 11):
+        from engine.spatial import SpatialGrid
+
+        rng = np.random.default_rng(semilla)
+        grid = SpatialGrid(
+            origin=(-LADO - 10, -LADO - 10),
+            extent=(2 * (LADO + 10), 2 * (LADO + 10)),
+            cell_size=9.8,
+        )
+        objetivos = rng.uniform(-LADO, LADO, (m, 3)).astype(np.float32)
+        grid.rebuild(objetivos[:, ::2])
+        consultas = rng.uniform(-LADO, LADO, (n, 3)).astype(np.float32)
+        libre = rng.random(m) > 0.3
+        return grid, consultas, objetivos, libre, rings
+
+    @staticmethod
+    def _por_los_dos_caminos(grid, consultas, objetivos, libre, rings):
+        """Resuelve por el camino nativo y por el de numpy, y devuelve ambos.
+
+        El de numpy se fuerza inutilizando el envoltorio, no borrando la
+        biblioteca: así los dos caminos corren en el mismo proceso, sobre los
+        mismos datos y en la misma corrida.
+        """
+        from engine.native import vecino
+
+        n = len(consultas)
+        salida_c = np.empty(n, dtype=np.int32)
+        grid.nearest(consultas[:, ::2], objetivos[:, ::2], libre=libre, rings=rings, out=salida_c)
+        real = vecino.nearest
+        vecino.nearest = lambda *a, **k: False
+        try:
+            salida_np = np.empty(n, dtype=np.int32)
+            grid.nearest(
+                consultas[:, ::2], objetivos[:, ::2], libre=libre, rings=rings, out=salida_np
+            )
+        finally:
+            vecino.nearest = real
+        return salida_c, salida_np
+
+    @pytest.mark.parametrize(
+        ("n", "m", "rings", "espera_fallback"),
+        [(500, 200, 1, True), (5000, 2000, 2, False), (300, 50, 1, True)],
+    )
+    def test_los_indices_son_identicos(
+        self, n: int, m: int, rings: int, espera_fallback: bool
+    ) -> None:
+        """**Identidad exacta**, incluidos los `-1` de «sin candidato».
+
+        El caso (300, 50) está elegido para que MUCHAS consultas se queden sin
+        candidato —170 de 300 medidas—: un kernel que devolviera 0 en vez de −1
+        pasaría un test donde siempre hay recurso cerca, y dejaría al 16 % de los
+        agentes eligiendo el recurso 0 en silencio.
+        """
+        caso = self._caso(n, m, rings)
+        salida_c, salida_np = self._por_los_dos_caminos(*caso)
+        distintos = int(np.count_nonzero(salida_c != salida_np))
+        assert distintos == 0, f"{distintos} de {n} índices difieren"
+        # Cada caso declara si debe ejercitar el fallback: sin esto, un caso
+        # denso donde siempre hay recurso cerca «cubriría» el −1 sin tocarlo.
+        hubo_fallback = bool((salida_np < 0).any())
+        assert hubo_fallback == espera_fallback, (
+            f"fallback={hubo_fallback}, esperado {espera_fallback}: el caso no "
+            f"mide lo que dice medir"
+        )
+
+    def test_el_kernel_respeta_la_mascara_de_libres(self) -> None:
+        """Un objetivo ocupado no puede salir elegido. Nunca."""
+        grid, consultas, objetivos, libre, rings = self._caso(2000, 500, 2)
+        salida, _ = self._por_los_dos_caminos(grid, consultas, objetivos, libre, rings)
+        elegidos = salida[salida >= 0]
+        assert len(elegidos) > 0
+        assert bool(libre[elegidos].all()), "se eligió un objetivo ocupado"
+
+    def test_sabotaje_el_empate_lo_gana_el_primero(self) -> None:
+        """**El sabotaje de C9**: la regla de desempate.
+
+        numpy compara `distancias < mejor` —estricto— así que en un empate gana
+        el candidato que se visita antes. Un `<=` en el kernel devolvería el
+        último, y el resultado seguiría siendo «un recurso a la misma distancia»:
+        plausible, distinto, y con la partida cambiada.
+
+        Se construye el empate a mano: objetivos simétricos respecto de cada
+        consulta. Si los dos caminos coinciden aquí, la regla está clavada.
+        """
+        from engine.spatial import SpatialGrid
+
+        grid = SpatialGrid(origin=(-50.0, -50.0), extent=(100.0, 100.0), cell_size=10.0)
+        # Cuatro objetivos equidistantes del origen: empate a cuatro bandas.
+        objetivos = np.array(
+            [[3.0, 0.0, 0.0], [-3.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 0.0, -3.0]],
+            dtype=np.float32,
+        )
+        grid.rebuild(objetivos[:, ::2])
+        consultas = np.zeros((16, 3), dtype=np.float32)
+        libre = np.ones(4, dtype=bool)
+        salida_c, salida_np = self._por_los_dos_caminos(grid, consultas, objetivos, libre, 1)
+        assert np.array_equal(salida_c, salida_np), (
+            f"con empate exacto los caminos difieren: {salida_c[:4]} contra {salida_np[:4]}"
+        )
+        # Y el empate se resuelve igual para todas las consultas idénticas.
+        assert len(set(salida_c.tolist())) == 1, "el desempate no es determinista"
+
+    def test_el_envoltorio_se_niega_en_vez_de_leer_mal(self) -> None:
+        """Si el stride o el dtype no son los que el kernel asume, cae a numpy.
+
+        Negarse es la mitad del valor del envoltorio: hacerse cargo a medias
+        devolvería índices plausibles calculados sobre memoria mal interpretada.
+        """
+        from engine.native import vecino
+        from engine.spatial import SpatialGrid
+
+        grid = SpatialGrid(origin=(-50.0, -50.0), extent=(100.0, 100.0), cell_size=10.0)
+        objetivos = np.zeros((4, 3), dtype=np.float32)
+        grid.rebuild(objetivos[:, ::2])
+        salida = np.empty(2, dtype=np.int32)
+        kw = {"libre": None, "rings": 1, "salida": salida}
+
+        # float64 en vez de float32
+        assert not vecino.nearest(grid, np.zeros((2, 2), dtype=np.float64), objetivos[:, ::2], **kw)
+        # tres columnas en vez de dos
+        assert not vecino.nearest(grid, np.zeros((2, 3), dtype=np.float32), objetivos[:, ::2], **kw)
+        # salida de otro dtype
+        assert not vecino.nearest(
+            grid,
+            np.zeros((2, 2), dtype=np.float32),
+            objetivos[:, ::2],
+            libre=None,
+            rings=1,
+            salida=np.empty(2, dtype=np.int64),
+        )

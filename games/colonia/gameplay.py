@@ -314,6 +314,49 @@ def grid() -> SpatialGrid:
 # Instrumento del FALLBACK que el diseño obliga a declarar: cuántos agentes
 # pidieron objetivo y se quedaron sin candidato. Sin contarlo, una celda mal
 # dimensionada deja agentes parados en silencio — el panel midió un 16,16 %.
+# --- Perfil interno de `asignar_objetivos` (subsistema 19 de la Fase 11) ------
+#
+# El sistema es el **56 % del presupuesto** y nadie sabía de qué estaba hecho: el
+# panel de la fase lo midió por fuera (4,31 ms) y dejó explícitamente sin medir
+# su reparto interno, que es justo lo que decide si se puede bajar.
+#
+# El instrumento vive DENTRO del sistema real y no en una réplica: una réplica
+# mediría la réplica. Apagado por omisión cuesta una comparación booleana por
+# marca —seis por frame—, y el banco publica ese sobrecoste en vez de suponerlo.
+_PERFIL: dict[str, float] = {}
+_PERFIL_ACTIVO = False
+_PERFIL_ULTIMO = 0.0
+
+
+def perfil_activar(activo: bool = True) -> None:
+    """Enciende o apaga el perfil interno. **Solo para bancos.**"""
+    global _PERFIL_ACTIVO, _PERFIL_ULTIMO
+    _PERFIL_ACTIVO = bool(activo)
+    _PERFIL.clear()
+    _PERFIL_ULTIMO = time.perf_counter()
+
+
+def perfil_leer() -> dict[str, float]:
+    """Los segundos acumulados por partida desde el último `perfil_activar`."""
+    return dict(_PERFIL)
+
+
+def _marca_inicio() -> None:
+    global _PERFIL_ULTIMO
+    if _PERFIL_ACTIVO:
+        _PERFIL_ULTIMO = time.perf_counter()
+
+
+def _marca(nombre: str) -> None:
+    """Anota el tiempo desde la marca anterior. No-op con el perfil apagado."""
+    global _PERFIL_ULTIMO
+    if not _PERFIL_ACTIVO:
+        return
+    ahora = time.perf_counter()
+    _PERFIL[nombre] = _PERFIL.get(nombre, 0.0) + (ahora - _PERFIL_ULTIMO)
+    _PERFIL_ULTIMO = ahora
+
+
 _pedidos = 0
 _sin_candidato = 0
 
@@ -343,6 +386,7 @@ def asignar_objetivos(ctx) -> None:
     resuelve con `np.unique`, que devuelve el primer índice de cada valor — o
     sea, un ganador por recurso, sin bucle por agente.
     """
+    _marca_inicio()
     agentes = list(ctx.queries[0])
     recursos = list(ctx.queries[1])
     if not agentes or not recursos:
@@ -362,6 +406,7 @@ def asignar_objetivos(ctx) -> None:
     n = len(ag.accion)
     if n == 0:
         return
+    _marca("preludio")
 
     # El índice se reconstruye amortizado, no cada frame: su coste es O(celdas)
     # y reconstruirlo entero cada frame domina el frame (66–83 %).
@@ -374,6 +419,7 @@ def asignar_objetivos(ctx) -> None:
     # se re-ejecuta y la rejilla vuelve a nacer sin construir.
     if _grid.generation == 0 or int(ctx.frame) % _RECONSTRUIR_CADA == 0:
         _grid.rebuild(pos_rec.xyz[:, ::2])
+    _marca("rejilla")
 
     # El destino se **re-deriva** de la reserva cada frame en vez de fiarse del
     # buffer. `_destinos` es estado de módulo y `importlib.reload` lo pone a
@@ -384,6 +430,7 @@ def asignar_objetivos(ctx) -> None:
     con_objetivo = ag.objetivo != SIN_OBJETIVO
     if con_objetivo.any():
         _destinos[:n][con_objetivo] = pos_rec.xyz[ag.objetivo[con_objetivo].astype(np.int64)]
+    _marca("rederivar_destinos")
 
     # **Solo la rebanada de este frame.** Sin esto, todos los agentes sin
     # destino consultan la rejilla en todos los frames: medido, 10,04 ms de sim
@@ -394,6 +441,7 @@ def asignar_objetivos(ctx) -> None:
     quiere[rebanada] = True
     quiere &= (ag.objetivo == SIN_OBJETIVO) & (ag.accion != DEPOSITAR) & (ag.accion != DESCANSAR)
     filas = np.flatnonzero(quiere)
+    _marca("rebanada")
     if len(filas):
         libre = rec.plazas > 0
         elegidos = _grid.nearest(
@@ -403,6 +451,7 @@ def asignar_objetivos(ctx) -> None:
             rings=RINGS,
             out=_elegidos[: len(filas)],
         )
+        _marca("nearest")
         global _pedidos, _sin_candidato
         _pedidos += len(filas)
         encontrados = elegidos >= 0
@@ -420,8 +469,10 @@ def asignar_objetivos(ctx) -> None:
             ag.objetivo[ganadores] = premios.astype(np.uint32)
             rec.plazas[premios] -= 1
             _destinos[ganadores] = pos_rec.xyz[premios]
+        _marca("desempate")
         if len(fallidos):
             _vagar(pos_ag.xyz, fallidos, int(ctx.frame))
+        _marca("vagar")
 
     # Los que van a depositar tienen el almacén por destino.
     depositando = ag.accion == DEPOSITAR
@@ -436,6 +487,7 @@ def asignar_objetivos(ctx) -> None:
             sueltan = ag.objetivo[con_reserva].astype(np.int64)
             np.add.at(rec.plazas, sueltan, 1)
         ag.objetivo[depositando] = SIN_OBJETIVO
+    _marca("depositar")
 
 
 def _vagar(pos: np.ndarray, filas: np.ndarray, frame: int) -> None:

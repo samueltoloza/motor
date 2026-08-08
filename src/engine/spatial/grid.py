@@ -253,6 +253,20 @@ class SpatialGrid:
                 f"{len(objetivos_xz)}: llama a `rebuild` antes de consultar"
             )
 
+        # --- Nivel C: el mismo recorrido, sin materializar candidatos -------
+        #
+        # Es el 72,9-83,8 % de `asignar_objetivos` medido en el subsistema 19, y
+        # ese sistema es el 56 % del presupuesto del frame. El envoltorio se
+        # NIEGA si no puede garantizar la equivalencia (dtype, forma o stride
+        # inesperados) y entonces se sigue por aquí: el camino de numpy es la
+        # referencia contra la que el criterio C9 compara índice a índice.
+        from engine.native import vecino as _vecino
+
+        if _vecino.nearest(
+            self, consultas_xz, objetivos_xz, libre=libre, rings=rings, salida=salida
+        ):
+            return salida
+
         mejor = np.full(n, np.inf, dtype=np.float32)
         cx = ((consultas_xz[:, 0] - self.origin[0]) / self.cell_size).astype(np.int32)
         cz = ((consultas_xz[:, 1] - self.origin[1]) / self.cell_size).astype(np.int32)

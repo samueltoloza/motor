@@ -25,7 +25,10 @@ import time
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
-FUENTES = (RAIZ / "src" / "engine" / "native" / "colision.c",)
+FUENTES = (
+    RAIZ / "src" / "engine" / "native" / "colision.c",
+    RAIZ / "src" / "engine" / "native" / "nearest.c",
+)
 DESTINO = RAIZ / "src" / "engine" / "native" / "motor_native.dll"
 
 #: Flags, con su justificación. Cambiarlos exige cambiar este comentario.
