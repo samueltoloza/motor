@@ -169,6 +169,268 @@ def _horno(gfx, lut: BrdfLut, *, n_dot_v: float = 1.0, compensar: bool = True) -
     return destino.read().astype(np.float64)
 
 
+WGSL_SONDA_CABECERA = """
+struct Sonda { a: vec4f, b: vec4f }
+@group(0) @binding(3) var<uniform> sonda: Sonda;
+"""
+
+
+def _sonda(gfx, lut: BrdfLut, cuerpo: str, params) -> np.ndarray:
+    """Evalúa un trozo de BRDF sobre un barrido de 256 puntos.
+
+    El horno blanco mide **energía integrada**, y hay defectos que la energía no
+    ve: la campaña de mutación lo enseñó con números —la NDF sin el cuadrado del
+    denominador y `alpha = rugosidad` en vez de rugosidad² sobreviven al horno
+    entero, porque el muestreo por importancia cancela la D—. Esta sonda evalúa
+    las funciones **de una en una** contra su valor analítico, que es lo que el
+    horno no puede hacer.
+    """
+    from engine.render import FullscreenPass, OffscreenTarget
+    from engine.rhi import (
+        Binding,
+        BindingType,
+        BufferUsage,
+        ShaderStage,
+        TextureFormat,
+        TextureViewDesc,
+    )
+
+    destino = OffscreenTarget(
+        gfx, width=ANCHO, height=ALTO, format=TextureFormat.RGBA32_FLOAT, label="sonda"
+    )
+    datos = np.zeros(8, dtype=np.float32)
+    datos[: len(params)] = params
+    ub = gfx.create_buffer(
+        size=datos.nbytes, usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST, label="sonda"
+    )
+    gfx.write_buffer(ub, datos)
+    pase = FullscreenPass(
+        gfx,
+        fragment_wgsl=(
+            WGSL_SAMPLING + WGSL_BRDF + wgsl_pbr(group=0, binding=1) + WGSL_SONDA_CABECERA + cuerpo
+        ),
+        bindings=(
+            *lut.bindings(1),
+            Binding(slot=3, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.FRAGMENT),
+        ),
+        entries=((lut.texture, TextureViewDesc()), lut.sampler, ub),
+        color_format=TextureFormat.RGBA32_FLOAT,
+        label="sonda",
+    )
+    frame = gfx.begin_frame()
+    assert frame is not None
+    rp = frame.render_pass(colors=(destino.attachment(),), label="sonda")
+    pase.draw(rp)
+    rp.end()
+    frame.finish()
+    return destino.read().astype(np.float64)[0]
+
+
+def _t() -> np.ndarray:
+    """El parámetro del barrido, igual que lo calcula el shader."""
+    return (np.arange(ANCHO, dtype=np.float64) + 0.5) / ANCHO
+
+
+@pytest.mark.window
+@pytest.mark.gpu
+class TestPiezasContraLaAnalitica:
+    """Cada función del BRDF contra su valor cerrado. **Lo que el horno no ve.**
+
+    Nace de la campaña de mutación sobre este mismo fichero: con solo el horno y
+    la escena, 10 de 20 mutaciones plausibles sobrevivían. Estas cuatro sondas
+    matan a cinco de ellas, y las que quedan vivas están justificadas por
+    construcción (§ informe).
+    """
+
+    def test_fresnel_sigue_la_ley_de_schlick(self) -> None:
+        """`F = F0 + (1−F0)(1−VdotH)⁵`, con F0 = 0,04.
+
+        **Con F0 = 1 esta función devuelve 1 pase lo que pase**, así que el horno
+        —que es blanco perfecto por definición— no puede ver el exponente. Es
+        exactamente la mutación «pow 4 en vez de pow 5», que sobrevivía al banco
+        entero.
+        """
+        cuerpo = """
+@fragment
+fn fs(in: VSOut) -> @location(0) vec4f {
+  let v_dot_h = clamp(in.uv.x * 0.5 + 0.5, 0.0, 1.0);
+  let f = fresnel_schlick(vec3f(sonda.a.x), v_dot_h);
+  return vec4f(f.r, v_dot_h, 0.0, 1.0);
+}
+"""
+        engine = _motor()
+        try:
+            lut = BrdfLut(engine.gfx)
+            img = _sonda(engine.gfx, lut, cuerpo, [0.04])
+        finally:
+            engine.close()
+        v_dot_h = img[:, 1]
+        esperado = 0.04 + 0.96 * (1.0 - v_dot_h) ** 5.0
+        error = float(np.max(np.abs(img[:, 0] - esperado)))
+        assert error < 1e-4, f"Schlick se desvía {error:.6f} de su ley"
+
+    def test_el_especular_en_el_espejo_vale_lo_que_dice_la_analitica(self) -> None:
+        """Con `n = v = l` el especular se cierra: `0,25 / (π·α²)`.
+
+        Sale de sustituir NdotH = VdotH = 1 en las tres piezas: D = 1/(π·α²),
+        la visibilidad correlacionada vale 0,25 y Fresnel con F0 = 1 vale 1.
+
+        Este es el único punto del banco que ve **la convención de rugosidad**:
+        con `alpha = roughness` en vez de `roughness²` el valor cambia por r², y
+        el horno no se entera porque el muestreo por importancia cancela la D.
+        """
+        cuerpo = """
+@fragment
+fn fs(in: VSOut) -> @location(0) vec4f {
+  let t = clamp(in.uv.x * 0.5 + 0.5, 0.0, 1.0);
+  let roughness = mix(sonda.a.x, sonda.a.y, t);
+  let n = vec3f(0.0, 0.0, 1.0);
+  let s = specular_ggx(n, n, n, vec3f(1.0), roughness);
+  return vec4f(s.r, roughness, 0.0, 1.0);
+}
+"""
+        engine = _motor()
+        try:
+            lut = BrdfLut(engine.gfx)
+            img = _sonda(engine.gfx, lut, cuerpo, [0.3, 1.0])
+        finally:
+            engine.close()
+        roughness = img[:, 1]
+        alpha = np.maximum(roughness * roughness, 1e-3)
+        esperado = 0.25 / (np.pi * alpha * alpha)
+        rel = float(np.max(np.abs(img[:, 0] - esperado) / esperado))
+        assert rel < 0.01, f"el especular en el espejo se desvía {rel * 100:.3f} %"
+
+    def test_un_metal_no_tiene_difuso(self) -> None:
+        """`kd = (1 − F0)(1 − metalicidad)`: a metalicidad 1 el difuso es CERO.
+
+        Se mide fuera del lóbulo especular —rugosidad 0,05 y la luz a 60° de la
+        normal, donde la D es despreciable—, así que lo que quede es difuso y
+        nada más. **Con albedo blanco esto sería infalsable**: `(1 − F0)` ya vale
+        0 cuando F0 = albedo = 1, y la mutación que borra el factor `(1 −
+        metalicidad)` pasaba desapercibida. Por eso el albedo aquí es 0,2.
+        """
+        cuerpo = """
+@fragment
+fn fs(in: VSOut) -> @location(0) vec4f {
+  let n = vec3f(0.0, 0.0, 1.0);
+  let v = n;
+  let l = normalize(vec3f(0.8660254, 0.0, 0.5));  // 60° de la normal
+  let c = pbr_shade(n, v, l, vec3f(sonda.a.w), vec3f(sonda.a.x), sonda.a.y, sonda.a.z);
+  return vec4f(c.r, 0.0, 0.0, 1.0);
+}
+"""
+        engine = _motor()
+        try:
+            lut = BrdfLut(engine.gfx)
+            metal = _sonda(engine.gfx, lut, cuerpo, [0.2, 1.0, 0.05, 10.0])[0, 0]
+            dielectrico = _sonda(engine.gfx, lut, cuerpo, [0.2, 0.0, 0.05, 10.0])[0, 0]
+        finally:
+            engine.close()
+        # El dieléctrico SÍ tiene difuso: es el brazo que demuestra que la sonda
+        # está mirando donde dice mirar y no a un pixel apagado.
+        assert dielectrico > 0.3, f"el dieléctrico tampoco ilumina ({dielectrico:.4f}): sonda ciega"
+        assert metal < 0.02, f"un metal devuelve {metal:.4f} fuera del lóbulo: eso es difuso"
+
+    def test_el_coseno_no_se_aplica_dos_veces(self) -> None:
+        """`irradiance` ya trae el coseno, así que el sombreado no lo repite.
+
+        Con la MISMA irradiancia y dos direcciones de luz distintas, un difuso
+        tiene que dar lo mismo. Si el sombreado multiplica otra vez por NdotL, el
+        cociente entre las dos direcciones se convierte en su cociente de
+        cosenos: 0,95/0,30 = **3,17×**.
+        """
+        cuerpo = """
+@fragment
+fn fs(in: VSOut) -> @location(0) vec4f {
+  let n = vec3f(0.0, 0.0, 1.0);
+  let v = n;
+  let n_dot_l = sonda.b.x;
+  let l = vec3f(sqrt(max(1.0 - n_dot_l * n_dot_l, 0.0)), 0.0, n_dot_l);
+  let c = pbr_shade(n, v, l, vec3f(sonda.a.w), vec3f(sonda.a.x), sonda.a.y, sonda.a.z);
+  return vec4f(c.r, 0.0, 0.0, 1.0);
+}
+"""
+        engine = _motor()
+        try:
+            lut = BrdfLut(engine.gfx)
+            alto = _sonda(engine.gfx, lut, cuerpo, [1.0, 0.0, 1.0, 1.0, 0.95])[0, 0]
+            bajo = _sonda(engine.gfx, lut, cuerpo, [1.0, 0.0, 1.0, 1.0, 0.30])[0, 0]
+        finally:
+            engine.close()
+        assert bajo > 0.05, f"la sonda no ilumina ({bajo:.4f}): el cociente no significaría nada"
+        cociente = alto / bajo
+        assert cociente < 1.5, (
+            f"cambiar la dirección de la luz con la misma irradiancia multiplica "
+            f"el resultado por {cociente:.3f}: el coseno se está aplicando dos veces"
+        )
+
+    def test_un_metal_refleja_mucho_mas_que_un_dielectrico(self) -> None:
+        """F0 metálico = albedo; F0 dieléctrico = 0,04. **25× de diferencia.**
+
+        Es lo que pone del derecho el `mix(0.04, albedo, metallic)`: con los
+        argumentos cambiados, el metal se comporta como dieléctrico y el
+        cociente se invierte.
+        """
+        cuerpo = """
+@fragment
+fn fs(in: VSOut) -> @location(0) vec4f {
+  let n = vec3f(0.0, 0.0, 1.0);
+  let c = pbr_shade(n, n, n, vec3f(sonda.a.w), vec3f(sonda.a.x), sonda.a.y, sonda.a.z);
+  return vec4f(c.r, 0.0, 0.0, 1.0);
+}
+"""
+        engine = _motor()
+        try:
+            lut = BrdfLut(engine.gfx)
+            metal = _sonda(engine.gfx, lut, cuerpo, [1.0, 1.0, 0.5, 1.0])[0, 0]
+            dielectrico = _sonda(engine.gfx, lut, cuerpo, [1.0, 0.0, 0.5, 1.0])[0, 0]
+        finally:
+            engine.close()
+        assert metal > 2.0 * dielectrico, (
+            f"el metal ({metal:.4f}) no refleja más que el dieléctrico "
+            f"({dielectrico:.4f}): F0 está del revés"
+        )
+
+
+class TestParamsDeMaterial:
+    """`PbrParams`, que es CPU pura y no necesita adaptador."""
+
+    def test_el_empaquetado_coincide_con_el_struct_del_shader(self) -> None:
+        """El orden de `pack()` contra el `struct PbrParams` de WGSL.
+
+        Nadie compara estas dos cosas en tiempo de ejecución: si el orden se
+        cruza, la metalicidad entra por la rugosidad y el motor dibuja algo
+        plausible, más liso o más rugoso, sin un solo error. La mutación que
+        intercambia los dos campos sobrevivía al banco entero.
+        """
+        import re
+        from pathlib import Path
+
+        from engine.render.pbr import PbrParams
+
+        fuente = Path("src/engine/render/instanced.py").read_text(encoding="utf-8")
+        bloque = re.search(r"struct PbrParams \{\{(.*?)\}\}", fuente, re.S)
+        assert bloque is not None, "no se encontró el struct PbrParams en el shader"
+        campos = re.findall(r"(\w+)\s*:\s*f32", bloque.group(1))
+        assert campos[:2] == ["metallic", "roughness"], (
+            f"el shader espera {campos[:2]} y `pack()` escribe metallic, roughness"
+        )
+        empaquetado = PbrParams(metallic=1.0, roughness=0.25).pack()
+        assert empaquetado[0] == pytest.approx(1.0)
+        assert empaquetado[1] == pytest.approx(0.25)
+
+    @pytest.mark.parametrize(
+        ("metallic", "roughness"),
+        [(-0.1, 0.5), (1.1, 0.5), (0.5, -0.1), (0.5, 1.1)],
+    )
+    def test_rechaza_valores_fuera_de_rango(self, metallic: float, roughness: float) -> None:
+        from engine.render.pbr import PbrParams
+
+        with pytest.raises(ValueError):
+            PbrParams(metallic=metallic, roughness=roughness)
+
+
 class TestTabla:
     """La tabla sola, antes de usarla para nada."""
 
@@ -203,6 +465,37 @@ class TestTabla:
         rugoso = e_ss[LUT_SIZE - 1, LUT_SIZE - 1]  # rugosidad 1, incidencia normal
         assert liso > 0.99, f"a rugosidad 0 la pérdida debería ser despreciable y E_ss={liso:.4f}"
         assert rugoso < 0.5, f"a rugosidad 1 debería perderse la mitad larga y E_ss={rugoso:.4f}"
+
+    @pytest.mark.window
+    @pytest.mark.gpu
+    def test_el_reparto_A_B_de_la_split_sum_es_real(self) -> None:
+        """Los dos canales por separado, no solo su suma.
+
+        **Hoy nadie consume A y B por separado**: la compensación usa `A + B`, y
+        eso hace que el reparto sea invisible para todo lo demás. Medido: anular
+        el término de Fresnel del reparto mueve cada canal hasta **0,9488** y la
+        suma **0,000488** —un ulp de F16—, así que el horno, la escena y el
+        criterio entero pasan igual con el reparto destruido.
+
+        Que hoy no se use no lo hace opcional: el día que llegue IBL con F0 ≠ 1,
+        A y B se consumen separados y el defecto aparecería entonces, lejos de
+        aquí. Esto lo ancla ahora.
+        """
+        engine = _motor()
+        try:
+            tabla = BrdfLut(engine.gfx).read()
+        finally:
+            engine.close()
+        a, b = tabla[:, :, 0], tabla[:, :, 1]
+        assert b.max() > 0.01, f"el canal B (sesgo de Fresnel) es plano a {b.max():.6f}"
+        # B es el peso de `(1−VdotH)⁵`, que crece hacia el rasante. La fila es
+        # rugosidad media; la columna 0 es NdotV rasante y la última, normal.
+        fila = LUT_SIZE // 2
+        assert b[fila, 0] > 5.0 * b[fila, -1], (
+            f"B no crece hacia el rasante ({b[fila, 0]:.5f} contra {b[fila, -1]:.5f}): "
+            f"el reparto no sigue a Fresnel"
+        )
+        assert a.min() >= 0.0 and b.min() >= 0.0
 
     def test_las_muestras_por_punto_cumplen_el_criterio(self) -> None:
         assert LUT_SAMPLES >= 1024

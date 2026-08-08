@@ -1,0 +1,180 @@
+[
+  {
+    "id": "M01-ndf-sin-cuadrado",
+    "descripcion": "la NDF con el denominador sin elevar al cuadrado",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPiezasContraLaAnalitica::test_el_especular_en_el_espejo_vale_lo_que_dice_la_analitica",
+      "TestPiezasContraLaAnalitica::test_un_metal_refleja_mucho_mas_que_un_dielectrico"
+    ]
+  },
+  {
+    "id": "M02-vis-doble",
+    "descripcion": "la visibilidad de Smith sin el 1/2 (el clásico dividir dos veces)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPiezasContraLaAnalitica::test_el_especular_en_el_espejo_vale_lo_que_dice_la_analitica",
+      "TestTabla::test_la_energia_de_un_rebote_nunca_pasa_de_uno",
+      "TestTabla::test_pierde_energia_donde_la_teoria_dice",
+      "TestCriterioC7::test_sabotaje_sin_compensacion_multirebote"
+    ]
+  },
+  {
+    "id": "M03-vis-transpuesta",
+    "descripcion": "Smith con NdotV y NdotL intercambiados en un término",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestTabla::test_la_energia_de_un_rebote_nunca_pasa_de_uno",
+      "TestCriterioC7::test_sabotaje_sin_compensacion_multirebote"
+    ]
+  },
+  {
+    "id": "M04-fresnel-pow4",
+    "descripcion": "Schlick con exponente 4 en vez de 5",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPiezasContraLaAnalitica::test_fresnel_sigue_la_ley_de_schlick"
+    ]
+  },
+  {
+    "id": "M05-alpha-lineal",
+    "descripcion": "alpha = rugosidad en vez de rugosidad² (convención glTF perdida)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPiezasContraLaAnalitica::test_el_especular_en_el_espejo_vale_lo_que_dice_la_analitica",
+      "TestPiezasContraLaAnalitica::test_un_metal_refleja_mucho_mas_que_un_dielectrico"
+    ]
+  },
+  {
+    "id": "M06-lut-sin-cuatro",
+    "descripcion": "el peso de importancia de la tabla sin el factor 4",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestTabla::test_pierde_energia_donde_la_teoria_dice",
+      "TestCriterioC7::test_el_horno_blanco_conserva_la_energia",
+      "TestCriterioC7::test_sabotaje_sin_compensacion_multirebote"
+    ]
+  },
+  {
+    "id": "M07-lut-split-sin-fresnel",
+    "descripcion": "el reparto A/B de la split-sum sin el término de Fresnel",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestTabla::test_el_reparto_A_B_de_la_split_sum_es_real"
+    ]
+  },
+  {
+    "id": "M08-lut-v-invertida",
+    "descripcion": "la V del muestreo de la tabla invertida (el defecto real de la fase)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC7::test_el_horno_blanco_conserva_la_energia",
+      "TestCriterioC7::test_sabotaje_sin_compensacion_multirebote"
+    ]
+  },
+  {
+    "id": "M09-sin-compensacion",
+    "descripcion": "la compensación multi-rebote devuelta como identidad",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC7::test_el_horno_blanco_conserva_la_energia",
+      "TestCriterioC7::test_sabotaje_sin_compensacion_multirebote"
+    ]
+  },
+  {
+    "id": "M10-coseno-cuadrado",
+    "descripcion": "el coseno aplicado dos veces en el sombreado",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPiezasContraLaAnalitica::test_el_coseno_no_se_aplica_dos_veces"
+    ]
+  },
+  {
+    "id": "M11-f0-mix-invertido",
+    "descripcion": "el mix de F0 con los argumentos cambiados (metal ↔ dieléctrico)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPiezasContraLaAnalitica::test_un_metal_refleja_mucho_mas_que_un_dielectrico"
+    ]
+  },
+  {
+    "id": "M12-kd-sin-metal",
+    "descripcion": "difuso que no se apaga en un metal",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPiezasContraLaAnalitica::test_un_metal_no_tiene_difuso"
+    ]
+  },
+  {
+    "id": "M13-lut-64",
+    "descripcion": "la tabla a 64² (el tamaño que el barrido descartó por 2,83 %)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC7::test_el_horno_blanco_conserva_la_energia",
+      "TestCriterioC7::test_sabotaje_sin_compensacion_multirebote"
+    ]
+  },
+  {
+    "id": "M14-lut-muestras-256",
+    "descripcion": "la tabla con 256 muestras por téxel en vez de 2.048",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestTabla::test_las_muestras_por_punto_cumplen_el_criterio"
+    ]
+  },
+  {
+    "id": "M15-sampler-nearest",
+    "descripcion": "la tabla muestreada sin filtrado bilineal",
+    "estado": "sobrevive",
+    "tests_que_la_cazan": []
+  },
+  {
+    "id": "M16-sampler-repeat",
+    "descripcion": "los bordes de la tabla repitiendo en vez de fijar",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC7::test_el_horno_blanco_conserva_la_energia",
+      "TestCriterioC7::test_sabotaje_sin_compensacion_multirebote"
+    ]
+  },
+  {
+    "id": "M17-importancia-sin-invertir",
+    "descripcion": "el muestreo por importancia con xi.y sin invertir",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestTabla::test_la_energia_de_un_rebote_nunca_pasa_de_uno",
+      "TestTabla::test_pierde_energia_donde_la_teoria_dice",
+      "TestCriterioC7::test_sabotaje_sin_compensacion_multirebote"
+    ]
+  },
+  {
+    "id": "M18-sin-guarda-del-polo",
+    "descripcion": "la base ortonormal sin la guarda del polo (NaN a incidencia normal)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPiezasContraLaAnalitica::test_un_metal_no_tiene_difuso",
+      "TestTabla::test_la_energia_de_un_rebote_nunca_pasa_de_uno",
+      "TestTabla::test_pierde_energia_donde_la_teoria_dice",
+      "TestTabla::test_el_reparto_A_B_de_la_split_sum_es_real",
+      "TestCriterioC7::test_el_horno_blanco_conserva_la_energia",
+      "TestCriterioC7::test_sabotaje_sin_compensacion_multirebote"
+    ]
+  },
+  {
+    "id": "M19-pack-invertido",
+    "descripcion": "`PbrParams.pack()` con metalicidad y rugosidad cambiadas",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestParamsDeMaterial::test_el_empaquetado_coincide_con_el_struct_del_shader"
+    ]
+  },
+  {
+    "id": "M20-params-sin-rango",
+    "descripcion": "`PbrParams` sin validar el rango [0, 1]",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestParamsDeMaterial::test_rechaza_valores_fuera_de_rango[0.5--0.1]",
+      "TestParamsDeMaterial::test_rechaza_valores_fuera_de_rango[0.5-1.1]"
+    ]
+  }
+]

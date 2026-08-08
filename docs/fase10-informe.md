@@ -140,6 +140,15 @@ la propia puerta**. Medido solo ahí, un BRDF sin compensación multi-rebote
 aprobaría — por eso el barrido de rugosidad no es un adorno del criterio, es el
 criterio.
 
+**Campaña de mutación posterior** ([informe](fase10-mutacion-pbr.md)): el banco
+de este criterio cazaba **10 de 20** defectos plausibles. El horno mide energía
+integrada, y el muestreo por importancia **cancela la D analíticamente**, así que
+`ndf_ggx` no llegaba a ejecutarse por el camino del criterio; y con F0 = 1
+Schlick devuelve 1 sea cual sea su exponente. Se añadieron seis sondas contra
+valores cerrados —la del espejo vale **0,25/(π·α²)** exacto— y hoy caza **19 de
+20**, con el superviviente medido: quitar el filtrado bilineal de la tabla lleva
+el error de 0,5366 % a 0,6311 %, aún a menos de la mitad de la puerta.
+
 ### C8 — Post-proceso / HDR
 
 | Medida | Valor | Puerta |
@@ -409,10 +418,13 @@ que lo produce es tan irreproducible como uno sin banda.
    invariantes que el código no impone (`compose_sequence` solo compara
    PRE-SCENE, `pick_id` fuera de rango, `LightSet.capacity`, potencia de dos en
    `SumReduction`).
-5. **`test_shadow`, `test_pbr` y `test_slice_completo` sin campaña de
-   mutación.** Es el recorte que queda vivo de la revisión. `test_pbr` es
-   prioritario: es donde el panel de diseño ya avisó de que «PBR no tiene
-   luces».
+5. **`test_shadow` y `test_slice_completo` sin campaña de mutación.** Es el
+   recorte que queda vivo de la revisión. **`test_pbr` ya la tiene**
+   ([informe](fase10-mutacion-pbr.md)): partía cazando **10 de 20** defectos
+   plausibles y hoy caza **19 de 20**, con el único superviviente justificado con
+   su número. Lo que enseñó vale para las dos que faltan: **un criterio integral
+   no ve lo que la integral cancela**, y ninguna de esas dos tiene sondas
+   puntuales que lo acompañen.
 6. **`AccumulateFeature` no tiene `resize()`** y `RaymarchBlit` captura el
    target una vez: redimensionar con acumulación activa congela la
    previsualización (hallazgos 7 y 8 de la revisión).
