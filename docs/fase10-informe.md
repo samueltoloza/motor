@@ -124,6 +124,13 @@ fijó el sesgo por omisión: **el sesgo de profundidad no mueve el borde** —0,
 y 0,0030 dan +0,000 px los dos— porque desplaza el punto a lo largo de la luz, y
 eso no cambia dónde proyecta; el de normal lo mueve **su propia magnitud**.
 
+**Campaña de mutación posterior** ([informe](fase10-mutacion-shadow.md)): 11 de
+20, hoy **16 de 20**. Se le escapaban el eje U del mapa —invisible porque el
+oclusor estaba en z = 0, la simetría de la escena— y el **signo** del sesgo de
+normal, que mueve el borde 1,48 px y cabe dos veces bajo la puerta de 1 px. Y
+dejó un resultado que no favorece: los dos sesgos son **redundantes** en todo lo
+que el banco mide (deuda #6).
+
 ### C7 — PBR
 
 Horno blanco, α ∈ [0,05 … 1,0], 1.024 muestras por punto:
@@ -418,14 +425,19 @@ que lo produce es tan irreproducible como uno sin banda.
    invariantes que el código no impone (`compose_sequence` solo compara
    PRE-SCENE, `pick_id` fuera de rango, `LightSet.capacity`, potencia de dos en
    `SumReduction`).
-5. **`test_shadow` y `test_slice_completo` sin campaña de mutación.** Es el
-   recorte que queda vivo de la revisión. **`test_pbr` ya la tiene**
-   ([informe](fase10-mutacion-pbr.md)): partía cazando **10 de 20** defectos
-   plausibles y hoy caza **19 de 20**, con el único superviviente justificado con
-   su número. Lo que enseñó vale para las dos que faltan: **un criterio integral
-   no ve lo que la integral cancela**, y ninguna de esas dos tiene sondas
-   puntuales que lo acompañen.
-6. **`AccumulateFeature` no tiene `resize()`** y `RaymarchBlit` captura el
+5. **`test_slice_completo` sin campaña de mutación.** Es lo que queda del recorte
+   de la revisión. Las otras dos ya la tienen:
+   [`test_pbr`](fase10-mutacion-pbr.md) pasó de **10/20** a **19/20** y
+   [`test_shadow`](fase10-mutacion-shadow.md) de **11/20** a **16/20**, con todos
+   los supervivientes justificados con medición.
+6. **Ninguno de los dos sesgos de sombra por omisión está justificado por
+   separado.** Medido: `DEFAULT_DEPTH_BIAS` a cero deja el borde **idéntico a
+   cuatro decimales** y sin moteado, también sobre un plano a 5° del rasante; y
+   `DEFAULT_NORMAL_BIAS` a cero deja el borde **mejor**. Lo que el criterio C6
+   mide es que no sean **ambos** cero. Los valores siguen puestos —quitarlos a
+   ciegas sería cambiar un número explicado por otro sin explicar— pero su
+   necesidad individual es deuda, no resultado.
+7. **`AccumulateFeature` no tiene `resize()`** y `RaymarchBlit` captura el
    target una vez: redimensionar con acumulación activa congela la
    previsualización (hallazgos 7 y 8 de la revisión).
 

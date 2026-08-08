@@ -78,6 +78,13 @@ DEFAULT_DEPTH_BIAS = 0.0015
 #: magnitud** (0,020 → 0,0195 unidades medidas). De ahí que el defecto sea el
 #: mínimo que sirve y no «un número redondo»: cada unidad de sesgo de normal se
 #: paga en posición de sombra.
+#:
+#: **Y lo que la campaña de mutación añadió, que no favorece**: los dos sesgos
+#: son *redundantes* en todo lo que este banco mide. Cada uno por su cuenta evita
+#: el acné —también sobre un plano inclinado 40°, a 5° del rasante— y solo fallan
+#: los dos a cero. O sea que **ninguno de los dos valores por omisión está
+#: justificado por separado**; lo que está medido es su conjunción. Ver
+#: `docs/fase10-mutacion-shadow.md`.
 DEFAULT_NORMAL_BIAS = 0.004
 
 # El pase de sombra es **solo profundidad**: sin fragment y sin targets de

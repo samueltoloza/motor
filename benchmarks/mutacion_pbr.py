@@ -7,16 +7,15 @@ del criterio C7 y se anota qué test la caza. Un banco vale lo que caza.
 Restaura siempre el fuente, incluso si el banco revienta.
 """
 
-import json
-import subprocess
-import sys
 from pathlib import Path
+
+from benchmarks.mutacion import Mutacion, campana
 
 RAIZ = Path(__file__).resolve().parent.parent
 PBR = RAIZ / "src" / "engine" / "render" / "pbr.py"
 
-# (id, qué defecto modela, viejo, nuevo)
-MUTACIONES = [
+# (id, qué defecto modela, texto viejo, texto nuevo)
+_CRUDAS = [
     (
         "M01-ndf-sin-cuadrado",
         "la NDF con el denominador sin elevar al cuadrado",
@@ -142,76 +141,8 @@ MUTACIONES = [
     ),
 ]
 
-
-def correr_banco() -> tuple[bool, list[str]]:
-    proc = subprocess.run(
-        [
-            str(RAIZ / ".venv" / "Scripts" / "python.exe"),
-            "-m",
-            "pytest",
-            "tests/test_pbr.py",
-            "-q",
-            "--hardware",
-            "--no-header",
-            "-p",
-            "no:cacheprovider",
-        ],
-        cwd=RAIZ,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=900,
-    )
-    fallos = [
-        linea.split(" ", 1)[1].split(" - ")[0].split("::", 1)[-1]
-        for linea in proc.stdout.splitlines()
-        if linea.startswith(("FAILED ", "ERROR "))
-    ]
-    return proc.returncode == 0, fallos
-
-
-def main() -> int:
-    original = PBR.read_text(encoding="utf-8")
-    resultados = []
-    try:
-        ok, fallos = correr_banco()
-        print(f"[base] verde={ok} {fallos}", flush=True)
-        if not ok:
-            print("el banco no está verde antes de mutar: campaña abortada")
-            return 1
-        for ident, descripcion, viejo, nuevo in MUTACIONES:
-            n = original.count(viejo)
-            if n != 1:
-                print(f"[{ident}] NO APLICA: el patrón aparece {n} veces", flush=True)
-                resultados.append(
-                    {"id": ident, "descripcion": descripcion, "estado": "no-aplicable"}
-                )
-                continue
-            PBR.write_text(original.replace(viejo, nuevo), encoding="utf-8")
-            try:
-                ok, fallos = correr_banco()
-            finally:
-                PBR.write_text(original, encoding="utf-8")
-            estado = "sobrevive" if ok else "cazada"
-            print(f"[{ident}] {estado:10} {fallos}", flush=True)
-            resultados.append(
-                {
-                    "id": ident,
-                    "descripcion": descripcion,
-                    "estado": estado,
-                    "tests_que_la_cazan": fallos,
-                }
-            )
-    finally:
-        PBR.write_text(original, encoding="utf-8")
-
-    salida = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("mutacion-pbr.json")
-    salida.write_text(json.dumps(resultados, indent=2, ensure_ascii=False), encoding="utf-8")
-    cazadas = sum(1 for r in resultados if r["estado"] == "cazada")
-    vivas = [r["id"] for r in resultados if r["estado"] == "sobrevive"]
-    print(f"\ncazadas {cazadas}/{len(resultados)}; sobreviven: {vivas}")
-    return 0
+MUTACIONES = [Mutacion(*t) for t in _CRUDAS]
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(campana(PBR, "tests/test_pbr.py", MUTACIONES))

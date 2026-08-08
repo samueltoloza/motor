@@ -137,8 +137,32 @@ def _borde_por_cruce(fila: np.ndarray, *, desde: int, hasta: int) -> float:
     raise AssertionError("no se encontró cruce del 50 % en el tramo")
 
 
-def _motor(*, shadow_map: ShadowMap | None = None, size: int = 2048):
-    """Escena completa con sombra, devuelta lista para `step`."""
+def _z_de_fila(fila: float) -> float:
+    """Fila (con parte fraccionaria) → z de mundo. El inverso de la cámara.
+
+    El signo **está medido, no supuesto**: con `up = (0, 0, −1)` la fila crece
+    hacia +z, y así lo confirma el test que mide un oclusor desplazado en z. La
+    versión con el signo contrario da el mismo módulo, que es exactamente el
+    aspecto que tiene una convención invertida en una escena simétrica.
+    """
+    return ((fila + 0.5) / ALTO * 2.0 - 1.0) * EXTENT_Y
+
+
+def _motor(
+    *,
+    shadow_map: ShadowMap | None = None,
+    size: int = 2048,
+    cubo=CUBO,
+    extent: float = EXTENT_X,
+    depth: float = 40.0,
+):
+    """Escena completa con sombra, devuelta lista para `step`.
+
+    `extent` y `depth` son la caja de la luz. Con los valores por omisión, la
+    caja **cubre todo el suelo visible**, así que las dos guardas de
+    `shadow_factor` —fuera del mapa y fuera del volumen— no se ejecutan nunca;
+    encogerla es la única forma de llegar a ellas.
+    """
     from engine.core import EngineConfig, GcPolicy, RunMode
     from engine.platform import WindowConfig
     from engine.render import TonemapFeature
@@ -152,7 +176,7 @@ def _motor(*, shadow_map: ShadowMap | None = None, size: int = 2048):
         scene_clear=(0.0, 0.0, 0.0, 1.0),
     )
     mapa = shadow_map if shadow_map is not None else ShadowMap(engine.gfx, size=size)
-    mapa.view_proj = light_view_proj(LUZ, center=(1.0, 0.0, 0.0), extent=EXTENT_X, depth=40.0)
+    mapa.view_proj = light_view_proj(LUZ, center=(1.0, 0.0, 0.0), extent=extent, depth=depth)
     escena = InstancedMeshFeature(
         engine.gfx,
         [
@@ -176,7 +200,7 @@ def _motor(*, shadow_map: ShadowMap | None = None, size: int = 2048):
 
     def poblar(world: World) -> None:
         world.spawn(Pos(xyz=(0.0, 0.0, 0.0)), Suelo())
-        world.spawn(Pos(xyz=CUBO), Oclusor())
+        world.spawn(Pos(xyz=cubo), Oclusor())
 
     engine.start(scene=poblar)
     return engine, mapa
@@ -197,6 +221,36 @@ def _borde_medido(engine) -> tuple[float, np.ndarray]:
     hasta = int((3.9 / EXTENT_X * 0.5 + 0.5) * ANCHO)
     px = _borde_por_cruce(fila, desde=desde, hasta=hasta)
     return _x_de_pixel(px), fila
+
+
+class TestMatrizDeLaLuz:
+    """`light_view_proj` sola, sin adaptador. CPU pura."""
+
+    def test_normaliza_la_direccion(self) -> None:
+        """La escena del criterio usa una dirección ya unitaria, así que quitar
+        la normalización **no cambiaba un píxel** y la mutación sobrevivía. Con
+        una dirección de módulo 2 la caja de la luz se iría al doble de lejos."""
+        unitaria = light_view_proj(LUZ)
+        escalada = light_view_proj(tuple(2.0 * c for c in LUZ))
+        assert np.allclose(unitaria, escalada, atol=1e-5), (
+            "la matriz depende del módulo de la dirección: falta normalizar"
+        )
+
+    def test_rechaza_una_direccion_nula(self) -> None:
+        with pytest.raises(ValueError):
+            light_view_proj((0.0, 0.0, 0.0))
+
+    def test_la_proyeccion_es_ortografica(self) -> None:
+        """La última fila `(0, 0, 0, 1)` es lo que hace que `clip.w` valga 1.
+
+        Documenta por qué la división por `w` del muestreo **no se puede
+        comprobar** con esta luz: con ortográfica es la identidad, y quitarla
+        sobrevive a la campaña. El día que haya un foco, deja de serlo.
+        """
+        m = light_view_proj(LUZ)
+        assert np.allclose(m[:, 3], [0.0, 0.0, 0.0, 1.0], atol=1e-6), (
+            f"la columna de w es {m[:, 3]}: la proyección no es ortográfica"
+        )
 
 
 @pytest.mark.window
@@ -276,6 +330,132 @@ class TestCriterioC6:
             assert stats.draws >= 5
         finally:
             engine.close()
+
+    def test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud(self) -> None:
+        """La cuenta que fijó `DEFAULT_NORMAL_BIAS`, ahora ejecutada.
+
+        Estaba en un comentario del módulo y no la comprobaba nadie: el sesgo de
+        normal desplaza el borde **hacia el oclusor** en su propia magnitud, y el
+        de profundidad no lo mueve nada. Medido aquí (1 px = 0,00625 unidades):
+
+        | normal_bias | error de borde |
+        |---|---|
+        | 0,000 | +0,000 px |
+        | 0,004 | −0,781 px |
+        | 0,020 | −3,124 px |
+
+        Sin esto, invertir el signo del sesgo de normal sobrevivía a la campaña
+        de mutación: mueve el borde 1,48 px, y las dos mitades caben bajo la
+        puerta de 1 px del criterio.
+        """
+        medido = {}
+        for normal_bias in (0.0, 0.004, 0.020):
+            engine, mapa = _motor()
+            try:
+                mapa.normal_bias = normal_bias
+                x, _ = _borde_medido(engine)
+            finally:
+                engine.close()
+            medido[normal_bias] = (x - BORDE_ANALITICO) / PX_MUNDO
+
+        assert medido[0.0] == pytest.approx(0.0, abs=0.2), (
+            f"sin sesgo de normal el borde debería caer clavado y da {medido[0.0]:.3f} px"
+        )
+        for normal_bias in (0.004, 0.020):
+            esperado = -normal_bias / PX_MUNDO
+            # El desplazamiento es el del sesgo con su signo; la tolerancia de
+            # 0,25 px cubre el suelo del estimador de borde (medio téxel).
+            assert medido[normal_bias] == pytest.approx(esperado, abs=0.25), (
+                f"con sesgo {normal_bias} el borde se mueve {medido[normal_bias]:.3f} px "
+                f"y su propia magnitud son {esperado:.3f} px"
+            )
+
+    def test_el_acne_pide_los_dos_sesgos_a_cero(self) -> None:
+        """**El resultado incómodo de la campaña**, escrito como test.
+
+        Los dos sesgos por omisión son **redundantes en esta escena**: cada uno
+        por su cuenta evita el acné, y solo fallan los dos a cero. Medido también
+        sobre un plano inclinado 40° —la superficie casi rasante para la que el
+        módulo dice que existe el sesgo de profundidad—: 30,5 % de moteado con
+        los dos a cero, 0,00 % con cualquiera de los dos puesto.
+
+        O sea que **el criterio C6 no justifica ninguno de los dos por separado**,
+        solo su conjunción. Queda declarado como deuda en vez de tapado: poner
+        `DEFAULT_DEPTH_BIAS` a cero no rompe nada que este banco mida.
+        """
+        errores = {}
+        for depth_bias, normal_bias in ((0.0, 0.004), (0.0015, 0.0), (0.0, 0.0)):
+            engine, mapa = _motor()
+            try:
+                mapa.depth_bias = depth_bias
+                mapa.normal_bias = normal_bias
+                x, _ = _borde_medido(engine)
+            finally:
+                engine.close()
+            errores[depth_bias, normal_bias] = abs(x - BORDE_ANALITICO) / PX_MUNDO
+
+        assert errores[0.0, 0.004] <= 1.0, "el sesgo de normal solo ya evita el acné"
+        assert errores[0.0015, 0.0] <= 1.0, "el sesgo de profundidad solo ya evita el acné"
+        assert errores[0.0, 0.0] > 100.0, (
+            f"con los dos a cero el acné debería ser evidente y da {errores[0.0, 0.0]:.1f} px"
+        )
+
+    def test_la_sombra_cae_en_la_misma_z_que_su_oclusor(self) -> None:
+        """La luz viaja en el plano XY: la sombra **no se mueve en z**.
+
+        El eje U del mapa de sombra corre a lo largo de z, y la escena del
+        criterio es simétrica en z: con el cubo en z = 0, espejar la U del mapa
+        **no cambia un solo píxel** y la mutación sobrevivía entera. Con el cubo
+        en z = 1,5 la sombra tiene que seguir ahí; espejada, se va a z = −1,5.
+        """
+        z_cubo = 1.5
+        engine, _ = _motor(cubo=(0.0, 2.0, z_cubo))
+        try:
+            img = _fotograma(engine)
+        finally:
+            engine.close()
+        # Columnas dentro de la sombra, lejos del cubo y del borde del suelo.
+        desde = int((1.4 / EXTENT_X * 0.5 + 0.5) * ANCHO)
+        hasta = int((2.6 / EXTENT_X * 0.5 + 0.5) * ANCHO)
+        banda = img[:, desde:hasta, 0].mean(axis=1)
+        umbral = 0.5 * (banda.max() + banda.min())
+        filas = np.flatnonzero(banda < umbral)
+        assert filas.size > 50, "no se encontró sombra en la banda: el test no mide nada"
+        z_sombra = _z_de_fila(float(filas.mean()))
+        assert z_sombra == pytest.approx(z_cubo, abs=0.15), (
+            f"la sombra cae en z={z_sombra:.4f} y su oclusor está en z={z_cubo}"
+        )
+
+    def test_lo_que_la_luz_no_alcanza_sigue_iluminado(self) -> None:
+        """Fuera del mapa se devuelve **iluminado**, no sombra.
+
+        Es el «el mundo se oscurece al alejarse» que el módulo advierte en un
+        comentario y que no comprobaba nadie: con la caja de la luz por omisión
+        el suelo visible cabe entero dentro del mapa, así que la guarda **nunca
+        se ejecutaba** y devolver 0 ahí sobrevivía a la campaña.
+
+        Con la caja encogida a 1,5 unidades, el suelo lejano cae fuera y tiene
+        que seguir tan iluminado como el cercano.
+        """
+        engine, _ = _motor(extent=1.5)
+        try:
+            img = _fotograma(engine)
+        finally:
+            engine.close()
+        fila = img[ALTO // 2, :, 0]
+
+        def brillo(x0: float, x1: float) -> float:
+            desde = int((x0 / EXTENT_X * 0.5 + 0.5) * ANCHO)
+            hasta = int((x1 / EXTENT_X * 0.5 + 0.5) * ANCHO)
+            return float(np.median(fila[desde:hasta]))
+
+        dentro = brillo(-0.2, 0.2)  # bajo el mapa, iluminado
+        fuera = brillo(3.2, 3.9)  # más allá de la caja de la luz
+        assert dentro > 0.05, "la zona de referencia no está iluminada: el test no mide nada"
+        assert fuera > 0.8 * dentro, (
+            f"fuera del mapa el suelo cae a {fuera:.4f} contra {dentro:.4f} de dentro: "
+            f"lo que la luz no alcanza se está pintando como sombra"
+        )
 
     def test_sin_sombra_la_zona_esta_iluminada(self) -> None:
         """Control: con el mapa apagado no hay borde que medir en ese tramo.

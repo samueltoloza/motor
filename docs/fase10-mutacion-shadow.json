@@ -1,0 +1,192 @@
+[
+  {
+    "id": "S01-uv-v-invertida",
+    "descripcion": "la V del mapa sin invertir (el clásico de todo espacio de textura)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_el_borde_cae_donde_lo_predice_la_geometria",
+      "TestCriterioC6::test_sabotaje_sesgo_cero_acne",
+      "TestCriterioC6::test_sabotaje_sesgo_excesivo_despegue",
+      "TestCriterioC6::test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud",
+      "TestCriterioC6::test_el_acne_pide_los_dos_sesgos_a_cero",
+      "TestCriterioC6::test_la_sombra_cae_en_la_misma_z_que_su_oclusor"
+    ]
+  },
+  {
+    "id": "S02-uv-u-espejada",
+    "descripcion": "la U del mapa espejada",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_la_sombra_cae_en_la_misma_z_que_su_oclusor"
+    ]
+  },
+  {
+    "id": "S03-sesgo-de-profundidad-sumado",
+    "descripcion": "el sesgo de profundidad con el signo cambiado (empeora el acné)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_el_borde_cae_donde_lo_predice_la_geometria",
+      "TestCriterioC6::test_sabotaje_sesgo_cero_acne",
+      "TestCriterioC6::test_sabotaje_sesgo_excesivo_despegue",
+      "TestCriterioC6::test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud",
+      "TestCriterioC6::test_el_acne_pide_los_dos_sesgos_a_cero",
+      "TestCriterioC6::test_la_sombra_cae_en_la_misma_z_que_su_oclusor"
+    ]
+  },
+  {
+    "id": "S04-sesgo-de-normal-restado",
+    "descripcion": "el sesgo de normal hacia dentro de la superficie en vez de hacia fuera",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud",
+      "TestCriterioC6::test_el_acne_pide_los_dos_sesgos_a_cero"
+    ]
+  },
+  {
+    "id": "S05-sin-sesgo-de-normal",
+    "descripcion": "el sesgo de normal ignorado (solo se sesga la profundidad)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_sabotaje_sesgo_excesivo_despegue",
+      "TestCriterioC6::test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud",
+      "TestCriterioC6::test_el_acne_pide_los_dos_sesgos_a_cero"
+    ]
+  },
+  {
+    "id": "S06-fuera-del-volumen-en-sombra",
+    "descripcion": "lo que cae fuera del volumen de la luz devuelto como SOMBRA",
+    "estado": "sobrevive",
+    "tests_que_la_cazan": []
+  },
+  {
+    "id": "S07-fuera-del-mapa-en-sombra",
+    "descripcion": "lo que cae fuera del mapa devuelto como sombra",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_lo_que_la_luz_no_alcanza_sigue_iluminado"
+    ]
+  },
+  {
+    "id": "S08-enabled-invertido",
+    "descripcion": "la guarda de `enabled` al revés",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_el_borde_cae_donde_lo_predice_la_geometria",
+      "TestCriterioC6::test_sabotaje_sesgo_cero_acne",
+      "TestCriterioC6::test_sabotaje_sesgo_excesivo_despegue",
+      "TestCriterioC6::test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud",
+      "TestCriterioC6::test_el_acne_pide_los_dos_sesgos_a_cero",
+      "TestCriterioC6::test_la_sombra_cae_en_la_misma_z_que_su_oclusor",
+      "TestCriterioC6::test_sin_sombra_la_zona_esta_iluminada"
+    ]
+  },
+  {
+    "id": "S09-sin-division-perspectiva",
+    "descripcion": "el clip sin dividir por w",
+    "estado": "sobrevive",
+    "tests_que_la_cazan": []
+  },
+  {
+    "id": "S10-normal-bias-cero",
+    "descripcion": "el sesgo de normal por omisión a cero",
+    "estado": "sobrevive",
+    "tests_que_la_cazan": []
+  },
+  {
+    "id": "S11-depth-bias-cero",
+    "descripcion": "el sesgo de profundidad por omisión a cero (acné en el brazo sano)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud"
+    ]
+  },
+  {
+    "id": "S12-normal-bias-diez-veces",
+    "descripcion": "el sesgo de normal por omisión diez veces mayor",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_el_borde_cae_donde_lo_predice_la_geometria",
+      "TestCriterioC6::test_sabotaje_sesgo_cero_acne",
+      "TestCriterioC6::test_sabotaje_sesgo_excesivo_despegue"
+    ]
+  },
+  {
+    "id": "S13-pack-sesgos-cruzados",
+    "descripcion": "`ShadowMap.pack()` con los dos sesgos intercambiados",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_sabotaje_sesgo_excesivo_despegue",
+      "TestCriterioC6::test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud"
+    ]
+  },
+  {
+    "id": "S14-pack-enabled-clavado",
+    "descripcion": "`pack()` que siempre escribe `enabled = 1`",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_sin_sombra_la_zona_esta_iluminada"
+    ]
+  },
+  {
+    "id": "S15-luz-desde-el-otro-lado",
+    "descripcion": "la cámara de la luz colocada al otro lado del centro",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_el_borde_cae_donde_lo_predice_la_geometria",
+      "TestCriterioC6::test_sabotaje_sesgo_cero_acne",
+      "TestCriterioC6::test_sabotaje_sesgo_excesivo_despegue",
+      "TestCriterioC6::test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud",
+      "TestCriterioC6::test_el_acne_pide_los_dos_sesgos_a_cero",
+      "TestCriterioC6::test_la_sombra_cae_en_la_misma_z_que_su_oclusor"
+    ]
+  },
+  {
+    "id": "S16-luz-sin-normalizar",
+    "descripcion": "la dirección de la luz sin normalizar",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestMatrizDeLaLuz::test_normaliza_la_direccion"
+    ]
+  },
+  {
+    "id": "S17-cull-front",
+    "descripcion": "el pase de sombra con culling FRONT (la tentación que el módulo rechaza)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_sabotaje_sesgo_cero_acne",
+      "TestCriterioC6::test_el_acne_pide_los_dos_sesgos_a_cero"
+    ]
+  },
+  {
+    "id": "S18-depth-compare-greater",
+    "descripcion": "el test de profundidad del mapa invertido",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_el_borde_cae_donde_lo_predice_la_geometria",
+      "TestCriterioC6::test_sabotaje_sesgo_cero_acne",
+      "TestCriterioC6::test_sabotaje_sesgo_excesivo_despegue",
+      "TestCriterioC6::test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud",
+      "TestCriterioC6::test_el_acne_pide_los_dos_sesgos_a_cero",
+      "TestCriterioC6::test_la_sombra_cae_en_la_misma_z_que_su_oclusor"
+    ]
+  },
+  {
+    "id": "S19-destino-del-framebuffer",
+    "descripcion": "el destino del pase dimensionado como el framebuffer y no como el mapa",
+    "estado": "sobrevive",
+    "tests_que_la_cazan": []
+  },
+  {
+    "id": "S20-matriz-no-viaja",
+    "descripcion": "`extract()` que no sube la matriz de la luz (queda la del frame anterior)",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestCriterioC6::test_el_borde_cae_donde_lo_predice_la_geometria",
+      "TestCriterioC6::test_sabotaje_sesgo_cero_acne",
+      "TestCriterioC6::test_sabotaje_sesgo_excesivo_despegue",
+      "TestCriterioC6::test_el_sesgo_de_normal_mueve_el_borde_su_propia_magnitud",
+      "TestCriterioC6::test_el_acne_pide_los_dos_sesgos_a_cero",
+      "TestCriterioC6::test_la_sombra_cae_en_la_misma_z_que_su_oclusor"
+    ]
+  }
+]
