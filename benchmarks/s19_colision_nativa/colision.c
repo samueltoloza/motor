@@ -187,3 +187,126 @@ API void colision_resolver(
         if (!hubo) break;
     }
 }
+
+/* ---------------------------------------------------------------------------
+ * S19b — la misma física, multihilo.
+ *
+ * El reparto de trabajo va por BANDAS DE FILAS de celdas, con `schedule(static)`
+ * para que el reparto sea el mismo en toda corrida: sin eso el resultado
+ * dependería de cómo planifique el sistema y el determinismo se perdería, que
+ * es justo lo que este proyecto le exige a la vía GPU.
+ *
+ * Las carreras se evitan con **un acumulador por hilo**, no con candados ni
+ * atómicos: un par de la banda `b` empuja a un agente que puede vivir en la
+ * banda `b+1`, así que las escrituras cruzan fronteras por construcción. Cada
+ * hilo suma en su copia y al final se reducen. Cuesta n × hilos × 8 B —640 KB
+ * con 20.000 agentes y cuatro hilos— y mantiene la semántica de Jacobi exacta.
+ * ------------------------------------------------------------------------- */
+
+#include <omp.h>
+
+API void colision_resolver_mt(
+    float *px, float *pz, int32_t stride, int32_t n,
+    float origin_x, float origin_z, float celda,
+    int32_t cells_x, int32_t cells_z,
+    float diametro, int32_t pasadas, int32_t hilos,
+    int32_t *cursor, int32_t *inicio, int32_t *orden, int32_t *celda_de,
+    float *acc_pool,          /* n * hilos * 2 floats */
+    Stats *out)
+{
+    const float inv_celda = 1.0f / celda;
+    const float d2_limite = diametro * diametro;
+    static const int32_t DX[4] = { 1, -1, 0, 1 };
+    static const int32_t DZ[4] = { 0,  1, 1, 1 };
+
+    out->penetracion_max = 0.0;
+    out->desplazamiento_max = 0.0;
+    out->resueltos = 0;
+    out->coincidentes = 0;
+    out->candidatos = 0;
+    out->pasadas = 0;
+
+    omp_set_num_threads(hilos);
+    rejilla(px, pz, stride, n, origin_x, origin_z, inv_celda,
+            cells_x, cells_z, cursor, inicio, orden, celda_de);
+
+    for (int32_t paso = 0; paso < pasadas; ++paso) {
+        out->pasadas += 1;
+        memset(acc_pool, 0, (size_t)n * (size_t)hilos * 2 * sizeof(float));
+
+        /* Estadísticas POR HILO y reducidas después, en orden fijo. MSVC trae
+         * OpenMP 2.0, que no admite `reduction(max:)` ni `reduction(|:)`; y aun
+         * pudiendo, sumar en el orden en que terminen los hilos haría que el
+         * resultado dependiera de la planificación. */
+        Stats por_hilo[64];
+        memset(por_hilo, 0, sizeof(por_hilo));
+        int32_t hubo_hilo[64];
+        memset(hubo_hilo, 0, sizeof(hubo_hilo));
+
+        #pragma omp parallel
+        {
+            const int t = omp_get_thread_num();
+            float *ax = acc_pool + (size_t)t * n * 2;
+            float *az = ax + n;
+            Stats *st = &por_hilo[t];
+            int32_t *h = &hubo_hilo[t];
+
+            /* La variable del bucle va DECLARADA FUERA: la forma canónica de
+             * OpenMP 2.0, que es la que trae MSVC. Declararla en el `for` da
+             * «la forma de la inicialización no es adecuada». */
+            int32_t cz;
+            #pragma omp for schedule(static)
+            for (cz = 0; cz < cells_z; ++cz) {
+                for (int32_t cx = 0; cx < cells_x; ++cx) {
+                    const int32_t c = cz * cells_x + cx;
+                    const int32_t desde = inicio[c], hasta = inicio[c + 1];
+                    if (desde == hasta) continue;
+                    for (int32_t a = desde; a < hasta; ++a) {
+                        const int32_t i = orden[a];
+                        for (int32_t b = a + 1; b < hasta; ++b)
+                            par(i, orden[b], stride, px, pz, ax, az,
+                                diametro, d2_limite, st, paso == 0, h);
+                        for (int32_t k = 0; k < 4; ++k) {
+                            const int32_t vx = cx + DX[k], vz = cz + DZ[k];
+                            if (vx < 0 || vx >= cells_x || vz < 0 || vz >= cells_z) continue;
+                            const int32_t vc = vz * cells_x + vx;
+                            for (int32_t b = inicio[vc]; b < inicio[vc + 1]; ++b)
+                                par(i, orden[b], stride, px, pz, ax, az,
+                                    diametro, d2_limite, st, paso == 0, h);
+                        }
+                    }
+                }
+            }
+        }
+
+        int32_t hubo = 0;
+        for (int32_t t = 0; t < hilos; ++t) {
+            out->resueltos += por_hilo[t].resueltos;
+            out->coincidentes += por_hilo[t].coincidentes;
+            out->candidatos += por_hilo[t].candidatos;
+            if (por_hilo[t].penetracion_max > out->penetracion_max)
+                out->penetracion_max = por_hilo[t].penetracion_max;
+            hubo |= hubo_hilo[t];
+        }
+
+        /* Reducción de los acumuladores y aplicación. El orden de suma es
+         * SIEMPRE el mismo (hilo 0, 1, 2…), así que el resultado no depende de
+         * quién termine antes. */
+        double peor = 0.0;
+        for (int32_t i = 0; i < n; ++i) {
+            float sx = 0.0f, sz = 0.0f;
+            for (int32_t t = 0; t < hilos; ++t) {
+                const float *ax = acc_pool + (size_t)t * n * 2;
+                sx += ax[i];
+                sz += ax[n + i];
+            }
+            const double mx = fabs((double)sx), mz = fabs((double)sz);
+            if (mx > peor) peor = mx;
+            if (mz > peor) peor = mz;
+            px[i * stride] += sx;
+            pz[i * stride] += sz;
+        }
+        if (peor > out->desplazamiento_max) out->desplazamiento_max = peor;
+        if (!hubo) break;
+    }
+}

@@ -125,6 +125,11 @@ def compilar() -> tuple[bool, str]:
         cl,
         "/nologo",
         "/O2",
+        # OpenMP para el kernel multihilo de S19b. /arch:AVX2 deja que el
+        # compilador vectorice: es la otra mitad de «multihilo y SIMD», y sale
+        # gratis probarla porque es un flag.
+        "/openmp",
+        "/arch:AVX2",
         "/LD",
         "/Fe:" + str(DLL),
         "/Fo:" + str(DLL.parent) + "\\",

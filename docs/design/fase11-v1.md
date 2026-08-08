@@ -412,3 +412,61 @@ arma la CPU y que en el diseño es el subsistema 13. El de C sí la incluye.
 - **El presupuesto no lo cierra ninguna de las dos por sí sola.** La física baja
   de 21,92 ms a ~4,8 (C) o ~0,65 (GPU), pero el frame son 27,08 y quedan 5,16 ms
   de simulación que no es física. C1 sigue siendo la apuesta, no el resultado.
+
+---
+
+## 10. S19b: C multihilo NO cierra el presupuesto (2026-08-08)
+
+La incógnita que §9 dejó abierta —«el C es de un solo hilo y escalar, 3–6×
+plausible sin medir»— ya está medida. `benchmarks/s19b_c_multihilo.py`, OpenMP
+sobre bandas de filas de celdas con un acumulador por hilo, `/openmp /arch:AVX2`,
+tres corridas de 40 rondas alternando configuraciones.
+
+| Hilos | Corrida 1 | Corrida 2 | Corrida 3 | Aceleración |
+|---|---|---|---|---|
+| 1 | 4,8824 ms | 4,749 ms | 5,193 ms | 1,00× |
+| 2 | 3,1001 | 3,343 | 3,321 | 1,42–1,57× |
+| **4** | **2,9284** | 3,445 | **3,027** | **1,38–1,72×** |
+| 8 | 3,4251 | 3,590 | 3,914 | 1,32–1,43× |
+
+**La aceleración es 1,7× sobre cuatro núcleos, no 3–6×.** Y con ocho hilos
+lógicos **empeora**: el hyperthreading no ayuda a un kernel que ya está limitado
+por memoria. AVX2 tampoco aportó nada medible, lo cual era esperable con ~2
+vecinos por agente: no hay anchura que vectorizar.
+
+**Determinismo, y este número sí es redondo:** la desviación máxima contra el
+kernel de un hilo es **0,0 exacta** con 2, 4 y 8 hilos, con los mismos 32.335
+pares resueltos. El acumulador por hilo con reducción en orden fijo hace que el
+reparto no toque el resultado — que es justo lo que la vía GPU tiene que
+demostrar en su criterio C8 y aquí sale gratis.
+
+### El veredicto del fork
+
+| Vía | Física | Frame estimado (+5,16 ms que no es física) | ¿Cierra los 6,0? |
+|---|---|---|---|
+| numpy (hoy) | 21,92 ms | 27,08 ms | **no**, 4,5× fuera |
+| C 1 hilo | 4,75–5,19 | ~10 ms | no |
+| **C 4 hilos** | **2,93–3,45** | **8,09–8,50 ms** | **no**, 35 % fuera |
+| **GPU (3 pasadas)** | **0,647** | **~5,81 ms** | **sí, por poco** |
+
+**C nativo, exprimido, se queda a 8,1 ms contra una puerta de 6,0.** No es un
+fracaso de C —pasa de 21,92 a 2,93, un 7,5×— es que el presupuesto de esta fase
+no lo fija la física sino la suma, y quedan 5,16 ms que no son física.
+
+Advertencia sobre esa última columna: **el frame estimado es una suma, no una
+medición**. Supone que quitar la física no cambia el resto, y en la vía GPU
+supone además que la rejilla en compute sale gratis y que la espera de la CPU se
+solapa. Los dos supuestos son los riesgos ya declarados en §6, y C1 existe
+precisamente para medirlos en vez de sumarlos.
+
+### Lo que esto le deja al panel
+
+El fork ya no es «GPU u opinión». Es esto:
+
+- **La GPU es la única vía medida que cabe en el presupuesto**, y cabe por poco.
+- **C es 7,5× sobre numpy, determinista, sin readback, sin romper el ECS y sin
+  contención de bus** — pero no llega.
+- Queda una tercera opción que ninguno de los dos spikes ha explorado y que el
+  panel debería considerar: **atacar los 5,16 ms que no son física**. Si esa
+  partida bajara, C entraría en presupuesto y la fase costaría una fracción de
+  lo que cuesta romper el ECS.
