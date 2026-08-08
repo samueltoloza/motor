@@ -1,7 +1,17 @@
 # Fase 11 — La simulación vive en la GPU
 
-**Diseño v1.** Estado: *pendiente de panel de jueces*. Ninguna línea de código
-antes del panel (CLAUDE.md, paso 2).
+**Diseño v1. RECHAZADO por el panel de jueces** (2026-08-08):
+[fase11-v1-panel.md](fase11-v1-panel.md). Seis bloqueantes, y ninguno es un
+riesgo de los que este documento declaraba — la escala objetivo es autoimpuesta y
+contradice la Constitución §4, los criterios C1 y C2 son mutuamente
+incompatibles, y el cuello de botella real no es la física sino
+`asignar_objetivos`, que se come el 56 % del presupuesto él solo.
+
+Los riesgos que sí declaraba (§6) se cerraron con número **a favor** de la GPU:
+la rejilla en compute cuesta 0,1646 ms y la contención de bus sube el render un
+2,2 %. Se conservan para cuando el slice pida esta vía de verdad.
+
+**No se escribe código contra este documento.** La v2 está pendiente.
 
 ---
 
