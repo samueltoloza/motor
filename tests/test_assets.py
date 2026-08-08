@@ -824,17 +824,20 @@ class TestDeudaCocinadoYVigilante:
             # exactamente lo que produce el cocinado lento de la versión
             # anterior al terminar tarde.
             from engine.assets.iothread import Result
-            from engine.assets.server import _Cooked
+            from engine.assets.server import _clave, _Cooked
 
+            # La clave del COCINADO, no la del asset: desde el subsistema 23a un
+            # mismo fuente produce varios cocinados y las secuencias van por
+            # cada uno. Con la clave del asset, este resultado no lo recogería
+            # ningún handle y el test pasaría sin ejercitar la guarda.
+            clave = _clave(handle.asset_id, "mesh")
             obsoleto = _Cooked(
                 asset=import_glb(make_glb(9)),  # dato distinto y reconocible
                 cooked_rel=record.cooked,
                 content_hash="obsoleto",
-                seq=server._published_seq[handle.asset_id],
+                seq=server._published_seq[clave],
             )
-            server._io._results.put(
-                Result(key=handle.asset_id, value=obsoleto, error="", cancelled=False)
-            )
+            server._io._results.put(Result(key=clave, value=obsoleto, error="", cancelled=False))
             server.poll(budget_ms=100.0)
 
             assert handle.version == version_buena, "una versión nueva con dato obsoleto"

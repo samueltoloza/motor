@@ -17,6 +17,13 @@ from engine.assets.gltf import import_glb
 from engine.assets.handle import AssetState, Handle
 from engine.assets.images import TEXTURE_VERSION, TextureAsset, cook_image, read_texture_asset
 from engine.assets.iothread import IOThread
+from engine.assets.skeleton import (
+    SKELETON_VERSION,
+    SkeletonAsset,
+    import_skeleton,
+    read_skeleton,
+    write_skeleton,
+)
 from engine.core.log import get_logger
 
 _log = get_logger("assets")
@@ -34,7 +41,23 @@ _KIND_POR_SUFIJO = {
 }
 
 # tipo → sufijo del cocinado.
-_SUFIJO_COCINADO = {"mesh": ".mmesh", "texture": ".mtex"}
+_SUFIJO_COCINADO = {"mesh": ".mmesh", "texture": ".mtex", "skeleton": ".mskel"}
+
+
+def _clave(asset_id: str, kind: str) -> str:
+    """La clave de un COCINADO, que no es la de un asset.
+
+    Un `.glb` produce **dos** cocinados: su malla y su esqueleto (subsistema
+    23a). Es la relación 1:N fuente→cocinado que exige C13, y hasta aquí el
+    servidor no podía expresarla: handles, secuencias y trabajos de IO estaban
+    todos indexados por `asset_id`, así que pedir el mismo fichero con dos
+    `kind` distintos devolvía **el mismo handle** y el segundo pisaba al
+    primero — sin error, y con el tipo equivocado dentro.
+
+    El vigilante sigue indexado por `asset_id`, porque lo que se vigila es el
+    FICHERO. Cuando cambia, se re-cocinan todos sus tipos.
+    """
+    return f"{asset_id}#{kind}"
 
 
 def _version_cocinador(kind: str) -> int:
@@ -48,7 +71,11 @@ def _version_cocinador(kind: str) -> int:
     congela el valor: subir la constante dejaría de cambiar la clave, que es
     exactamente el fallo que la clave existe para evitar.
     """
-    return MESH_VERSION if kind == "mesh" else TEXTURE_VERSION
+    if kind == "mesh":
+        return MESH_VERSION
+    if kind == "skeleton":
+        return SKELETON_VERSION
+    return TEXTURE_VERSION
 
 
 # Valores admitidos de la opción `compress` del `.meta`.
@@ -215,6 +242,7 @@ class AssetServer:
         "_db",
         "_handles",
         "_io",
+        "_kinds",
         "_pending",
         "_published",
         "_published_seq",
@@ -235,6 +263,8 @@ class AssetServer:
         self._db.load()
         self._io = IOThread(max_queue=max_queue)
         self._handles: dict[str, Handle] = {}
+        # asset_id → tipos cocinados que alguien ha pedido de ese fuente.
+        self._kinds: dict[str, set[str]] = {}
         self._pending: set[str] = set()
         # Cocinados obsoletos que todavía no se han podido borrar: en Windows
         # el consumidor suele tener el memmap vivo cuando `poll` publica el
@@ -359,10 +389,12 @@ class AssetServer:
         elif kind not in _SUFIJO_COCINADO:
             raise AssetError(f"tipo de asset desconocido: {kind!r}")
         record = self._db.register(source, kind=kind)
-        handle = self._handles.get(record.asset_id)
+        clave = _clave(record.asset_id, kind)
+        self._kinds.setdefault(record.asset_id, set()).add(kind)
+        handle = self._handles.get(clave)
         if handle is None:
             handle = Handle(record.asset_id, record.source)
-            self._handles[record.asset_id] = handle
+            self._handles[clave] = handle
         # Refrescar la ruta vigilada AQUÍ y no en `_submit`: `register` soporta
         # el renombrado (mismo handle, `source` nuevo), pero `_watch_paths` se
         # congelaba en `watch()` y el barrido seguía haciendo `stat` sobre la
@@ -377,10 +409,12 @@ class AssetServer:
                 self._watch_hint.pop(record.asset_id, None)
         if handle.state in (AssetState.LOADING, AssetState.READY):
             return handle
-        self._submit(record, handle, priority=priority)
+        self._submit(record, handle, priority=priority, kind=kind)
         return handle
 
-    def _submit(self, record: AssetRecord, handle: Handle, *, priority: int) -> bool:
+    def _submit(
+        self, record: AssetRecord, handle: Handle, *, priority: int, kind: str | None = None
+    ) -> bool:
         """Encola el cocinado. Devuelve si el IOThread lo aceptó.
 
         El booleano no es decorativo: el llamante que ya ha dado por vista una
@@ -389,10 +423,14 @@ class AssetServer:
         root = self._db.root
         source_rel = record.source
         asset_id = record.asset_id
-        kind = record.kind
+        # El `kind` llega por parámetro y solo cae al del registro como
+        # respaldo: `record.kind` es «el último tipo que alguien pidió» y con un
+        # fuente de dos cocinados eso cambia bajo los pies del trabajo en vuelo.
+        kind = kind if kind is not None else record.kind
+        clave = _clave(asset_id, kind)
         # Copia: el trabajo corre en otro hilo y el registro es mutable.
         opciones = dict(record.options)
-        self._seq[asset_id] = seq = self._seq.get(asset_id, 0) + 1
+        self._seq[clave] = seq = self._seq.get(clave, 0) + 1
 
         def work() -> _Cooked:
             """Corre EN EL IOThread: hashea, cocina si hace falta y devuelve el
@@ -429,16 +467,21 @@ class AssetServer:
             if kind == "mesh":
                 if not cooked_path.is_file():
                     write_mesh(cooked_path, import_glb(source.read_bytes()))
-                asset: MeshAsset | TextureAsset = read_mesh(cooked_path)
+                asset: MeshAsset | TextureAsset | SkeletonAsset = read_mesh(cooked_path)
+            elif kind == "skeleton":
+                if not cooked_path.is_file():
+                    esqueleto, _clips, _piel = import_skeleton(source.read_bytes())
+                    write_skeleton(cooked_path, esqueleto)
+                asset = read_skeleton(cooked_path)
             else:
                 if not cooked_path.is_file():
                     cook_image(source.read_bytes(), cooked_path, comprimir=comprimir)
                 asset = read_texture_asset(cooked_path)
             return _Cooked(asset, cooked_rel, digest, seq)
 
-        if self._io.submit(asset_id, work, priority=priority):
+        if self._io.submit(clave, work, priority=priority):
             handle._mark(AssetState.LOADING)
-            self._pending.add(asset_id)
+            self._pending.add(clave)
             return True
         handle._mark(AssetState.REJECTED, "cola de IO llena")
         return False
@@ -487,12 +530,16 @@ class AssetServer:
                 if cooked.seq <= self._published_seq.get(result.key, 0):
                     continue
                 self._published_seq[result.key] = cooked.seq
-                record = self._db.get(result.key)
+                # `result.key` es la clave del COCINADO; el registro y el
+                # vigilante van por asset. Confundirlos daba `AssetNotFound`
+                # con el UUID y el tipo pegados, que es el síntoma sano de una
+                # clave que se coló donde iba un identificador.
+                record = self._db.get(handle.asset_id)
                 anterior = record.cooked
                 record.cooked = cooked.cooked_rel
                 record.content_hash = cooked.content_hash
-                if result.key in self._watch:
-                    self._watch[result.key] = cooked.content_hash
+                if handle.asset_id in self._watch:
+                    self._watch[handle.asset_id] = cooked.content_hash
                 # Publicación conjunta de dato y versión: el consumidor jamás
                 # ve una versión nueva con un dato viejo.
                 handle._publish(cooked.asset)
@@ -593,8 +640,13 @@ class AssetServer:
             return
         self._watch_seen.pop(asset_id, None)
         record = self._db.get(asset_id)
-        handle = self._handles.get(asset_id)
-        if handle is None:
+        # Todos los cocinados de este fuente, no solo uno: un `.glb` editado
+        # invalida su malla Y su esqueleto, y recargar solo el primero deja al
+        # segundo con datos de otra versión del fichero.
+        tipos = sorted(self._kinds.get(asset_id, {record.kind}))
+        handles = [(k, self._handles.get(_clave(asset_id, k))) for k in tipos]
+        handles = [(k, h) for k, h in handles if h is not None]
+        if not handles:
             self._watch[asset_id] = current
             return
         _log.info("asset modificado, recargando: %s", record.source)
@@ -608,7 +660,11 @@ class AssetServer:
         # por defecto: un cambio de rama que toque más de 256 assets vigilados
         # perdió 44 de 300 ediciones, medido.
         record.content_hash = ""  # fuerza el re-cocinado
-        if not self._submit(record, handle, priority=10):
+        # Si CUALQUIERA de los tipos no entra en la cola, no se da por visto el
+        # hash: al contrario, el tipo rechazado se quedaría con el dato viejo
+        # para siempre, que es el fallo que este submit ya tenía corregido para
+        # el caso de un solo tipo.
+        if not all(self._submit(record, h, priority=10, kind=k) for k, h in handles):
             _log.warning(
                 "cola de IO llena: la recarga de %s se reintentará en el próximo barrido",
                 record.source,
@@ -617,9 +673,10 @@ class AssetServer:
         self._watch[asset_id] = current
         self._reloads += 1
         for dependent in self._db.dependents_of(asset_id):
-            dep_handle = self._handles.get(dependent)
-            if dep_handle is not None:
-                self._submit(self._db.get(dependent), dep_handle, priority=20)
+            for k in sorted(self._kinds.get(dependent, ())):
+                dep_handle = self._handles.get(_clave(dependent, k))
+                if dep_handle is not None:
+                    self._submit(self._db.get(dependent), dep_handle, priority=20, kind=k)
 
     # -- introspección -----------------------------------------------------
 
