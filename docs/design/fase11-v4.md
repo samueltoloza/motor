@@ -1,6 +1,20 @@
 # Fase 11 — El motor deja de ser una demo técnica (v4)
 
-**Diseño v4**, alcance elegido por el director: **diecisiete subsistemas en siete
+**Diseño v4. RECHAZADO por el panel de jueces** (2026-08-08):
+[fase11-v4-panel.md](fase11-v4-panel.md). **Diez bloqueantes**, y el primero es
+el mismo defecto estructural que el panel de la v1 encontró en su B2 y que yo
+creía corregido: **C1 se mide `--headless`, donde el transform cuesta 0,0 ms y
+0 bytes**, así que C1 y §5 no pueden ser ciertos a la vez.
+
+El panel también salvó dos subsistemas —el backbuffer **sí** se puede leer, y las
+partículas indirectas son alcanzables— y corrigió tres números de §5 que estaban
+mal (son 40 B por instancia, no 32; y el recorte de «cuaternión en dos floats»
+no es representable: error angular p50 de 51,44°).
+
+**No se escribe código contra este documento.** La v5 está pendiente, y con ella
+la decisión de alcance: el historial dice que 17 subsistemas no aterrizan.
+
+Alcance elegido por el director: **diecisiete subsistemas en siete
 unidades**. Sustituye a la [v3](fase11-v3.md) (diez), que sustituyó a la
 [v2](fase11-v2.md) (cuatro), que reescribió la [v1](fase11-v1.md) tras su
 [panel](fase11-v1-panel.md). Estado: *pendiente de panel*.
