@@ -218,7 +218,7 @@ que además añade dos subsistemas que la v1 omitía: **pases y destino de escen
 Se difiere por **unidad**, no por subsistema: `U1 = {pases, sombras, PBR,
 post-proceso, iluminación}` comparte pipeline y no se puede partir.
 
-## Fase 11 — La simulación cabe en el presupuesto (abierta 2026-08-08 · [diseño v4](design/fase11-v4.md) · [v3](design/fase11-v3.md) · [panel](design/fase11-v1-panel.md))
+## Fase 11 — La simulación cabe en el presupuesto (abierta 2026-08-08 · [diseño v5](design/fase11-v5.md) · [panel v4](design/fase11-v4-panel.md) · [panel v1](design/fase11-v1-panel.md))
 
 El slice lo demandó con un número: la colonia a 20.000 agentes gasta **21,92 ms
 p50 de física sobre 27,08 de simulación** —el 81 % del frame, 30,9 M pares
@@ -240,8 +240,10 @@ La vía GPU **se aplaza con su número en el expediente** (física completa en
 compute: 0,7129 ms; contención de bus: +2,2 %): funciona, pero no existía el
 problema que justificara romper el ECS como fuente de verdad.
 
-**Alcance final (v4): diecisiete subsistemas en siete unidades**, 1,5× la Fase
-10. La tesis no es el rendimiento: es que **hoy este motor no puede hacer un
+**Alcance final (v5): diecinueve piezas y veintitrés criterios**, 1,73× la Fase
+10 — mantenido por el director **contra la evidencia del historial**, que va
+escrita en la §9 del diseño con una predicción falsable: si el historial manda,
+U3 cae entera y la fase cierra con 15 piezas o menos. La tesis no es el rendimiento: es que **hoy este motor no puede hacer un
 videojuego, y no por lento sino porque nada puede girar** — verificado en
 `src/engine/render/vertex.py:47`, donde una instancia lleva tres floats y ni
 rotación ni escala. Sobre esa carencia se apilan las demás: la animación no tiene

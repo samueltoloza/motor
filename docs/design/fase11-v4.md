@@ -11,8 +11,9 @@ partículas indirectas son alcanzables— y corrigió tres números de §5 que e
 mal (son 40 B por instancia, no 32; y el recorte de «cuaternión en dos floats»
 no es representable: error angular p50 de 51,44°).
 
-**No se escribe código contra este documento.** La v5 está pendiente, y con ella
-la decisión de alcance: el historial dice que 17 subsistemas no aterrizan.
+**SUSTITUIDO por la [v5](fase11-v5.md)**, que corrige los diez bloqueantes y
+mantiene el alcance por decisión del director, con la evidencia en contra escrita
+en su §9.
 
 Alcance elegido por el director: **diecisiete subsistemas en siete
 unidades**. Sustituye a la [v3](fase11-v3.md) (diez), que sustituyó a la
