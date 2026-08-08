@@ -15,7 +15,7 @@ identificadores y el del raymarcher comparten frame con un target HDR.
 | 4 audio | un tono panoramizado según el azimut del cuerpo seleccionado |
 | 5 guardado | guardar y cargar las órbitas, con checksum |
 | 6 sombras | los cuerpos proyectan sombra sobre sus vecinos |
-| 7 PBR | metales rugosos alrededor del agujero |
+| 7 PBR | seis acabados distintos —del hierro pulido al polvo— en un solo draw |
 | 8 post/HDR | el tone mapping, **una sola vez**, al final |
 | 9 raymarcher | el agujero negro, de fondo |
 | 10 iluminación | la direccional del disco y una de punto en el agujero |
@@ -89,6 +89,20 @@ PALETA = (
     (150, 230, 140),
     (200, 140, 230),
     (240, 240, 240),
+)
+
+
+#: Acabado de cada material, **uno por color de la paleta**. Es lo que la deuda
+#: #2 de la fase impedía: hasta ahora la metalicidad y la rugosidad eran de
+#: escena, así que los seis materiales tenían que ser el mismo metal. Van del
+#: metal pulido al polvo mate, y los seis se dibujan en **un solo draw**.
+ACABADOS = (
+    PbrParams(metallic=1.0, roughness=0.15),  # hierro pulido
+    PbrParams(metallic=1.0, roughness=0.45),  # metal batido
+    PbrParams(metallic=0.8, roughness=0.30),  # dorado
+    PbrParams(metallic=0.0, roughness=0.85),  # roca
+    PbrParams(metallic=0.2, roughness=0.60),  # mineral
+    PbrParams(metallic=0.0, roughness=1.00),  # polvo
 )
 
 
@@ -169,8 +183,9 @@ class Slice:
 
         # --- 10 y 7: luces y materiales -------------------------------------
         materiales = MaterialTable(gfx)
-        for color in PALETA:
+        for slot, (color, acabado) in enumerate(zip(PALETA, ACABADOS, strict=True)):
             materiales.add(_material_plano(color))
+            materiales.set_pbr(slot, acabado)
         self.malla = InstancedMeshFeature(
             gfx,
             [MeshGroup(mesh=cube_mesh(), tag=Asteroide), MeshGroup(mesh=cube_mesh(), tag=Luna)],
@@ -361,6 +376,9 @@ class Slice:
             self.malla.shadow.enabled = not self.malla.shadow.enabled
 
         def alternar_pbr() -> None:
+            # Los parámetros de escena siguen existiendo como **respaldo** de
+            # los materiales que no declaran el suyo; aquí los declaran los seis
+            # (ver `ACABADOS`), así que esto enciende y apaga el camino PBR.
             encendido = self.malla.pbr is not None
             self.malla.set_pbr(None if encendido else PbrParams(metallic=0.9, roughness=0.35))
 

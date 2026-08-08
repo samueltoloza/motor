@@ -39,13 +39,14 @@ def _python() -> str:
     return str(RAIZ / ".venv" / "Scripts" / "python.exe")
 
 
-def _correr_banco(banco: str) -> tuple[bool, list[str]]:
+def _correr_banco(banco) -> tuple[bool, list[str]]:
+    rutas = [banco] if isinstance(banco, str) else list(banco)
     proc = subprocess.run(
         [
             _python(),
             "-m",
             "pytest",
-            banco,
+            *rutas,
             "-q",
             "--hardware",
             "--no-header",
@@ -66,7 +67,7 @@ def _correr_banco(banco: str) -> tuple[bool, list[str]]:
     return proc.returncode == 0, fallos
 
 
-def campana(objetivo: Path, banco: str, mutaciones, salida: Path | None = None) -> int:
+def campana(objetivo: Path, banco, mutaciones, salida: Path | None = None) -> int:
     """Ejecuta la campaña. Devuelve el código de salida del proceso."""
     original = objetivo.read_text(encoding="utf-8")
     resultados: list[dict] = []

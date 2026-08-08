@@ -644,6 +644,221 @@ class TestPbrEnLaEscena:
             f"el uniforme llega pero el shader no lo usa"
         )
 
+    @staticmethod
+    def _montar_dos_cubos(*, izquierda: float = 0.10, derecha: float = 0.80, por_material=True):
+        """Dos cubos simétricos, dos materiales, **una sola llamada de dibujo**.
+
+        Mismo albedo blanco, mismo metal, posiciones simétricas respecto del eje
+        de la cámara: lo único que los distingue es la rugosidad que declara la
+        tabla. Con `por_material=False` los dos caen en los parámetros de escena
+        y tienen que salir **iguales** — ese brazo es el que demuestra que la
+        geometría es simétrica y que la diferencia la produce la tabla.
+        """
+        import numpy as np
+
+        from engine.assets import COOKED_RGBA8, TextureAsset, generate_mips
+        from engine.core import EngineConfig, GcPolicy, RunMode
+        from engine.ecs import component, f32, u32
+        from engine.light import Light, LightKind
+        from engine.platform import WindowConfig
+        from engine.render import MaterialTable, PbrParams, TonemapFeature, look_at, perspective
+        from engine.render.instanced import InstancedMeshFeature, cube_mesh
+        from engine.runtime import Engine
+
+        @component
+        class Pos:
+            xyz: tuple[f32, 3]
+
+        @component
+        class Mat:
+            slot: u32
+
+        def blanco():
+            rgba = np.full((8, 8, 4), 255, dtype=np.uint8)
+            niveles = generate_mips(rgba)
+            return TextureAsset(
+                width=8,
+                height=8,
+                format=COOKED_RGBA8,
+                levels=tuple(np.ascontiguousarray(n).reshape(-1) for n in niveles),
+            )
+
+        engine = Engine(
+            EngineConfig(app_name="pbr-mat", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+            window_config=WindowConfig(title="pbr-mat", width=256, height=256),
+            headless=False,
+            scene_hdr=True,
+            scene_clear=(0.0, 0.0, 0.0, 1.0),
+        )
+        materiales = MaterialTable(engine.gfx)
+        slot_izq = materiales.add(blanco())
+        slot_der = materiales.add(blanco())
+        if por_material:
+            materiales.set_pbr(slot_izq, PbrParams(metallic=1.0, roughness=izquierda))
+            materiales.set_pbr(slot_der, PbrParams(metallic=1.0, roughness=derecha))
+
+        ojo = np.array([0.0, 1.5, 3.0], dtype=np.float32)
+        feature = InstancedMeshFeature(
+            engine.gfx, cube_mesh(), Pos, material_component=Mat, materials=materiales
+        )
+        feature.lights.clear()
+        feature.lights.ambient = (0.02, 0.02, 0.02)
+        feature.lights.add(
+            Light(kind=LightKind.DIRECTIONAL, direction=(0.0, -0.316, 0.949), intensity=3.0)
+        )
+        vista = look_at(ojo, np.zeros(3, np.float32), np.array([0, 1, 0], np.float32))
+        feature.set_camera(vista @ perspective(0.9, 1.0, 0.1, 100.0), eye=ojo)
+        feature.enable_pbr(PbrParams(metallic=1.0, roughness=0.45), eye=ojo)
+        engine.add_feature(feature)
+        engine.add_feature(TonemapFeature(engine.gfx, engine.scene_target))
+
+        def poblar(world):
+            world.spawn(Pos(xyz=(-1.1, 0.0, 0.0)), Mat(slot=slot_izq))
+            world.spawn(Pos(xyz=(1.1, 0.0, 0.0)), Mat(slot=slot_der))
+
+        engine.start(scene=poblar)
+        return engine, materiales, feature
+
+    @classmethod
+    def _dos_materiales(cls, **kwargs):
+        """Monta la escena, la dibuja y devuelve las dos mitades del fotograma."""
+        import numpy as np
+
+        engine, _materiales, _feature = cls._montar_dos_cubos(**kwargs)
+        try:
+            for _ in range(3):
+                stats = engine.step(1 / 60, tick=True)
+            img = engine.scene_target.read().astype(np.float64)
+        finally:
+            engine.close()
+        # La mitad izquierda es el cubo del material izquierdo; la derecha, el otro.
+        mitad = img.shape[1] // 2
+        return img[:, :mitad, 0], img[:, mitad:, 0], stats
+
+    def test_dos_materiales_con_rugosidades_distintas_en_un_solo_draw(self) -> None:
+        """**El criterio del PBR por material.** Un draw, dos acabados.
+
+        Era la deuda #2 de la fase: los parámetros eran de escena, así que una
+        escena entera compartía metalicidad y rugosidad. El estadístico es el
+        **máximo especular**, que es donde la rugosidad se nota: a 0,10 la
+        energía se concentra y a 0,80 se reparte.
+
+        El sentido de la diferencia **está medido, no supuesto**: con esta luz y
+        esta cámara el reflejo especular de esas caras no llega al ojo, así que
+        el lóbulo estrecho de una rugosidad 0,10 deja el cubo casi negro (0,036)
+        y el ancho de 0,80 sigue recogiendo energía (1,087). Treinta veces.
+
+        Y dos brazos de control, porque uno solo no bastaría:
+
+        - **Sin declarar nada por material** los dos cubos caen en los
+          parámetros de escena y salen iguales: la geometría es simétrica.
+        - **Intercambiando las dos rugosidades**, el lado brillante cambia de
+          lado. Eso descarta cualquier explicación posicional: lo que manda es
+          el material, no dónde está el cubo.
+        """
+        izq, der, stats = self._dos_materiales(izquierda=0.10, derecha=0.80)
+        izq_sw, der_sw, _ = self._dos_materiales(izquierda=0.80, derecha=0.10)
+        plano_a, plano_b, _ = self._dos_materiales(por_material=False)
+
+        # Una tabla y dos instancias: los dos materiales van en la MISMA llamada
+        # de dibujo. (`stats.draws` cuenta el frame entero, y ahí va también el
+        # pase de tone mapping, que es de pantalla completa.)
+        assert stats.tables == 1, f"los dos cubos deberían ir en una tabla y van en {stats.tables}"
+        assert stats.instances == 2
+
+        max_izq, max_der = float(izq.max()), float(der.max())
+        assert max_der > 1.5 * max_izq, (
+            f"el mate llega a {max_der:.4f} y el pulido a {max_izq:.4f}: la "
+            f"rugosidad por material no está llegando al shader"
+        )
+        # Control 1: el brillo sigue a la rugosidad, no al lado.
+        assert float(izq_sw.max()) > 1.5 * float(der_sw.max()), (
+            f"al intercambiar las rugosidades el brillo no cambió de lado "
+            f"({izq_sw.max():.4f} contra {der_sw.max():.4f}): manda la posición"
+        )
+        # Control 2: sin tabla, los dos son el mismo material de escena.
+        control = abs(float(plano_a.max()) - float(plano_b.max()))
+        assert control < 0.15 * max(float(plano_a.max()), 1e-9), (
+            f"sin declarar nada por material los dos cubos ya difieren {control:.4f}: "
+            f"la diferencia no la produce la tabla"
+        )
+
+    def test_cambiar_un_material_en_caliente_cambia_la_imagen(self) -> None:
+        """Un botón que cambia el acabado de un material a media partida.
+
+        Es el caso que la bandera de «sucia» existe para servir, y sin él la
+        mutación que se la come sobrevivía: en un test que declara todo antes de
+        arrancar, la tabla ya está sucia de fábrica y la primera subida la tapa.
+        """
+        import numpy as np
+
+        from engine.render import MaterialTable, PbrParams
+
+        engine, materiales, feature = self._montar_dos_cubos()
+        try:
+            for _ in range(2):
+                engine.step(1 / 60, tick=True)
+            antes = engine.scene_target.read().astype(np.float64)[:, :, 0].copy()
+
+            materiales.set_pbr(0, PbrParams(metallic=1.0, roughness=0.95))
+            for _ in range(2):
+                engine.step(1 / 60, tick=True)
+            despues = engine.scene_target.read().astype(np.float64)[:, :, 0]
+        finally:
+            engine.close()
+        assert isinstance(materiales, MaterialTable) and feature is not None
+        dif = float(np.abs(despues - antes).max())
+        assert dif > 0.05, (
+            f"cambiar la rugosidad de un material en caliente movió {dif:.5f}: "
+            f"la tabla no se está volviendo a subir"
+        )
+
+    def test_las_dos_tablas_de_material_crecen_juntas(self) -> None:
+        """Diecisiete materiales: la de índices crece y la de PBR **también**.
+
+        El criterio de la fase se llama «dieciséis materiales», así que con
+        dieciséis nadie crece: la tabla nace con ese tamaño exacto. La mutación
+        que deja la tabla de PBR sin crecer sobrevivía a todo el banco, y lo que
+        produce es una lectura fuera de rango en el fragment shader.
+        """
+        from engine.render import MaterialTable, PbrParams
+
+        engine = _motor()
+        try:
+            materiales = MaterialTable(engine.gfx)
+            for _ in range(20):
+                materiales.add()
+            materiales.set_pbr(17, PbrParams(metallic=0.25, roughness=0.75))
+            assert materiales.pbr_of(17).roughness == pytest.approx(0.75)
+            assert materiales.pbr_table.size >= 20 * 16, (
+                f"la tabla de PBR se quedó en {materiales.pbr_table.size} B para 20 materiales"
+            )
+        finally:
+            engine.close()
+
+    def test_un_material_sin_declarar_cae_en_los_de_escena(self) -> None:
+        """Compatibilidad hacia atrás, y no por buena voluntad: es lo que evita
+        que dieciséis materiales tengan que declararse todos para que uno pueda.
+
+        `pbr_of` dice lo que hay declarado, y `None` es un valor legítimo."""
+        from engine.render import MaterialTable, PbrParams
+
+        engine = _motor()
+        try:
+            materiales = MaterialTable(engine.gfx)
+            a = materiales.add()
+            b = materiales.add()
+            materiales.set_pbr(a, PbrParams(metallic=0.5, roughness=0.3))
+            assert materiales.pbr_of(a) is not None
+            assert materiales.pbr_of(a).roughness == pytest.approx(0.3)
+            assert materiales.pbr_of(b) is None
+            materiales.set_pbr(a, None)
+            assert materiales.pbr_of(a) is None
+            with pytest.raises(Exception, match="no registrado"):
+                materiales.set_pbr(7, PbrParams())
+        finally:
+            engine.close()
+
     def test_un_metal_pulido_tiene_reflejo_especular(self) -> None:
         """Un metal a rugosidad 0,25 concentra energía en una zona pequeña.
 

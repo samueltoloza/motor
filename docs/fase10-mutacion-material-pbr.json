@@ -1,0 +1,61 @@
+[
+  {
+    "id": "P01-pbr-no-se-sube",
+    "descripcion": "la tabla de PBR que se rellena en CPU y nunca viaja a la GPU",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPbrEnLaEscena::test_dos_materiales_con_rugosidades_distintas_en_un_solo_draw",
+      "TestPbrEnLaEscena::test_cambiar_un_material_en_caliente_cambia_la_imagen"
+    ]
+  },
+  {
+    "id": "P02-campos-cruzados",
+    "descripcion": "metalicidad y rugosidad escritas en la posición contraria",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPbrEnLaEscena::test_dos_materiales_con_rugosidades_distintas_en_un_solo_draw",
+      "TestPbrEnLaEscena::test_las_dos_tablas_de_material_crecen_juntas",
+      "TestPbrEnLaEscena::test_un_material_sin_declarar_cae_en_los_de_escena"
+    ]
+  },
+  {
+    "id": "P03-declarado-siempre",
+    "descripcion": "el indicador de «declarado» puesto para todos los materiales",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPbrEnLaEscena::test_un_material_sin_declarar_cae_en_los_de_escena"
+    ]
+  },
+  {
+    "id": "P04-quitar-no-quita",
+    "descripcion": "`set_pbr(slot, None)` que no borra lo declarado",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPbrEnLaEscena::test_un_material_sin_declarar_cae_en_los_de_escena"
+    ]
+  },
+  {
+    "id": "P05-sin-marcar-sucia",
+    "descripcion": "un cambio de material que no marca la tabla como sucia",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPbrEnLaEscena::test_cambiar_un_material_en_caliente_cambia_la_imagen"
+    ]
+  },
+  {
+    "id": "P06-la-tabla-pbr-no-crece",
+    "descripcion": "la tabla de PBR que no acompaña a la de índices al crecer",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPbrEnLaEscena::test_las_dos_tablas_de_material_crecen_juntas"
+    ]
+  },
+  {
+    "id": "P07-rango-sin-comprobar",
+    "descripcion": "`set_pbr` sobre un material que no existe, sin avisar",
+    "estado": "cazada",
+    "tests_que_la_cazan": [
+      "TestPbrEnLaEscena::test_un_material_sin_declarar_cae_en_los_de_escena"
+    ]
+  }
+]

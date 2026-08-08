@@ -141,6 +141,11 @@ struct PbrParams {{
     pad: f32,
 }}
 @group(0) @binding({SLOT_PBR + 2}) var<uniform> pbr_params: PbrParams;
+// Parámetros PBR **por material**, indexados por el mismo slot lógico que la
+// tabla de `clase|capa`. La `z` dice si el material declaró los suyos; si no,
+// manda el uniforme de escena. Que la escena siga siendo el respaldo es lo que
+// permite que dieciséis materiales convivan sin tener que declararlos todos.
+@group(0) @binding({SLOT_PBR + 3}) var<storage, read> material_pbr: array<vec4f>;
 
 struct VSIn {{
     @location(0) pos: vec3f,
@@ -187,6 +192,14 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
     let n = normalize(in.normal);
     let sombra_f = shadow_factor(in.world, n);
     if (pbr_params.enabled > 0.5) {{
+        // El material manda sobre la escena, y la escena es el respaldo. Es la
+        // misma instancia y el mismo draw: dos materiales con rugosidades
+        // distintas se dibujan en la misma llamada, que es lo que hace que esto
+        // sea una tabla y no dieciséis pases.
+        let declarado = material_pbr[in.slot];
+        let usa_material = declarado.z > 0.5;
+        let metallic = select(pbr_params.metallic, declarado.x, usa_material);
+        let roughness = select(pbr_params.roughness, declarado.y, usa_material);
         // Con PBR, la irradiancia de cada luz pasa por la BRDF en vez de
         // multiplicar el albedo a pelo.
         let v = normalize(cam.eye.xyz - in.world);
@@ -195,9 +208,7 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
         for (var i: u32 = 0u; i < cuenta; i = i + 1u) {{
             let e = light_irradiance(i, in.world, n) * sombra_f;
             let l = light_direction_to(i, in.world);
-            color = color + pbr_shade(
-                n, v, l, e, base.rgb, pbr_params.metallic, pbr_params.roughness
-            );
+            color = color + pbr_shade(n, v, l, e, base.rgb, metallic, roughness);
         }}
         return vec4f(color, 1.0);
     }}
@@ -660,6 +671,11 @@ class InstancedMeshFeature(RenderFeature):
                     type=BindingType.UNIFORM_BUFFER,
                     visibility=ShaderStage.FRAGMENT,
                 ),
+                Binding(
+                    slot=SLOT_PBR + 3,
+                    type=BindingType.STORAGE_BUFFER_RO,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
             )
         )
         self._rebuild_bind_group()
@@ -712,6 +728,7 @@ class InstancedMeshFeature(RenderFeature):
                 (self._lut().texture, TextureViewDesc()),
                 self._lut().sampler,
                 self._pbr_ub,
+                materiales.pbr_table,
             ),
             label="instanced-mesh",
         )

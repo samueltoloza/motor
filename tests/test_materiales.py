@@ -450,7 +450,11 @@ class TestClasesDeTamano:
         materiales.add(_asset_en_memoria(arr))
         escritos = materiales.sync()
         assert materiales.pending_uploads > 0, "la subida no se troceó: cabía entera"
-        assert escritos <= 512 + materiales.table.size, escritos
+        # El presupuesto acota las **subidas de textura**; las tablas de índice
+        # se escriben además, y son dos desde que los materiales llevan sus
+        # propios parámetros PBR (64 B de `clase|capa` + 256 B de PBR).
+        techo = 512 + materiales.table.size + materiales.pbr_table.size
+        assert escritos <= techo, escritos
         for _ in range(64):
             if not materiales.pending_uploads:
                 break

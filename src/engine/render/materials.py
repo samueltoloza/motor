@@ -144,6 +144,9 @@ class MaterialTable:
         "_dummy",
         "_generation",
         "_gfx",
+        "_pbr_buf",
+        "_pbr_cpu",
+        "_pbr_sucia",
         "_pendientes",
         "_por_colocar",
         "_sampler",
@@ -201,6 +204,26 @@ class MaterialTable:
             usage=BufferUsage.STORAGE | BufferUsage.COPY_DST,
             label="tabla-materiales",
         )
+        # Tabla PARALELA de parámetros PBR: `(metalicidad, rugosidad, declarado,
+        # relleno)` por material lógico. Va aparte y no dentro del `u32` de
+        # `clase|capa` por dos razones, y ninguna es de espacio:
+        #
+        # 1. Las dos entradas tienen **vidas distintas**. La de `clase|capa` la
+        #    reescribe `sync()` cada vez que una textura termina de cargar o
+        #    cambia de tamaño en caliente; la de PBR la pone el juego una vez.
+        #    Compartir palabra significa que recolocar una textura pisa el
+        #    material, y eso es un fallo que solo aparece con carga asíncrona.
+        # 2. `clase|capa` es **derivado** (lo calcula la tabla) y el PBR es
+        #    **declarado** (lo dice el juego). Mezclarlos borra esa frontera.
+        #
+        # Cuesta 16 B por material: 256 B para los dieciséis del criterio.
+        self._pbr_cpu = np.zeros((16, 4), dtype=np.float32)
+        self._pbr_buf = gfx.create_buffer(
+            size=self._pbr_cpu.nbytes,
+            usage=BufferUsage.STORAGE | BufferUsage.COPY_DST,
+            label="tabla-materiales-pbr",
+        )
+        self._pbr_sucia = True
 
     # -- registro ----------------------------------------------------------
 
@@ -231,6 +254,18 @@ class MaterialTable:
                 usage=BufferUsage.STORAGE | BufferUsage.COPY_DST,
                 label="tabla-materiales",
             )
+            # Las dos tablas crecen **juntas**: el shader las indexa con el
+            # mismo `slot`, y una que se quede corta es una lectura fuera de
+            # rango en el fragment, no un error que alguien vea.
+            pbr_crecida = np.zeros((len(crecida), 4), dtype=np.float32)
+            pbr_crecida[: len(self._pbr_cpu)] = self._pbr_cpu
+            self._pbr_cpu = pbr_crecida
+            self._pbr_buf = self._gfx.create_buffer(
+                size=pbr_crecida.nbytes,
+                usage=BufferUsage.STORAGE | BufferUsage.COPY_DST,
+                label="tabla-materiales-pbr",
+            )
+            self._pbr_sucia = True
             # El buffer es OTRO objeto: quien tenga un bind group con el
             # anterior está apuntando a memoria que ya no se actualiza.
             self._generation += 1
@@ -265,6 +300,40 @@ class MaterialTable:
     @property
     def table(self):
         return self._tabla_buf
+
+    @property
+    def pbr_table(self):
+        """El buffer con los parámetros PBR **por material**."""
+        return self._pbr_buf
+
+    def set_pbr(self, slot: int, params=None) -> None:
+        """Declara metalicidad y rugosidad de un material. `None` los quita.
+
+        Un material sin declarar cae en los parámetros de escena de la feature,
+        que es el comportamiento de antes de que esto existiera: los dieciséis
+        materiales de una escena no tienen por qué querer los suyos, y obligar a
+        declararlos todos convertiría una mejora en una migración.
+        """
+        if not 0 <= slot < len(self._slots):
+            raise MaterialError(f"material {slot} no registrado: hay {len(self._slots)}")
+        if params is None:
+            self._pbr_cpu[slot] = 0.0
+        else:
+            self._pbr_cpu[slot, 0] = params.metallic
+            self._pbr_cpu[slot, 1] = params.roughness
+            self._pbr_cpu[slot, 2] = 1.0  # declarado
+            self._pbr_cpu[slot, 3] = 0.0
+        self._pbr_sucia = True
+
+    def pbr_of(self, slot: int):
+        """Lo declarado para un material, o `None`. Para tests y depuración."""
+        from engine.render.pbr import PbrParams
+
+        if not 0 <= slot < len(self._slots) or self._pbr_cpu[slot, 2] < 0.5:
+            return None
+        return PbrParams(
+            metallic=float(self._pbr_cpu[slot, 0]), roughness=float(self._pbr_cpu[slot, 1])
+        )
 
     @property
     def sampler(self):
@@ -565,6 +634,10 @@ class MaterialTable:
             gfx.write_buffer(self._tabla_buf, self._tabla_cpu)
             escritos += self._tabla_cpu.nbytes
             self._tabla_sucia = False
+        if self._pbr_sucia:
+            gfx.write_buffer(self._pbr_buf, self._pbr_cpu)
+            escritos += self._pbr_cpu.nbytes
+            self._pbr_sucia = False
         return escritos
 
     def close(self) -> None:

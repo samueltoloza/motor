@@ -156,6 +156,10 @@ valores cerrados —la del espejo vale **0,25/(π·α²)** exacto— y hoy caza 
 20**, con el superviviente medido: quitar el filtrado bilineal de la tabla lleva
 el error de 0,5366 % a 0,6311 %, aún a menos de la mitad de la puerta.
 
+**Y el PBR pasa a ser por material** (deuda #2, pagada): dos rugosidades en una
+sola llamada de dibujo, 0,036 contra 1,087. Los parámetros de escena se quedan
+como respaldo de los materiales que no declaran el suyo.
+
 ### C8 — Post-proceso / HDR
 
 | Medida | Valor | Puerta |
@@ -412,10 +416,24 @@ que lo produce es tan irreproducible como uno sin banda.
    gameplay**, que no es enumerable desde el motor —`_limpiar_scratch()` del
    banco lo enumera a mano, y esa enumeración a mano *es* el hallazgo—. Cerrarlo
    pide que el gameplay declare su estado, no que el formato guarde más cosas.
-2. **PBR con parámetros de escena, no por material.** La tabla de materiales
-   empaqueta `clase<<16|capa` en un `u32` y no tiene sitio. Cambiar ese layout
-   arrastra su shader y el criterio de los dieciséis materiales: es trabajo con
-   criterio propio.
+2. ~~PBR con parámetros de escena, no por material.~~ **Pagada**, y sin tocar el
+   `u32` de `clase|capa`: la solución no era hacerle sitio sino **no meterlo
+   ahí**. `MaterialTable` gana una tabla **paralela** de
+   `(metalicidad, rugosidad, declarado, relleno)` por material lógico, indexada
+   con el mismo slot. Las dos entradas tienen vidas distintas —`clase|capa` la
+   reescribe `sync()` cada vez que una textura acaba de cargar; el acabado lo
+   pone el juego una vez— y compartir palabra significaba que recolocar una
+   textura pisara el material, un fallo que solo aparece con carga asíncrona.
+
+   El shader elige `select(escena, material, declarado)`: **la escena sigue
+   siendo el respaldo**, así que declarar el acabado de un material no obliga a
+   declarar los dieciséis. Criterio: dos rugosidades distintas en **una sola
+   llamada de dibujo** (0,036 contra 1,087, treinta veces), con dos brazos de
+   control —sin declarar nada salen iguales, e intercambiando las rugosidades el
+   brillo cambia de lado— y **campaña de mutación propia: 7 de 7**
+   ([artefacto](fase10-mutacion-material-pbr.json)). El slice lo usa con seis
+   acabados, del hierro pulido al polvo. Coste: 16 B por material, 256 B para
+   los dieciséis del criterio.
 3. **El readback del picking es bloqueante.** La enmienda E4 del panel pedía
    región **y** asincronía con anillo; se entrega la región y el compute, no la
    asincronía. Coste medido de la deuda: encadenar consultas en un frame vacía
