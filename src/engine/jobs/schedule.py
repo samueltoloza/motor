@@ -250,15 +250,34 @@ class Schedule:
         for entry in self._entries:
             self._stages[entry.stage].append(entry)
 
-    def run(self, world: World, dt: float, frame: int = 0) -> ScheduleStats:
-        """Ejecuta una pasada completa: etapas en orden, comandos aplicados
-        en la barrera de cada etapa (el MISMO punto en ambos ejecutores)."""
+    def run(self, world: World, dt: float, frame: int = 0, *, phases=None) -> ScheduleStats:
+        """Ejecuta una pasada: etapas en orden, comandos aplicados en la barrera
+        de cada etapa (el MISMO punto en ambos ejecutores).
+
+        `phases` restringe qué sistemas corren (subsistema 28). `None` es todos.
+        **Se filtra por entrada y no se recalculan etapas**, y eso es correcto
+        por construcción: un subconjunto de una etapa sin conflictos tampoco
+        los tiene. Recalcular etapas por combinación de fases sería multiplicar
+        el análisis por nada.
+
+        Es lo que hace que la pausa sea «no ejecutar la simulación» en vez de
+        `dt = 0`: con `dt = 0` los sistemas SÍ corren, declaran `write=`, y eso
+        incrementa las versiones de tabla que viajan en el checksum. El panel lo
+        midió: versiones 2 → 62 en 60 frames de pausa falsa.
+        """
         if not self._built:
             raise ScheduleError("run() sin build()")
         debug = world.debug
         applied = 0
         timings: dict[str, float] = {}
-        for stage in self._stages:
+        for stage_completa in self._stages:
+            stage = (
+                stage_completa
+                if phases is None
+                else [e for e in stage_completa if e.spec.phase in phases]
+            )
+            if not stage:
+                continue
             for entry in stage:
                 ctx = entry.ctx
                 ctx.dt = dt

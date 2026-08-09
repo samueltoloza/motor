@@ -13,6 +13,12 @@ flujo. Es lo que permite medir el audio en una máquina sin tarjeta.
 """
 
 from engine.audio.device import AudioDevice, NullDevice, SounddeviceDevice
+from engine.audio.listener import (
+    D0,
+    Listener,
+    ganancia_por_distancia,
+    ganancias_por_distancia,
+)
 from engine.audio.mixer import BLOQUE, FRECUENCIA, PROFUNDIDAD, AudioRing, Mixer, Voice, tono
 from engine.audio.panning import (
     AZIMUT_MAX,
@@ -28,18 +34,22 @@ __all__ = [
     "AZIMUT_MAX",
     "AZIMUT_MIN",
     "BLOQUE",
+    "D0",
     "FRECUENCIA",
     "PROFUNDIDAD",
     "AudioDevice",
     "AudioRing",
+    "Listener",
     "Mixer",
     "NullDevice",
     "SounddeviceDevice",
     "Voice",
     "azimut_de_bloque",
     "azimut_de_ganancias",
+    "ganancia_por_distancia",
     "ganancias",
     "ganancias_lineales",
+    "ganancias_por_distancia",
     "potencia_db",
     "tono",
 ]

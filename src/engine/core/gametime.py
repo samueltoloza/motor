@@ -1,0 +1,126 @@
+"""Tiempo de juego: pausa y escala (subsistema 28, criterio C20).
+
+Separa **el tiempo del mundo** del tiempo de pared. El reloj de pared sigue
+corriendo siempre —la interfaz se anima, la cámara se mueve, el audio suena— y
+el del juego se puede detener y escalar.
+
+## La pausa NO es `dt = 0`
+
+Está medido por el panel y es el hallazgo que obliga a partir el `Schedule`: con
+`dt = 0` los sistemas **sí se ejecutan**, los datos no se mueven ni un bit, y el
+checksum del mundo **cambia igualmente** —versiones 2 → 62 en 60 frames—, porque
+declarar `write=` incrementa la versión de la tabla al entregarla y las
+versiones viajan en el checksum. O sea: `dt = 0` parece una pausa, no lo es, y
+el criterio C20 lo caza.
+
+La pausa de verdad es **no ejecutar los sistemas de simulación**, que es lo que
+permite `SystemPhase` (`engine.ecs.systems`) y el parámetro `phases` de
+`Schedule.run`.
+
+## Paso fijo acumulado, y por qué la escala así es bit-idéntica
+
+`advance()` acumula `dt_de_pared × escala` y devuelve **cuántos pasos completos**
+de `fixed_dt` caben. Cada paso vale exactamente `fixed_dt`, siempre el mismo
+float, así que 120 frames a escala 0,5 producen los mismos 60 pasos que 60
+frames a escala 1 — **bit a bit**, no «dentro de 10⁻⁶».
+
+Esa distinción la dejó el panel por escrito: una tolerancia de 10⁻⁶ no
+corresponde a ninguna implementación posible, porque o los pasos son el mismo
+número o son números distintos. Con paso variable escalado (`dt × 0,5` entregado
+tal cual) los pasos serían distintos y la identidad se perdería; de ahí que el
+paso sea **fijo** y la escala actúe sobre el acumulador y no sobre el paso.
+
+## El contador de frame que se guarda es el de SIMULACIÓN
+
+Decisión que el panel dejó abierta y que aquí se toma: en pausa, `sim_frame` se
+congela y `wall_frame` no. `save_game` guarda el de simulación, que es el que la
+Fase 10 demostró que hace falta para reproducir el comportamiento —restaurarlo
+bajó C5(d) de 21/400 a 15/400 y las acciones distintas de 2 a 0—. Guardar el de
+pared reintroduciría esa divergencia con otro nombre.
+"""
+
+from dataclasses import dataclass, field
+
+#: Paso de simulación por omisión. El mismo que fija el criterio C12 para la
+#: caída libre: dos pasos fijos distintos en el mismo motor serían dos físicas.
+FIXED_DT = 1.0 / 60.0
+
+#: Cota de pasos por llamada. Sin ella, un parón de la aplicación —minimizar la
+#: ventana, un `breakpoint`, una carga larga— acumula segundos y el frame
+#: siguiente intenta ponerse al día con cientos de pasos, que tarda más todavía
+#: y realimenta el problema. Es la «espiral de la muerte» clásica, y la salida
+#: es admitir que el tiempo se perdió en vez de fingir que se recupera.
+MAX_STEPS = 8
+
+
+@dataclass(slots=True)
+class GameClock:
+    """El reloj del mundo. Pausa, escala y paso fijo acumulado."""
+
+    fixed_dt: float = FIXED_DT
+    #: Multiplicador del tiempo de juego. 0 no es pausa: es escala cero, y la
+    #: diferencia importa porque con escala cero los sistemas de simulación
+    #: **no corren** por falta de pasos, pero `paused` sigue siendo `False` y
+    #: la interfaz puede distinguir «a cámara lenta parada» de «en pausa».
+    scale: float = 1.0
+    paused: bool = False
+    #: Frames de SIMULACIÓN ejecutados. Se congela en pausa. Es el que viaja en
+    #: la partida.
+    sim_frame: int = 0
+    #: Frames de pared. No se congela nunca.
+    wall_frame: int = 0
+    #: Pasos que la cota descartó. **Publicado**: un frame que pierde tiempo sin
+    #: decirlo se diagnostica como «la física va lenta», que es el sitio
+    #: equivocado donde mirar.
+    dropped_steps: int = 0
+    _acc: float = field(default=0.0, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.fixed_dt <= 0.0:
+            raise ValueError(f"fixed_dt={self.fixed_dt}: el paso debe ser positivo")
+
+    def advance(self, wall_dt: float) -> int:
+        """Consume `wall_dt` de pared. Devuelve **cuántos pasos fijos** correr.
+
+        El acumulador NO se toca en pausa. Acumular durante la pausa y soltarlo
+        de golpe al reanudar es el otro fallo clásico: el juego da un salto
+        proporcional a lo que duró el menú.
+        """
+        self.wall_frame += 1
+        if self.paused or self.scale == 0.0:
+            return 0
+        if wall_dt < 0.0:
+            raise ValueError(f"wall_dt={wall_dt}: el tiempo de pared no retrocede")
+        self._acc += wall_dt * self.scale
+        steps = int(self._acc / self.fixed_dt)
+        if steps > MAX_STEPS:
+            self.dropped_steps += steps - MAX_STEPS
+            steps = MAX_STEPS
+            # El acumulador se VACÍA, no se deja con el resto: dejarlo mantiene
+            # la deuda y el frame siguiente vuelve a topar con la cota, para
+            # siempre. Se admite que ese tiempo se perdió.
+            self._acc = 0.0
+        else:
+            self._acc -= steps * self.fixed_dt
+        self.sim_frame += steps
+        return steps
+
+    def pause(self) -> None:
+        self.paused = True
+
+    def resume(self) -> None:
+        """Reanuda **sin deuda**: lo que pasó durante la pausa no se recupera."""
+        self.paused = False
+        self._acc = 0.0
+
+    def restore(self, sim_frame: int) -> None:
+        """Restaura el contador de simulación de una partida cargada.
+
+        No toca el de pared ni el acumulador: el de pared es de esta sesión y
+        el acumulador es una fracción de frame que no significa nada fuera del
+        instante en que se midió.
+        """
+        self.sim_frame = int(sim_frame)
+
+
+__all__ = ["FIXED_DT", "MAX_STEPS", "GameClock"]

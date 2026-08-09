@@ -53,15 +53,29 @@ class Voice:
     """Una fuente sonora: su onda, su azimut y si está viva.
 
     La onda es un array de mono; el azimut lo pone quien la coloca en el mundo.
-    Deliberadamente no hay curva de distancia aquí: la caída con la distancia ya
-    tiene su ley medida en `engine.light` para la luz, y meter una versión
-    distinta para el sonido sin criterio que la mida sería inventar física.
+
+    **Enmienda del subsistema 27 (Fase 11).** Aquí decía que no había curva de
+    distancia «sin criterio que la mida». Ese criterio ya existe —C19: ley
+    `1/d²` con `d₀ = 1,0`, error ≤ 1 % sobre una década, medido del búfer de
+    salida— así que la curva entra, y entra con su medida detrás. La frase era
+    condicional y la condición se cumplió.
+
+    Una voz con `mundo` puesto calcula su ganancia de distancia contra el oyente
+    del mezclador; una sin él conserva la `ganancia` que le pusieron, que es lo
+    que hace que el criterio C4 de la Fase 10 —azimut y potencia constante— siga
+    midiendo lo mismo que medía.
     """
 
-    __slots__ = ("azimut", "bucle", "ganancia", "onda", "posicion", "viva")
+    __slots__ = ("azimut", "bucle", "ganancia", "mundo", "onda", "posicion", "viva")
 
     def __init__(
-        self, onda: np.ndarray, *, azimut: float = 0.0, ganancia: float = 1.0, bucle: bool = True
+        self,
+        onda: np.ndarray,
+        *,
+        azimut: float = 0.0,
+        ganancia: float = 1.0,
+        bucle: bool = True,
+        mundo: tuple[float, float, float] | None = None,
     ) -> None:
         self.onda = np.ascontiguousarray(onda, dtype=np.float32).reshape(-1)
         if self.onda.size == 0:
@@ -81,6 +95,16 @@ class Voice:
         self.bucle = bool(bucle)
         self.posicion = 0
         self.viva = True
+        if mundo is None:
+            self.mundo = None
+        else:
+            m = tuple(float(c) for c in mundo)
+            if len(m) != 3 or not all(np.isfinite(c) for c in m):
+                raise ValueError(
+                    f"posición de mundo {mundo!r}: hacen falta tres coordenadas "
+                    "finitas, y un no-finito contamina la mezcla entera"
+                )
+            self.mundo = m
 
     def leer(self, n: int) -> np.ndarray:
         """`n` muestras mono, avanzando el cursor. Rellena con ceros al morir."""
@@ -180,12 +204,16 @@ class Mixer:
     lectura.
     """
 
-    __slots__ = ("_bloque", "_ley", "_salida", "bloques_mezclados", "voces")
+    __slots__ = ("_bloque", "_ley", "_salida", "bloques_mezclados", "oyente", "voces")
 
-    def __init__(self, *, bloque: int = BLOQUE, ley=ganancias) -> None:
+    def __init__(self, *, bloque: int = BLOQUE, ley=ganancias, oyente=None) -> None:
         self.voces: list[Voice] = []
         self._bloque = int(bloque)
         self._ley = ley
+        #: Quién oye. Sin él, las voces con posición de mundo suenan como si no
+        #: la tuvieran: es el estado en que el motor estuvo hasta la Fase 11, y
+        #: por eso es el valor por omisión y no un error.
+        self.oyente = oyente
         self._salida = np.zeros((self._bloque, 2), dtype=np.float32)
         self.bloques_mezclados = 0
 
@@ -211,8 +239,13 @@ class Mixer:
         for voz in self.voces:
             if not voz.viva:
                 continue
-            mono = voz.leer(self._bloque) * np.float32(voz.ganancia)
-            izquierda, derecha = self._ley(voz.azimut)
+            azimut = voz.azimut
+            ganancia = voz.ganancia
+            if voz.mundo is not None and self.oyente is not None:
+                ganancia *= self.oyente.ganancia_de(voz.mundo)
+                azimut = self.oyente.azimut_de(voz.mundo)
+            mono = voz.leer(self._bloque) * np.float32(ganancia)
+            izquierda, derecha = self._ley(azimut)
             self._salida[:, 0] += mono * np.float32(izquierda)
             self._salida[:, 1] += mono * np.float32(derecha)
         self.bloques_mezclados += 1
