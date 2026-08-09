@@ -162,16 +162,32 @@ def snapshot_all() -> dict[str, dict[str, np.ndarray]]:
 
 
 def restore_all(data: dict[str, dict[str, np.ndarray]]) -> None:
-    """Restaura todo. Un módulo guardado que ya no existe es un **error**.
+    """Restaura todo. **Los dos sentidos son error**, y esa simetría costó cara.
 
-    Podría ignorarse —«ese juego ya no tiene ese sistema»— y esa tolerancia es
-    justo la que convierte un formato en un misterio. Si un módulo desaparece,
-    la partida es de otra versión del juego y hay que decirlo.
+    Un módulo en la partida que ya no está declarado siempre fue error: la
+    partida es de otra versión del juego. Lo que faltaba —y lo cazó la revisión
+    adversarial— es el sentido contrario: un módulo **declarado y ausente de la
+    partida** se saltaba en silencio y su estado vivo sobrevivía a la carga.
+
+    Ese silencio es exactamente la divergencia de la Fase 10 reabierta a
+    granularidad de módulo. Medido: cargar una partida sin scratch sobre el
+    slice real deja **15 de 400 agentes divergiendo**, con checksum distinto, y
+    `load()` no lanza. El asimétrico tenía cobertura cero: el parche no cambia
+    ni un test de los 42 que tocan el scratch.
     """
-    faltan = sorted(set(data) - set(_REGISTRY))
+    sobran = sorted(set(data) - set(_REGISTRY))
+    if sobran:
+        raise ScratchMismatch(
+            f"la partida trae scratch de módulos que no están declarados: {sobran}"
+        )
+    faltan = sorted(set(_REGISTRY) - set(data))
     if faltan:
         raise ScratchMismatch(
-            f"la partida trae scratch de módulos que no están declarados: {faltan}"
+            f"la partida no trae el scratch de {faltan}, que sí están declarados. "
+            "Cargarla dejaría el estado vivo de esos módulos encima de la partida "
+            "nueva: el mundo cuadraría y el juego se comportaría distinto, que es "
+            "el defecto que este subsistema existe para cerrar. Si la partida es "
+            "de una versión anterior del formato, es una migración, no una carga"
         )
     for name_, pieces_ in data.items():
         _REGISTRY[name_].restore(pieces_)

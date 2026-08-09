@@ -239,11 +239,31 @@ class PickReduction:
     def uniform(self):
         return self._ub
 
-    def apuntar(self, x: int, y: int, *, radio: int = 1) -> None:
+    def new_params_buffer(self):
+        """Un uniforme propio, para quien necesite VARIAS consultas en un frame.
+
+        El uniforme de esta clase es uno solo, y con una consulta por frame eso
+        basta. Con varias en el mismo pase **no**: las escrituras de cola se
+        aplican antes del command buffer, así que los N dispatch leen el último
+        punto escrito y todos responden por la última pregunta. Medido sobre el
+        slice: 2 de 4 respuestas equivocadas, en los dos órdenes, devolviendo un
+        identificador vivo y plausible de otra consulta.
+        """
+        return self._gfx.create_buffer(
+            size=16, usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST, label="pick-params"
+        )
+
+    def apuntar(self, x: int, y: int, *, radio: int = 1, target=None) -> None:
+        """Escribe el punto. `target` elige a QUÉ uniforme, no a cuál por omisión.
+
+        Sin `target` escribe en el de la clase, que es el camino bloqueante de
+        una consulta por frame. Con varias, cada una tiene que escribir en el
+        suyo o se pisan dentro del mismo pase.
+        """
         self._params[0] = max(int(x), 0)
         self._params[1] = max(int(y), 0)
         self._params[2] = max(int(radio), 0)
-        self._gfx.write_buffer(self._ub, self._params)
+        self._gfx.write_buffer(self._ub if target is None else target, self._params)
 
     def dispatch(self, compute_pass, grupo) -> None:
         compute_pass.set_pipeline(self._pipeline)

@@ -415,9 +415,8 @@ class TestContadorDeFrame:
         save(_mundo(), ruta)
         assert load(World(), ruta).frame_index == 0
 
-    def test_un_fichero_W01_se_sigue_montando(self, tmp_path) -> None:
-        """El bloque nuevo es un sufijo, así que la versión vieja se lee. Se
-        monta con frame 0, que es lo que esos ficheros significaban."""
+    def _W01(self, tmp_path):
+        """Un fichero de la versión vieja: el bloque nuevo es un sufijo."""
         from engine.serial.formato import MAGIC
 
         ruta = tmp_path / "vieja.mw"
@@ -425,11 +424,49 @@ class TestContadorDeFrame:
         crudo = ruta.read_bytes()
         assert crudo[: len(MAGIC)] == MAGIC
         ruta.write_bytes(b"MOTORW01" + crudo[len(MAGIC) : -8])
+        return ruta
 
-        destino = World()
-        info = load(destino, ruta)
+    def test_un_fichero_W01_se_sigue_montando(self, tmp_path) -> None:
+        """Sin scratch declarado, la versión vieja se lee y se monta con frame 0,
+        que es lo que esos ficheros significaban.
+
+        El registro se vacía **explícitamente** porque es global: hasta SCR-1 este
+        test dependía de que ningún test anterior hubiera importado un juego, y esa
+        dependencia era justo el agujero (ver el test de abajo).
+        """
+        from engine.serial.scratch import _REGISTRY, clear_registry
+
+        previo = dict(_REGISTRY)
+        clear_registry()
+        try:
+            destino = World()
+            info = load(destino, self._W01(tmp_path))
+        finally:
+            clear_registry()
+            _REGISTRY.update(previo)
         assert info.frame_index == 0
         assert checksum(destino) == checksum(_mundo())
+
+    def test_un_W01_con_scratch_declarado_es_una_migracion_y_no_una_carga(self, tmp_path) -> None:
+        """**SCR-1.** El contrapositivo, y el motivo de que el de arriba cambiara.
+
+        Un W01 no trae bloque de scratch. Si el juego sí declara módulos, montarlo
+        deja el estado vivo de esos módulos encima de la partida nueva: el mundo
+        cuadra —el checksum de arriba pasa— y el juego se comporta distinto. Eso es
+        la divergencia de la Fase 10 a granularidad de módulo, y `load` la callaba.
+        """
+        from engine.serial.scratch import _REGISTRY, ModuleScratch, ScratchMismatch, clear_registry
+
+        previo = dict(_REGISTRY)
+        clear_registry()
+        try:
+            ruta = self._W01(tmp_path)
+            ModuleScratch("juego.prueba").array("mapa", np.zeros(2, dtype=np.float32))
+            with pytest.raises(ScratchMismatch, match="migración"):
+                load(World(), ruta)
+        finally:
+            clear_registry()
+            _REGISTRY.update(previo)
 
     def test_un_W02_truncado_no_se_monta_en_silencio(self, tmp_path) -> None:
         ruta = tmp_path / "rota.mw"

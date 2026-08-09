@@ -373,6 +373,59 @@ class TestC22:
         finally:
             engine.close()
 
+    def test_varias_consultas_del_mismo_frame_no_se_pisan(self) -> None:
+        """**El defecto crítico de la revisión adversarial (T1).**
+
+        Con el uniforme de `PickReduction` compartido por las 16 ranuras, las N
+        consultas de un frame se escribían encima unas de otras: las escrituras
+        de cola se aplican antes del command buffer, así que los N dispatch
+        leían el ÚLTIMO punto y todos respondían por la última pregunta.
+        Medido antes del arreglo: **2 de 4 respuestas mal, en los dos órdenes**,
+        devolviendo un identificador vivo y plausible de otra consulta.
+
+        Este test compara **identificadores contra el camino bloqueante**, no
+        tickets. El que había —`test_el_ticket_casa_respuesta_con_pregunta`—
+        comprobaba que volvían los tres tickets y por eso pasaba con el defecto
+        dentro: los tickets estaban bien, las respuestas no.
+
+        Se prueban los dos ÓRDENES porque con el uniforme compartido gana el
+        último, así que un solo orden no distingue «cada una responde lo suyo»
+        de «todas responden lo del segundo».
+        """
+        # Estos dos y no otros: uno cae en el vacío (id 0) y el otro sobre un
+        # cuerpo (id 4). La aserción del final comprueba que siguen siendo
+        # distintos, porque con dos puntos que devuelvan lo mismo el banco no
+        # podría distinguir el defecto — y el primer par que probé, (4,4) y el
+        # centro, daba 0 en los dos.
+        puntos = [(0, 0), (108, 56)]
+        for orden in (puntos, list(reversed(puntos))):
+            engine, sl = self._slice()
+            try:
+                for _ in range(4):
+                    sl.avanzar(engine, 1 / 60)
+                    engine.step(1 / 60, tick=True)
+                esperado = {p: sl.picking.pick_id(*p)[0] for p in orden}
+                tickets = {sl.picking.request_pick(*p): p for p in orden}
+                recogido: dict = {}
+                for _ in range(8):
+                    sl.avanzar(engine, 1 / 60)
+                    engine.step(1 / 60, tick=True)
+                    for t, ident, _n in sl.picking.poll_picks():
+                        recogido[tickets[t]] = ident
+            finally:
+                engine.close()
+            assert len(recogido) == len(orden), "alguna consulta no maduró"
+            assert recogido == esperado, (
+                f"orden {orden}: asíncrono {recogido} contra bloqueante {esperado}"
+            )
+            # Y que el banco no sea ciego: los dos puntos tienen que dar
+            # respuestas DISTINTAS, o «cada una la suya» y «todas la misma»
+            # serían indistinguibles.
+            assert len(set(esperado.values())) == len(orden), (
+                "los dos puntos devuelven el mismo identificador: este banco no "
+                "puede distinguir el defecto que existe para cazar"
+            )
+
     def test_el_ticket_casa_respuesta_con_pregunta(self) -> None:
         """Con varias en vuelo, devolver solo el identificador obligaría al
         juego a suponer el orden — y el orden de llegada no es el de emisión."""

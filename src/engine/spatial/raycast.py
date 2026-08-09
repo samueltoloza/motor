@@ -79,8 +79,17 @@ def _circle(ox: float, oz: float, dx: float, dz: float, cx: float, cz: float, r:
     """
     mx, mz = ox - cx, oz - cz
     b = mx * dx + mz * dz
-    c = mx * mx + mz * mz - r * r
-    disc = b * b - c
+    # `r² − |m⊥|²` y NO `b² − (|m|² − r²)`, que es lo mismo en aritmética exacta
+    # y no en la de la máquina. Con el origen lejos, `b²` y `|m|²` son grandes y
+    # casi iguales: restarlos se come los dígitos y el resultado queda con la
+    # precisión ABSOLUTA de esos números grandes, no la del radio.
+    #
+    # Medido: con la forma ingenua en float32, un rayo a perpendicular 0,500042
+    # de un círculo de radio 0,5 daba IMPACTO. Tres de veinte semillas de C11
+    # suspendían por un rayo casi tangente cada una. Restando los vectores antes
+    # de elevar al cuadrado, las magnitudes en juego son del orden del radio.
+    px, pz = mx - b * dx, mz - b * dz
+    disc = r * r - (px * px + pz * pz)
     if disc < 0.0:
         return math.inf
     root = math.sqrt(disc)
@@ -142,9 +151,21 @@ def raycast(
     #
     # La solución es la del libro: recortar el rayo contra la caja de la rejilla
     # (test de losas) y empezar el recorrido en el punto de entry.
-    end_x, end_z = o_x + nx * cell, o_z + nz * cell
+    # LA CAJA SE INFLA POR EL ANILLO. Los centros están dentro de la rejilla
+    # pero los CUERPOS asoman hasta `r_max` fuera, así que un rayo que solo roza
+    # el exterior toca círculos reales. Con la caja exacta, el recorte los
+    # descartaba y el recorrido paraba en el borde: medido sobre un muro pegado
+    # al borde, **458 de 500 rayos** devolvían otra cosa que la fuerza bruta.
+    #
+    # Y lo peor no era el número: **C y Python fallaban idéntico** (0 de 500 de
+    # discrepancia entre ellos), así que la comprobación cruzada que C11 usa como
+    # red era ciega por construcción. El único oráculo que lo veía era la fuerza
+    # bruta, que corre con una sola semilla — y de 20 semillas, 3 suspendían.
+    margin = ring * cell
+    ini_x, ini_z = o_x - margin, o_z - margin
+    end_x, end_z = o_x + nx * cell + margin, o_z + nz * cell + margin
     t_in, t_out = 0.0, max_distance
-    for o, d, lo, hi in ((ox, dx, o_x, end_x), (oz, dz, o_z, end_z)):
+    for o, d, lo, hi in ((ox, dx, ini_x, end_x), (oz, dz, ini_z, end_z)):
         if abs(d) < 1e-12:
             if o < lo or o > hi:
                 return Hit()  # paralelo y fuera: no entra nunca
@@ -161,10 +182,16 @@ def raycast(
     # para que el redondeo no deje la celda calculada justo fuera.
     ex = ox + dx * t_in
     ez = oz + dz * t_in
-    cx = int((ex - o_x) / cell)
-    cz = int((ez - o_z) / cell)
-    cx = 0 if cx < 0 else (nx - 1 if cx >= nx else cx)
-    cz = 0 if cz < 0 else (nz - 1 if cz >= nz else cz)
+    # La celda de partida puede estar FUERA de la rejilla, en el margen. Se
+    # recorta al rango inflado y no a `[0, celdas)`: el recorrido tiene que
+    # poder caminar por el margen, y el anillo de cada paso ya recorta cada
+    # celda al mirarla.
+    # `math.floor` y no truncado: en el margen la celda es NEGATIVA, y truncar
+    # hacia cero manda −0,4 a la celda 0 en vez de a la −1.
+    cx = math.floor((ex - o_x) / cell)
+    cz = math.floor((ez - o_z) / cell)
+    cx = min(max(cx, -ring), nx + ring - 1)
+    cz = min(max(cz, -ring), nz + ring - 1)
 
     step_x = 1 if dx > 0.0 else (-1 if dx < 0.0 else 0)
     step_z = 1 if dz > 0.0 else (-1 if dz < 0.0 else 0)
@@ -228,13 +255,13 @@ def raycast(
         # Avance DDA: se cruza SIEMPRE el borde más cercano.
         if t_max_x < t_max_z:
             cx += step_x
-            if cx < 0 or cx >= nx:
+            if cx < -ring or cx >= nx + ring:
                 break
             t_enter = t_max_x
             t_max_x += t_delta_x
         else:
             cz += step_z
-            if cz < 0 or cz >= nz:
+            if cz < -ring or cz >= nz + ring:
                 break
             t_enter = t_max_z
             t_max_z += t_delta_z
@@ -269,7 +296,11 @@ def raycast_brute_force(
     mx = c[:, 0] - origin[0]
     mz = c[:, 1] - origin[1]
     b = mx * dx + mz * dz
-    disc = b * b - (mx * mx + mz * mz - r * r)
+    # La misma forma estable que `_circle`. El oráculo tiene que ser el MÁS
+    # preciso de los dos, no solo el de más bits: en float64 la cancelación
+    # también existe, solo que empieza doce dígitos más tarde.
+    px, pz = mx - b * dx, mz - b * dz
+    disc = r * r - (px * px + pz * pz)
     ok = disc >= 0.0
     root = np.sqrt(np.where(ok, disc, 0.0))
     t1 = b - root

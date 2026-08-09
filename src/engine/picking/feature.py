@@ -162,7 +162,7 @@ class PickingFeature(RenderFeature):
         self.draws = 0
         self._rangos: list[tuple[int, int, object]] = []
         # Anillo del camino asíncrono (subsistema 30).
-        self._slots: list[tuple[object, object]] = []
+        self._slots: list[tuple[object, object, object]] = []
         self._free_slots: list[int] = []
         self._in_flight: list[tuple[int, int, int]] = []
         self._queued: list[tuple[int, int, int, int]] = []
@@ -276,6 +276,12 @@ class PickingFeature(RenderFeature):
                         usage=BufferUsage.STORAGE | BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
                         label=f"picking-async-{i}",
                     ),
+                    # UN UNIFORME POR RANURA. Con el uniforme compartido de
+                    # `PickReduction`, las N consultas de un frame se pisaban
+                    # dentro del mismo pase y todas respondían por la última:
+                    # 2 de 4 mal sobre el slice, en los dos órdenes, con un
+                    # identificador vivo y plausible de otra pregunta.
+                    self._pick.new_params_buffer(),
                     None,
                 )
                 for i in range(RANURAS)
@@ -284,13 +290,14 @@ class PickingFeature(RenderFeature):
         self._slots = [
             (
                 buf,
+                params,
                 self._gfx.create_bind_group(
                     self._pick.layout,
-                    ((self.texture, TextureViewDesc()), self._pick.uniform, buf),
+                    ((self.texture, TextureViewDesc()), params, buf),
                     label="picking-async",
                 ),
             )
-            for buf, _ in self._slots
+            for buf, params, _ in self._slots
         ]
 
     def resize(self, width: int, height: int) -> None:
@@ -464,7 +471,7 @@ class PickingFeature(RenderFeature):
         still_flying = []
         for ticket, born, slot in self._in_flight:
             if now - born >= LATENCIA_FRAMES:
-                buf, _bind = self._slots[slot]
+                buf, _params, _bind = self._slots[slot]
                 ident, no_vacios = self._pick.leer(buf)
                 self._ready.append((ticket, ident, no_vacios))
                 self._free_slots.append(slot)
@@ -486,11 +493,12 @@ class PickingFeature(RenderFeature):
         while self._queued and self._free_slots:
             ticket, x, y, radio = self._queued.pop(0)
             slot = self._free_slots.pop()
-            _buf, bind = self._slots[slot]
-            # El uniforme se reescribe por consulta: `write_buffer` en un frame
-            # abierto se ordena con los dispatches del propio frame, así que
-            # cada dispatch ve el punto que le toca.
-            self._pick.apuntar(x, y, radio=radio)
+            _buf, params, bind = self._slots[slot]
+            # Cada consulta escribe en el uniforme DE SU RANURA. Reescribir uno
+            # compartido no funciona y está medido: las escrituras de cola se
+            # aplican antes del command buffer, así que los N dispatch leerían
+            # el último punto y todos responderían por la última pregunta.
+            self._pick.apuntar(x, y, radio=radio, target=params)
             self._pick.dispatch(cp, bind)
             self._in_flight.append((ticket, now, slot))
         cp.end()

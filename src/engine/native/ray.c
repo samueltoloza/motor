@@ -51,8 +51,15 @@ static float circle_hit(float ox, float oz, float dx, float dz,
     const float mx = ox - cx;
     const float mz = oz - cz;
     const float b = mx * dx + mz * dz;
-    const float c = mx * mx + mz * mz - r * r;
-    const float disc = b * b - c;
+    /* r^2 - |m_perp|^2 y NO b^2 - (|m|^2 - r^2). Son lo mismo en aritmetica
+     * exacta y no en la de la maquina: con el origen lejos, b^2 y |m|^2 son
+     * grandes y casi iguales, y restarlos deja el resultado con la precision
+     * ABSOLUTA de esos numeros grandes en vez de la del radio. Medido: un rayo
+     * a perpendicular 0,500042 de un circulo de radio 0,5 daba IMPACTO, y tres
+     * de veinte semillas de C11 suspendian por eso. */
+    const float px = mx - b * dx;
+    const float pz = mz - b * dz;
+    const float disc = r * r - (px * px + pz * pz);
     if (disc < 0.0f) return INFINITY;
     const float root = sqrtf(disc);
     float t = -b - root;
@@ -80,8 +87,20 @@ API void raycast_batch(
 {
     (void)m; /* el rango lo garantiza la rejilla; se recibe para documentarlo */
 
-    const float end_x = grid_x + (float)cells_x * cell;
-    const float end_z = grid_z + (float)cells_z * cell;
+    /* LA CAJA SE INFLA POR EL ANILLO, igual que en el camino de Python. Los
+     * centros estan dentro de la rejilla pero los CUERPOS asoman hasta r_max
+     * fuera: un rayo que solo roza el exterior toca circulos reales, y con la
+     * caja exacta el recorte los descartaba. Medido sobre un muro pegado al
+     * borde: 458 de 500 rayos devolvian otra cosa que la fuerza bruta.
+     *
+     * Lo grave era que C y Python fallaban IDENTICO —0 de 500 entre ellos— asi
+     * que la comprobacion cruzada que C11 usa como red era ciega por
+     * construccion. Este bloque y el de raycast.py tienen que cambiar juntos. */
+    const float margin = (float)ring * cell;
+    const float ini_x = grid_x - margin;
+    const float ini_z = grid_z - margin;
+    const float end_x = grid_x + (float)cells_x * cell + margin;
+    const float end_z = grid_z + (float)cells_z * cell + margin;
     const float r_max = r_uniform;
 
     for (int32_t i = 0; i < n; ++i) {
@@ -105,7 +124,7 @@ API void raycast_batch(
         for (int eje = 0; eje < 2; ++eje) {
             const float o = eje ? oz : ox;
             const float d = eje ? dz : dx;
-            const float lo = eje ? grid_z : grid_x;
+            const float lo = eje ? ini_z : ini_x;
             const float hi = eje ? end_z : end_x;
             if (fabsf(d) < 1e-12f) {
                 if (o < lo || o > hi) { fuera = 1; break; }
@@ -121,10 +140,14 @@ API void raycast_batch(
 
         const float ex = ox + dx * t_in;
         const float ez = oz + dz * t_in;
-        int32_t cx = (int32_t)((ex - grid_x) / cell);
-        int32_t cz = (int32_t)((ez - grid_z) / cell);
-        if (cx < 0) cx = 0; else if (cx >= cells_x) cx = cells_x - 1;
-        if (cz < 0) cz = 0; else if (cz >= cells_z) cz = cells_z - 1;
+        /* `floorf` y no truncado: en el margen la celda es NEGATIVA, y truncar
+         * hacia cero manda -0,4 a la celda 0 en vez de a la -1. El recorte va
+         * al rango inflado, no a [0, celdas): el recorrido tiene que poder
+         * caminar por el margen y el anillo ya recorta cada celda al mirarla. */
+        int32_t cx = (int32_t)floorf((ex - grid_x) / cell);
+        int32_t cz = (int32_t)floorf((ez - grid_z) / cell);
+        if (cx < -ring) cx = -ring; else if (cx >= cells_x + ring) cx = cells_x + ring - 1;
+        if (cz < -ring) cz = -ring; else if (cz >= cells_z + ring) cz = cells_z + ring - 1;
 
         const int32_t step_x = (dx > 0.0f) ? 1 : ((dx < 0.0f) ? -1 : 0);
         const int32_t step_z = (dz > 0.0f) ? 1 : ((dz < 0.0f) ? -1 : 0);
@@ -181,12 +204,12 @@ API void raycast_batch(
 
             if (t_max_x < t_max_z) {
                 cx += step_x;
-                if (cx < 0 || cx >= cells_x) break;
+                if (cx < -ring || cx >= cells_x + ring) break;
                 t_enter = t_max_x;
                 t_max_x += t_delta_x;
             } else {
                 cz += step_z;
-                if (cz < 0 || cz >= cells_z) break;
+                if (cz < -ring || cz >= cells_z + ring) break;
                 t_enter = t_max_z;
                 t_max_z += t_delta_z;
             }

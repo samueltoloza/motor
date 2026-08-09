@@ -266,10 +266,16 @@ def load(world: World, ruta) -> SaveInfo:
                 raise SaveError(f"{ruta}: fichero W03 truncado en el scratch") from exc
 
     _montar(world, tablas, generaciones, libres, retirados)
-    # DESPUÉS de montar el mundo: si el scratch no casa, el mundo ya está bien y
-    # el error señala al scratch, que es donde está el problema.
-    if pieces_:
-        restore_all(pieces_)
+    # SIEMPRE, aunque el fichero no traiga scratch. El `if pieces_:` que había
+    # aquí era la otra mitad de la asimetría: con un W01 o un W02 —que por
+    # definición no lo traen— `restore_all` NI SE LLAMABA, así que un juego con
+    # scratch declarado cargaba una partida vieja y se quedaba con su estado
+    # vivo encima. Medido sobre el slice: 15 de 400 agentes divergiendo, sin que
+    # `load()` lanzara. Ahora esa partida falla y dice por qué.
+    #
+    # Va DESPUÉS de montar el mundo a propósito: si el scratch no casa, el mundo
+    # ya está bien y el error señala al scratch, que es donde está el problema.
+    restore_all(pieces_)
     return SaveInfo(frame_index=frame_index, scratch_modules=tuple(sorted(pieces_)))
 
 

@@ -486,3 +486,119 @@ class TestRaycastEnLote:
         o, d = self._rayos_np(4, 1)
         with pytest.raises(ValueError, match="mismo instante"):
             raycast_many(grid, o, d, radii=RADIO, centers_xz=centros[:5])
+
+
+class TestRayosEnElBorde:
+    """**RAY-1 de la revisión adversarial.** El defecto que C11 no podía ver.
+
+    Los centros están dentro de la rejilla pero los CUERPOS asoman hasta `r_max`
+    fuera. Con la caja de recorrido exacta, un rayo que solo roza el exterior
+    descartaba círculos reales: medido, **458 de 500**.
+
+    Y lo grave era que **C y Python fallaban idéntico** —0 de 500 entre ellos—,
+    así que la comprobación cruzada que el banco usa como red era ciega por
+    construcción. El único oráculo que lo veía era la fuerza bruta, que corría
+    con **una sola semilla**. Por eso este banco barre veinte.
+    """
+
+    def _muro(self):
+        """200 círculos pegados al borde: centros dentro, cuerpos fuera."""
+        m, r = 30.0, 1.5
+        rng = np.random.default_rng(7)
+        c = np.stack(
+            [np.full(200, m - 0.2, dtype=np.float32), rng.uniform(-m, m, 200).astype(np.float32)],
+            axis=1,
+        ).astype(np.float32)
+        grid = SpatialGrid(origin=(-m, -m), extent=(2 * m, 2 * m), cell_size=2.0)
+        grid.rebuild(c)
+        n = 500
+        # Rayos verticales que pasan JUSTO por fuera de la caja, dentro de r.
+        xs = rng.uniform(m + 0.05, m + r - 0.05, n).astype(np.float32)
+        o = np.stack([xs, np.full(n, -m - 5.0, dtype=np.float32)], axis=1).astype(np.float32)
+        d = np.tile(np.array([[0.0, 1.0]], dtype=np.float32), (n, 1)).astype(np.float32)
+        return grid, c, o, d, r
+
+    def _bruta(self, o, d, radii, centers):
+        return np.array(
+            [
+                raycast_brute_force(
+                    (float(o[i, 0]), float(o[i, 1])),
+                    (float(d[i, 0]), float(d[i, 1])),
+                    radii=radii,
+                    centers_xz=centers,
+                ).index
+                for i in range(len(o))
+            ],
+            dtype=np.int32,
+        )
+
+    def test_un_cuerpo_que_asoma_fuera_de_la_caja_se_alcanza(self) -> None:
+        grid, c, o, d, r = self._muro()
+        esperado = self._bruta(o, d, r, c)
+        assert int((esperado >= 0).sum()) > 400, (
+            "la fuerza bruta casi no encuentra impactos: el banco no monta el caso"
+        )
+        idx, _t, _c = raycast_many(grid, o, d, radii=r, centers_xz=c)
+        assert int((idx != esperado).sum()) == 0
+
+    def test_el_camino_de_python_tambien(self) -> None:
+        """Los dos caminos por separado, porque compararlos entre sí era ciego."""
+        grid, c, o, d, r = self._muro()
+        esperado = self._bruta(o, d, r, c)
+        obtenido = np.array(
+            [
+                raycast(
+                    grid,
+                    (float(o[i, 0]), float(o[i, 1])),
+                    (float(d[i, 0]), float(d[i, 1])),
+                    radii=r,
+                    centers_xz=c,
+                ).index
+                for i in range(len(o))
+            ],
+            dtype=np.int32,
+        )
+        assert int((obtenido != esperado).sum()) == 0
+
+    def test_veinte_semillas_de_rayo_y_no_una(self) -> None:
+        """C11 con una sola semilla pasaba con el defecto dentro.
+
+        Con veinte, tres suspendían por el borde y otras tres —distintas— por un
+        rayo casi tangente cada una: `b² − (|m|² − r²)` en float32 con el origen
+        lejos se come los dígitos, y un rayo a perpendicular **0,500042** de un
+        círculo de radio 0,5 daba impacto. La forma estable lo cierra.
+        """
+        grid, centros = _escena_rayos(600, 3)
+        malas = []
+        for semilla in range(1, 21):
+            rng = np.random.default_rng(semilla)
+            rr = rng.uniform(
+                [-MUNDO * 1.2, -MUNDO * 1.2, 0.0],
+                [MUNDO * 1.2, MUNDO * 1.2, 2 * math.pi],
+                (300, 3),
+            )
+            o = np.ascontiguousarray(rr[:, :2], dtype=np.float32)
+            d = np.stack([np.cos(rr[:, 2]), np.sin(rr[:, 2])], axis=1).astype(np.float32)
+            idx, _t, _c = raycast_many(grid, o, d, radii=RADIO, centers_xz=centros)
+            fallos = int((idx != self._bruta(o, d, RADIO, centros)).sum())
+            if fallos:
+                malas.append((semilla, fallos))
+        assert not malas, f"semillas que suspenden C11: {malas}"
+
+    def test_un_rayo_casi_tangente_no_da_falso_impacto(self) -> None:
+        """El caso aislado, con el número que lo delató.
+
+        Un círculo de radio 0,5 y un rayo que pasa a 0,50004 de su centro: no lo
+        toca. Con la forma ingenua en float32 y el origen a 60 unidades, sí.
+        """
+        c = np.array([[0.0, 0.0]], dtype=np.float32)
+        grid = SpatialGrid(origin=(-MUNDO, -MUNDO), extent=(2 * MUNDO, 2 * MUNDO), cell_size=CELDA)
+        grid.rebuild(c)
+        o = np.array([[-MUNDO, 0.50004]], dtype=np.float32)
+        d = np.array([[1.0, 0.0]], dtype=np.float32)
+        idx, _t, _cc = raycast_many(grid, o, d, radii=0.5, centers_xz=c)
+        assert int(idx[0]) == NO_HIT, "impacto falso sobre un rayo que pasa de largo"
+        # Y el control: 0,49996 sí toca, o el test aprobaría rechazándolo todo.
+        o[0, 1] = 0.49996
+        idx, _t, _cc = raycast_many(grid, o, d, radii=0.5, centers_xz=c)
+        assert int(idx[0]) == 0, "el control no toca: el banco rechaza cualquier cosa"

@@ -221,3 +221,64 @@ class TestElSliceLoDeclara:
 
         declarados = set(g.SCRATCH.pieces)
         assert not declarados & {"features", "scratch_u8", "scratch_bool"}
+
+
+class TestSCR1:
+    """**SCR-1 de la revisión adversarial.** El silencio del sentido contrario.
+
+    `restore_all` comprobaba un solo sentido: un módulo en la partida que ya no
+    está declarado era error, y un módulo **declarado y ausente de la partida**
+    se saltaba sin aviso, dejando su estado vivo encima de la partida nueva.
+    Sobre el slice eso son agentes divergiendo con `load()` sin lanzar.
+
+    Hacían falta DOS parches, porque con W01/W02 `restore_all` ni se llamaba.
+    """
+
+    def test_una_partida_sin_scratch_no_se_carga_en_silencio(self, limpio, tmp_path) -> None:
+        """El caso real: una partida guardada antes de que el módulo existiera."""
+        world = World()
+        world.spawn_batch(2, Pos(xyz=np.zeros((2, 3), dtype=np.float32)))
+        ruta = tmp_path / "vieja.mw"
+        save(world, ruta)  # sin módulos declarados: la partida no trae scratch
+        world.clear()
+
+        s = ModuleScratch("juego.prueba")
+        vivo = s.array("mapa", np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32))
+        vivo[:] = 99.0  # estado de la partida ANTERIOR, que no debe sobrevivir
+        with pytest.raises(ScratchMismatch, match="no trae el scratch"):
+            load(world, ruta)
+
+    def test_el_mensaje_dice_que_es_una_migracion_y_no_una_carga(self, limpio, tmp_path) -> None:
+        """Un error que no dice qué hacer se acaba silenciando con un `try`."""
+        world = World()
+        world.spawn_batch(1, Pos(xyz=np.zeros((1, 3), dtype=np.float32)))
+        ruta = tmp_path / "v.mw"
+        save(world, ruta)
+        world.clear()
+        ModuleScratch("juego.prueba").array("mapa", np.zeros(2, dtype=np.float32))
+        with pytest.raises(ScratchMismatch) as exc:
+            load(world, ruta)
+        assert "migración" in str(exc.value)
+
+    def test_los_dos_sentidos_fallan_igual(self, limpio) -> None:
+        """Simetría. El sentido que faltaba tenía cobertura CERO: quitarle la
+        guarda al parche no cambia ni uno de los tests que ya había."""
+        ModuleScratch("juego.a").array("x", np.zeros(2, dtype=np.float32))
+        with pytest.raises(ScratchMismatch):
+            restore_all({"juego.b": {"x": np.zeros(2, dtype=np.float32)}})
+        with pytest.raises(ScratchMismatch, match="no trae el scratch"):
+            restore_all({})
+
+    def test_lo_que_si_casa_sigue_cargando(self, limpio, tmp_path) -> None:
+        """La guarda no puede haber roto el camino bueno."""
+        s = ModuleScratch("juego.prueba")
+        arr = s.array("mapa", np.array([7.0, 8.0], dtype=np.float32))
+        world = World()
+        world.spawn_batch(1, Pos(xyz=np.zeros((1, 3), dtype=np.float32)))
+        ruta = tmp_path / "n.mw"
+        save(world, ruta)
+        arr[:] = 0.0
+        world.clear()
+        info = load(world, ruta)
+        assert info.scratch_modules == ("juego.prueba",)
+        assert np.array_equal(arr, [7.0, 8.0])
