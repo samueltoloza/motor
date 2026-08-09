@@ -28,6 +28,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 FUENTES = (
     RAIZ / "src" / "engine" / "native" / "colision.c",
     RAIZ / "src" / "engine" / "native" / "nearest.c",
+    RAIZ / "src" / "engine" / "native" / "ray.c",
 )
 DESTINO = RAIZ / "src" / "engine" / "native" / "motor_native.dll"
 

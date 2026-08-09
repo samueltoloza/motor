@@ -77,12 +77,12 @@ class NativeCollision:
 
     __slots__ = (
         "_acc_pool",
-        "_celda_de",
+        "_cell_of",
         "_cursor",
         "_fn",
         "_fn_mt",
-        "_inicio",
-        "_orden",
+        "_order",
+        "_start",
         "capacity",
         "cells_x",
         "cells_z",
@@ -129,9 +129,9 @@ class NativeCollision:
         self.hilos = int(hilos)
         n_celdas = self.cells_x * self.cells_z
         self._cursor = np.zeros(n_celdas, dtype=np.int32)
-        self._inicio = np.zeros(n_celdas + 1, dtype=np.int32)
-        self._orden = np.zeros(self.capacity, dtype=np.int32)
-        self._celda_de = np.zeros(self.capacity, dtype=np.int32)
+        self._start = np.zeros(n_celdas + 1, dtype=np.int32)
+        self._order = np.zeros(self.capacity, dtype=np.int32)
+        self._cell_of = np.zeros(self.capacity, dtype=np.int32)
         # n × hilos × 2 floats: el precio de no usar candados ni atómicos. Con
         # 20.000 agentes y 4 hilos son 640 KB.
         self._acc_pool = np.zeros(self.capacity * self.hilos * 2, dtype=np.float32)
@@ -190,9 +190,9 @@ class NativeCollision:
         )
         rejilla = (
             self._ptr(self._cursor, ctypes.c_int32),
-            self._ptr(self._inicio, ctypes.c_int32),
-            self._ptr(self._orden, ctypes.c_int32),
-            self._ptr(self._celda_de, ctypes.c_int32),
+            self._ptr(self._start, ctypes.c_int32),
+            self._ptr(self._order, ctypes.c_int32),
+            self._ptr(self._cell_of, ctypes.c_int32),
         )
         if self.hilos == 1:
             half = self.capacity

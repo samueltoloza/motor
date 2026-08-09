@@ -109,9 +109,9 @@ def raycast(
     centros = np.asarray(centers_xz, dtype=np.float32)
     if centros.ndim != 2 or centros.shape[1] != 2:
         raise ValueError(f"centers_xz con forma {centros.shape}, se esperaba (n, 2)")
-    if len(centros) != grid.n_indexados:
+    if len(centros) != grid.n_indexed:
         raise ValueError(
-            f"{len(centros)} centros contra {grid.n_indexados} indexados: "
+            f"{len(centros)} centros contra {grid.n_indexed} indexados: "
             "la rejilla y las posiciones no son del mismo instante"
         )
     r_arr = None if np.isscalar(radii) else np.asarray(radii, dtype=np.float32)
@@ -131,7 +131,7 @@ def raycast(
     cell = grid.cell_size
     o_x, o_z = grid.origin
     nx, nz = grid.cells_x, grid.cells_z
-    start, order = grid.inicio, grid.orden
+    start, order = grid.start, grid.order
 
     # El rayo puede NACER FUERA de la rejilla, y entonces no vale con recortar
     # su cell: el DDA arrancaría en una celda del borde creyendo que entra en
@@ -284,4 +284,72 @@ def raycast_brute_force(
     return Hit(index=i, t=float(t[i]), cells=0)
 
 
-__all__ = ["NO_HIT", "Hit", "raycast", "raycast_brute_force"]
+__all__ = ["NO_HIT", "Hit", "raycast", "raycast_brute_force", "raycast_many"]
+
+
+def raycast_many(
+    grid,
+    origins: np.ndarray,
+    directions: np.ndarray,
+    *,
+    radii,
+    centers_xz: np.ndarray,
+    max_distance: float = math.inf,
+):
+    """`n` rayos de una vez. Devuelve `(índices (n,), t (n,), celdas (n,))`.
+
+    Existe porque el camino de uno en uno **no cabe en un frame**: medido,
+    77,86 ms por cada 1.000 rayos, o sea 4,7 veces el presupuesto entero. Y no
+    es una implementación mala: un DDA es un recorrido escalar con salida
+    temprana, y eso no se vectoriza sin materializar candidatos —que es lo que
+    hacía caro al `nearest` de numpy antes del subsistema 20—.
+
+    Por eso baja a C, con la enmienda 1 del ADR-0002 detrás: el banco demuestra
+    que el cuello es el intérprete. **Y el camino de Python se conserva**, no
+    como cortesía sino porque es la referencia contra la que C11 compara y el
+    que corre cuando no hay biblioteca nativa.
+    """
+    from engine.native import ray as _ray
+
+    centers = np.asarray(centers_xz, dtype=np.float32)
+    o = np.ascontiguousarray(origins, dtype=np.float32)
+    d = np.ascontiguousarray(directions, dtype=np.float32)
+    if o.ndim != 2 or o.shape[1] != 2 or d.shape != o.shape:
+        raise ValueError(f"se esperaba (n, 2) y llegó {o.shape} / {d.shape}")
+    if len(centers) != grid.n_indexed:
+        raise ValueError(
+            f"{len(centers)} centros contra {grid.n_indexed} indexados: "
+            "la rejilla y las posiciones no son del mismo instante"
+        )
+    n = len(o)
+    idx = np.full(n, NO_HIT, dtype=np.int32)
+    ts = np.full(n, np.inf, dtype=np.float32)
+    cells = np.zeros(n, dtype=np.int32)
+    r_max = float(radii) if np.isscalar(radii) else float(np.max(radii, initial=0.0))
+    ring = math.ceil(r_max / grid.cell_size)
+    if _ray.raycast_batch(
+        grid,
+        o,
+        d,
+        radii=radii,
+        centers_xz=centers,
+        ring=ring,
+        max_distance=max_distance,
+        out_index=idx,
+        out_t=ts,
+        out_cells=cells,
+    ):
+        return idx, ts, cells
+    # Sin biblioteca nativa: el camino de Python, rayo a rayo. Es lento y se
+    # sabe; lo que no es es distinto — C11 exige que den lo mismo.
+    for i in range(n):
+        h = raycast(
+            grid,
+            (float(o[i, 0]), float(o[i, 1])),
+            (float(d[i, 0]), float(d[i, 1])),
+            radii=radii,
+            centers_xz=centers,
+            max_distance=max_distance,
+        )
+        idx[i], ts[i], cells[i] = h.index, h.t, h.cells
+    return idx, ts, cells

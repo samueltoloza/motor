@@ -12,7 +12,13 @@ declara las suyas.
 """
 
 from engine.spatial.grid import RhiGridDesincronizada, SpatialGrid, sin_objetivo
-from engine.spatial.raycast import NO_HIT, Hit, raycast, raycast_brute_force
+from engine.spatial.raycast import (
+    NO_HIT,
+    Hit,
+    raycast,
+    raycast_brute_force,
+    raycast_many,
+)
 
 __all__ = [
     "NO_HIT",
@@ -21,5 +27,6 @@ __all__ = [
     "SpatialGrid",
     "raycast",
     "raycast_brute_force",
+    "raycast_many",
     "sin_objetivo",
 ]

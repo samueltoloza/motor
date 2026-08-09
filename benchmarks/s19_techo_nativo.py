@@ -179,8 +179,8 @@ class NativeCollision:
         # Scratch preasignado: el kernel no asigna NADA por frame, que es la
         # mitad del argumento de esta vía.
         self._cursor = np.zeros(n_celdas, dtype=np.int32)
-        self._inicio = np.zeros(n_celdas + 1, dtype=np.int32)
-        self._orden = np.zeros(n, dtype=np.int32)
+        self._start = np.zeros(n_celdas + 1, dtype=np.int32)
+        self._order = np.zeros(n, dtype=np.int32)
         self._celda = np.zeros(n, dtype=np.int32)
         self._acc_x = np.zeros(n, dtype=np.float32)
         self._acc_z = np.zeros(n, dtype=np.float32)
@@ -213,8 +213,8 @@ class NativeCollision:
             ctypes.c_float(diametro),
             ctypes.c_int32(pasadas),
             self._p(self._cursor, ctypes.c_int32),
-            self._p(self._inicio, ctypes.c_int32),
-            self._p(self._orden, ctypes.c_int32),
+            self._p(self._start, ctypes.c_int32),
+            self._p(self._order, ctypes.c_int32),
             self._p(self._celda, ctypes.c_int32),
             self._p(self._acc_x),
             self._p(self._acc_z),

@@ -10,6 +10,28 @@ fuerza bruta está **vectorizada en numpy** y el recorrido de la rejilla es un
 bucle de Python. A pocas entidades la fuerza bruta gana, y el cruce depende de
 la densidad. Un número solo, a una escala sola, escondería justo eso.
 
+## Corrección: el cociente escondía el absoluto
+
+La primera versión de este banco publicó «22,52× más rápido que la fuerza bruta
+a 20.000 entidades» y eso me hizo darlo por bueno. **Era el número equivocado
+para la pregunta equivocada.** El absoluto es 39–65 µs por rayo, o sea **79,3 ms
+por cada mil rayos: 4,7 veces el presupuesto entero del frame.** Ser 22× mejor
+que algo que no cabe no significa caber.
+
+El raycast bajó a C (`engine/native/ray.c`, `spatial.raycast_many`) con la
+enmienda 1 del ADR-0002 detrás — el banco demuestra que el cuello es el
+intérprete, igual que con `nearest`:
+
+| 1.000 rayos, 5.000 entidades | Python | C | |
+|---|---|---|---|
+| total | 79,30 ms | **0,694 ms** | **114,2×** |
+| por rayo | 79,30 µs | 0,694 µs | |
+| índices idénticos a la fuerza bruta | — | **1.000 / 1.000** | |
+
+Lo que este banco sigue midiendo, y por eso no se borra, es el **algoritmo**:
+las celdas visitadas (p50 de 1 a 5 sobre 3.600) no dependen del lenguaje, y el
+cruce contra la fuerza bruta vectorizada tampoco.
+
 Uso: `.venv\\Scripts\\python.exe -m benchmarks.s23_raycast [n...]`
 """
 

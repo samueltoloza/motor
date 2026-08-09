@@ -103,7 +103,7 @@ def nearest(
             return False
         if len(free) != len(targets_xz):
             return False
-    if grid._inicio.dtype != np.int32 or grid._orden.dtype != np.int32:
+    if grid._start.dtype != np.int32 or grid._order.dtype != np.int32:
         return False
 
     p_libre = (
@@ -127,8 +127,8 @@ def nearest(
         ctypes.c_int32(grid.cells_x),
         ctypes.c_int32(grid.cells_z),
         ctypes.c_int32(int(rings)),
-        grid._inicio.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-        grid._orden.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        grid._start.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        grid._order.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
         output.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
     )
     return True

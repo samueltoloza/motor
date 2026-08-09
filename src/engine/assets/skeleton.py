@@ -40,6 +40,7 @@ en cada importación y a acordarse de hacerlo.
 - **Sin morph targets** y sin animación de `weights`.
 """
 
+import itertools
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,6 +81,12 @@ class SkeletonAsset:
     #: al que apuntan los `JOINTS_0` de la malla, y **no** es el de los nodos.
     joints: np.ndarray  # (j,) int32
     inverse_bind: np.ndarray  # (j,4,4) float32
+    #: Tramos `[inicio, fin)` de cada nivel de profundidad. Son **contiguos**
+    #: porque el orden topológico ordena por `(profundidad, índice)`, y esa
+    #: contigüidad es lo que permite componer un nivel entero de una vez en vez
+    #: de hueso a hueso. Se derivan de `parents`, así que no viajan en el
+    #: `.mskel`: se reconstruyen al leer, una vez y no por frame.
+    levels: tuple[tuple[int, int], ...] = ()
 
     @property
     def nbytes(self) -> int:
@@ -142,6 +149,27 @@ class SkinnedMesh:
 # ── composición de poses ──────────────────────────────────────────────────
 
 
+def _levels_from_parents(parents: np.ndarray) -> tuple[tuple[int, int], ...]:
+    """Tramos contiguos por profundidad. Exige orden topológico y lo comprueba.
+
+    Sin la comprobación, un esqueleto mal ordenado daría tramos que no son
+    niveles y la composición por bloques usaría padres sin resolver — huesos en
+    sitios plausibles, sin error.
+    """
+    depth = np.zeros(len(parents), dtype=np.int32)
+    for i, p in enumerate(parents.tolist()):
+        if p >= 0:
+            if p >= i:
+                raise AssetError(
+                    f"nodo {i} con padre {p}: la jerarquía no está en orden topológico"
+                )
+            depth[i] = depth[p] + 1
+    if len(depth) and np.any(np.diff(depth) < 0):
+        raise AssetError("las profundidades no son crecientes: el orden no agrupa por nivel")
+    cortes = [0, *(np.flatnonzero(np.diff(depth)) + 1).tolist(), len(depth)]
+    return tuple((int(a), int(b)) for a, b in itertools.pairwise(cortes))
+
+
 def _trs_matrix(t: np.ndarray, r: np.ndarray, s: np.ndarray) -> np.ndarray:
     """TRS → matriz 4×4 fila-mayor, vectorizado sobre la primera dimensión.
 
@@ -150,14 +178,31 @@ def _trs_matrix(t: np.ndarray, r: np.ndarray, s: np.ndarray) -> np.ndarray:
     matriz igual de válida cuyo producto sale traspuesto, y eso no lanza: coloca
     los huesos en sitios plausibles.
     """
-    from engine.render.transform import to_matrix
-
     n = len(t)
     out = np.zeros((n, 4, 4), dtype=np.float32)
     out[:, 3, 3] = 1.0
-    for i in range(n):
-        # Escala y luego rotación, el MISMO orden que `transform.apply_trs`.
-        out[i, :3, :3] = (to_matrix(r[i]) * s[i][:, None]).T
+
+    # La rotación de TODOS los huesos de una vez. Antes esto era un bucle que
+    # llamaba a `transform.to_matrix` hueso a hueso, y cada llamada pagaba el
+    # sobrecoste de numpy sobre un array de cuatro elementos: **61 µs por
+    # hueso**, o 30,73 ms para cien personajes de cinco huesos — 1,8 veces el
+    # frame entero. El coste no era de Python: era de llamar a numpy 500 veces
+    # para hacer 500 multiplicaciones.
+    q = r / np.linalg.norm(r, axis=1, keepdims=True)
+    x, y, z, w = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    rot = np.empty((n, 3, 3), dtype=np.float32)
+    rot[:, 0, 0] = 1 - 2 * (y * y + z * z)
+    rot[:, 0, 1] = 2 * (x * y - z * w)
+    rot[:, 0, 2] = 2 * (x * z + y * w)
+    rot[:, 1, 0] = 2 * (x * y + z * w)
+    rot[:, 1, 1] = 1 - 2 * (x * x + z * z)
+    rot[:, 1, 2] = 2 * (y * z - x * w)
+    rot[:, 2, 0] = 2 * (x * z - y * w)
+    rot[:, 2, 1] = 2 * (y * z + x * w)
+    rot[:, 2, 2] = 1 - 2 * (x * x + y * y)
+    # Escala y luego rotación, el MISMO orden que `transform.apply_trs`, y la
+    # traspuesta al final igual que antes: `(R · diag(s))ᵀ`.
+    out[:, :3, :3] = np.transpose(rot * s[:, :, None], (0, 2, 1))
     out[:, 3, :3] = t
     return out
 
@@ -174,11 +219,56 @@ def global_poses(skel: SkeletonAsset, t=None, r=None, s=None) -> np.ndarray:
     locals_ = _trs_matrix(t, r, s)
     globals_ = np.empty_like(locals_)
     parents = skel.parents
-    for i in range(len(parents)):
-        p = int(parents[i])
-        # `p < i` está garantizado por el orden topológico, así que `globals_[p]`
-        # ya está resuelta. Es la razón de ser de ese invariante.
-        globals_[i] = locals_[i] if p < 0 else locals_[i] @ globals_[p]
+    # POR NIVEL, no hueso a hueso. Todos los nodos de una profundidad tienen a
+    # sus padres ya resueltos, así que se componen de una sola llamada. Antes
+    # esto era un bucle con una matmul 4×4 por hueso: **102 µs por esqueleto de
+    # cinco huesos**, o 10,17 ms para cien personajes — el coste no era la
+    # multiplicación, era llamar a numpy quinientas veces.
+    for start, stop in skel.levels or ((0, len(parents)),):
+        if start == 0 and int(parents[0]) < 0:
+            globals_[start:stop] = locals_[start:stop]
+        else:
+            globals_[start:stop] = locals_[start:stop] @ globals_[parents[start:stop]]
+    return globals_
+
+
+def global_poses_many(skel: SkeletonAsset, t, r, s) -> np.ndarray:
+    """Las poses de **m personajes** que comparten jerarquía, de una vez.
+
+    `t`/`r`/`s` son `(m, n, 3)`, `(m, n, 4)` y `(m, n, 3)`. Devuelve
+    `(m, n, 4, 4)`.
+
+    Es la respuesta al número que este subsistema no había medido: posar cien
+    personajes llamando cien veces a `global_poses` cuesta **21,4 ms con 60
+    huesos** —más que el frame entero— y el coste **no es la aritmética, es
+    llamar a numpy**. Un esqueleto de 60 huesos tiene 16 niveles, así que cien
+    personajes hacían 1.600 llamadas para multiplicar 6.000 matrices de 4×4.
+
+    Aquí son 16 llamadas en total, las mismas que para un solo personaje: la
+    dimensión de personaje viaja como eje de lote. Es exactamente la lección
+    del subsistema 20 con `nearest`, aplicada donde no toca bajar a C.
+    """
+    t = np.asarray(t, dtype=np.float32)
+    r = np.asarray(r, dtype=np.float32)
+    s = np.asarray(s, dtype=np.float32)
+    if t.ndim != 3 or r.ndim != 3 or s.ndim != 3:
+        raise AssetError(f"se esperaba (m, n, ·) y llegó t{t.shape} r{r.shape} s{s.shape}")
+    m, n = t.shape[0], t.shape[1]
+    if n != skel.n_nodes:
+        raise AssetError(f"{n} nodos por personaje contra {skel.n_nodes} del esqueleto")
+
+    locals_ = _trs_matrix(t.reshape(m * n, 3), r.reshape(m * n, 4), s.reshape(m * n, 3))
+    locals_ = locals_.reshape(m, n, 4, 4)
+    globals_ = np.empty_like(locals_)
+    parents = skel.parents
+    for start, stop in skel.levels or ((0, n),):
+        if start == 0 and int(parents[0]) < 0:
+            globals_[:, start:stop] = locals_[:, start:stop]
+        else:
+            # `[:, padres]` toma, para cada personaje, la global de su propio
+            # padre. Indexar con el array de padres sobre el eje de nodo es lo
+            # que mantiene la dimensión de lote sin un bucle por personaje.
+            globals_[:, start:stop] = locals_[:, start:stop] @ globals_[:, parents[start:stop]]
     return globals_
 
 
@@ -340,6 +430,7 @@ def import_skeleton(
         raise AssetError(f"{len(inverse_bind)} inverseBindMatrices para {len(joints)} joints")
 
     skel = SkeletonAsset(
+        levels=_levels_from_parents(parents),
         names=tuple(names),
         parents=parents,
         rest_t=t,
@@ -481,6 +572,7 @@ def read_skeleton(path: Path) -> SkeletonAsset:
         names.append(raw_[off : off + length_].decode("utf-8"))
         off += length_
     return SkeletonAsset(
+        levels=_levels_from_parents(parents),
         names=tuple(names),
         parents=parents,
         rest_t=t,

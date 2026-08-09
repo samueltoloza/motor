@@ -90,7 +90,6 @@ class CollisionWorld:
         "_est_centros",
         "_est_conteo",
         "_est_gen",
-        "_est_inicio",
         "_est_items",
         "_est_radio",
         "_grid",
@@ -99,6 +98,7 @@ class CollisionWorld:
         "_racha",
         "_rng",
         "_rot",
+        "_static_start",
         "cota_pares",
         "diametro",
         "grid",
@@ -154,7 +154,7 @@ class CollisionWorld:
         self._est_radio = None
         self._est_centros = None
         self._est_conteo = None
-        self._est_inicio = None
+        self._static_start = None
         self._est_items = None
         self._rot = 0
         self._rng = np.random.default_rng(semilla)
@@ -193,18 +193,18 @@ class CollisionWorld:
         13 % del total bajo estampida y deja pasar la explosión entera.
         """
         grid = self._grid
-        conteo, inicio = grid.conteo, grid.inicio
+        counts, start = grid.counts, grid.start
         cuantos = self._cuantos[:, :n]
         # Celda de cada slot, en **O(n)**. La forma natural
         # —`np.repeat(arange(n_cells), conteo)`— es O(celdas) y no depende del
         # número de agentes: con celda igual al diámetro, el mundo del slice
         # tiene 57.600 celdas contra 2.000 agentes, y ese suelo era la partida
         # dominante del frame (3,68 ms, la mayor parte sin ser pares).
-        celda_slot = grid.celda_de_punto[grid.orden]
-        rango = np.arange(n, dtype=np.int64) - inicio[celda_slot]
+        celda_slot = grid.cell_of_point[grid.order]
+        rango = np.arange(n, dtype=np.int64) - start[celda_slot]
         # Barrido 0: la celda propia, en triangular. Cada slot se empareja con
         # los que van DESPUÉS de él en su celda, así que ningún par se repite.
-        np.subtract(conteo[celda_slot] - 1, rango, out=cuantos[0])
+        np.subtract(counts[celda_slot] - 1, rango, out=cuantos[0])
         cx = celda_slot % grid.cells_x
         cz = celda_slot // grid.cells_x
         for k, (dx, dz) in enumerate(_OFFSETS, start=1):
@@ -212,7 +212,7 @@ class CollisionWorld:
             vz = cz + dz
             dentro = (vx >= 0) & (vx < grid.cells_x) & (vz >= 0) & (vz < grid.cells_z)
             vecina = np.where(dentro, vz * grid.cells_x + vx, 0)
-            np.copyto(cuantos[k], np.where(dentro, conteo[vecina], 0))
+            np.copyto(cuantos[k], np.where(dentro, counts[vecina], 0))
         return cuantos
 
     def _expandir(self, n: int, cuantos: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -226,8 +226,8 @@ class CollisionWorld:
         aplane (0,39–0,81× medido).
         """
         grid = self._grid
-        orden, inicio = grid.orden, grid.inicio
-        celda_slot = grid.celda_de_punto[orden]
+        order, start = grid.order, grid.start
+        celda_slot = grid.cell_of_point[order]
         cx = celda_slot % grid.cells_x
         cz = celda_slot // grid.cells_x
         slots = np.arange(n, dtype=np.int64)
@@ -250,9 +250,9 @@ class CollisionWorld:
                 vecina = (cz + dz) * grid.cells_x + (cx + dx)
                 # `c` ya vale 0 donde la vecina cae fuera, así que `repeat` no
                 # materializa nada de esas filas y el índice no llega a usarse.
-                b_slot = np.repeat(inicio[np.clip(vecina, 0, grid.n_cells - 1)], c) + desp
-            trozos_a.append(orden[a_slot])
-            trozos_b.append(orden[b_slot])
+                b_slot = np.repeat(start[np.clip(vecina, 0, grid.n_cells - 1)], c) + desp
+            trozos_a.append(order[a_slot])
+            trozos_b.append(order[b_slot])
         if not trozos_a:
             vacio = np.empty(0, dtype=np.int32)
             return vacio, vacio
@@ -269,7 +269,7 @@ class CollisionWorld:
         nadie —medido, deja a un agente sin atender 150–225 frames seguidos—
         mientras que rotar por identidad la acota en `ceil(total/cota)`.
         """
-        orden = self._grid.orden
+        order = self._grid.order
         por_slot = cuantos.sum(axis=0)
         total = int(por_slot.sum())
         racha = self._racha[:n]
@@ -280,7 +280,7 @@ class CollisionWorld:
         # Coste por agente, en espacio de agente (no de slot): es lo que hace
         # que la rotación sea estable entre frames.
         por_agente = np.zeros(n, dtype=np.int64)
-        por_agente[orden] = por_slot
+        por_agente[order] = por_slot
         rot = self._rot % n
         rotado = np.arange(n, dtype=np.int64)
         rotado += rot
@@ -295,7 +295,7 @@ class CollisionWorld:
         diferidos = n - int(servido.sum())
         racha[~servido] += 1
         racha[servido] = 0
-        cuantos *= servido[orden]
+        cuantos *= servido[order]
         return total, int(cuantos.sum()), diferidos
 
     # -- el paso -------------------------------------------------------------
@@ -568,13 +568,13 @@ class CollisionWorld:
                 vz = cz + dz
                 dentro = (vx >= 0) & (vx < grid.cells_x) & (vz >= 0) & (vz < grid.cells_z)
                 v = np.where(dentro, vz * grid.cells_x + vx, 0)
-                cuantos = np.where(dentro, grid.conteo[v], 0).astype(np.int64)
+                cuantos = np.where(dentro, grid.counts[v], 0).astype(np.int64)
                 vecinas.append((v, cuantos))
                 conteo_dil += cuantos
-        inicio_dil = np.zeros(n_c + 1, dtype=np.int64)
-        np.cumsum(conteo_dil, out=inicio_dil[1:])
-        items = np.empty(int(inicio_dil[-1]), dtype=np.int64)
-        cursor = inicio_dil[:-1].copy()
+        dilated_start = np.zeros(n_c + 1, dtype=np.int64)
+        np.cumsum(conteo_dil, out=dilated_start[1:])
+        items = np.empty(int(dilated_start[-1]), dtype=np.int64)
+        cursor = dilated_start[:-1].copy()
         for v, cuantos in vecinas:
             total = int(cuantos.sum())
             if total == 0:
@@ -582,10 +582,10 @@ class CollisionWorld:
             base = np.cumsum(cuantos) - cuantos
             desp = np.arange(total, dtype=np.int64) - np.repeat(base, cuantos)
             destino = np.repeat(cursor, cuantos) + desp
-            items[destino] = grid.orden[np.repeat(grid.inicio[v], cuantos) + desp]
+            items[destino] = grid.order[np.repeat(grid.start[v], cuantos) + desp]
             cursor += cuantos
         self._est_conteo = conteo_dil
-        self._est_inicio = inicio_dil
+        self._static_start = dilated_start
         self._est_items = items
 
     def _pares_contra_estaticos(self, xz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -609,7 +609,7 @@ class CollisionWorld:
         base = np.cumsum(cuantos) - cuantos
         desp = np.arange(total, dtype=np.int64) - np.repeat(base, cuantos)
         filas = np.repeat(np.arange(n, dtype=np.int64), cuantos)
-        cols = self._est_items[np.repeat(self._est_inicio[celda], cuantos) + desp]
+        cols = self._est_items[np.repeat(self._static_start[celda], cuantos) + desp]
         return filas, cols
 
     def _resolver_estaticos(self, pos: np.ndarray, radio_estatico: float) -> tuple[int, float]:

@@ -36,7 +36,13 @@ from engine.physics.motion import (
     integrate,
     masses_to_inverse,
 )
-from engine.spatial import NO_HIT, SpatialGrid, raycast, raycast_brute_force
+from engine.spatial import (
+    NO_HIT,
+    SpatialGrid,
+    raycast,
+    raycast_brute_force,
+    raycast_many,
+)
 
 MUNDO = 60.0
 CELDA = 2.0
@@ -342,8 +348,8 @@ def _raycast_saboteado(grid, origin, direction, *, radio: float, centros) -> int
     while True:
         c = cz * nx + cx
         mejor_t, mejor_i = math.inf, NO_HIT
-        for k in range(int(grid.inicio[c]), int(grid.inicio[c + 1])):
-            j = int(grid.orden[k])
+        for k in range(int(grid.start[c]), int(grid.start[c + 1])):
+            j = int(grid.order[k])
             t = _circle(ox, oz, dx, dz, float(centros[j, 0]), float(centros[j, 1]), radio)
             if t < mejor_t:
                 mejor_t, mejor_i = t, j
@@ -359,3 +365,124 @@ def _raycast_saboteado(grid, origin, direction, *, radio: float, centros) -> int
             if cz < 0 or cz >= nz:
                 return NO_HIT
             tmz += tdz
+
+
+class TestRaycastEnLote:
+    """C11 sobre el camino nativo (subsistema 22 revisado, Fase 11).
+
+    El camino de uno en uno **no cabe en un frame**: 79,30 µs por rayo, o sea
+    79,3 ms por cada mil — 4,7 veces el presupuesto entero. Un DDA es un
+    recorrido escalar con salida temprana y no se vectoriza sin materializar
+    candidatos, así que baja a C con la enmienda 1 del ADR-0002 detrás: el banco
+    demuestra que el cuello es el intérprete.
+
+    Medido: **0,694 ms los mismos mil rayos, 114,2×**, con 1.000 de 1.000
+    índices idénticos a la fuerza bruta.
+    """
+
+    def _escena(self, n=600, semilla=3):
+        grid, centros = _escena_rayos(n, semilla)
+        return grid, centros
+
+    def _rayos_np(self, cuantos, semilla):
+        rng = np.random.default_rng(semilla)
+        rr = rng.uniform([-MUNDO, -MUNDO, 0.0], [MUNDO, MUNDO, 2 * math.pi], (cuantos, 3))
+        o = np.ascontiguousarray(rr[:, :2], dtype=np.float32)
+        d = np.stack([np.cos(rr[:, 2]), np.sin(rr[:, 2])], axis=1).astype(np.float32)
+        return o, d
+
+    def test_c11_mil_rayos_en_lote_coinciden_con_la_fuerza_bruta(self) -> None:
+        """El criterio, sobre el camino que el juego usará de verdad."""
+        grid, centros = self._escena()
+        o, d = self._rayos_np(1000, 11)
+        idx, _t, _c = raycast_many(grid, o, d, radii=RADIO, centers_xz=centros)
+        esperado = np.array(
+            [
+                raycast_brute_force(
+                    (float(o[i, 0]), float(o[i, 1])),
+                    (float(d[i, 0]), float(d[i, 1])),
+                    radii=RADIO,
+                    centers_xz=centros,
+                ).index
+                for i in range(len(o))
+            ],
+            dtype=np.int32,
+        )
+        distintos = int((idx != esperado).sum())
+        assert distintos == 0, f"{distintos}/1000 índices distintos de la fuerza bruta"
+
+    def test_el_lote_y_el_camino_de_uno_en_uno_dan_lo_mismo(self) -> None:
+        """La equivalencia que hace que el respaldo sirva de respaldo.
+
+        Sin biblioteca nativa, `raycast_many` recorre en Python; con ella, en C.
+        Que den lo mismo es lo que permite que el fallback no sea otro motor.
+        """
+        grid, centros = self._escena(400, 5)
+        o, d = self._rayos_np(300, 13)
+        idx, ts, cells = raycast_many(grid, o, d, radii=RADIO, centers_xz=centros)
+        for i in range(len(o)):
+            h = raycast(
+                grid,
+                (float(o[i, 0]), float(o[i, 1])),
+                (float(d[i, 0]), float(d[i, 1])),
+                radii=RADIO,
+                centers_xz=centros,
+            )
+            assert int(idx[i]) == h.index, f"rayo {i}: {idx[i]} contra {h.index}"
+            assert int(cells[i]) == h.cells
+            if h.index != NO_HIT:
+                # `rel=1e-4` y no exactitud: **el índice sí es idéntico —que es
+                # lo que C11 exige— pero la distancia no puede serlo**. El
+                # kernel calcula en float32, que es el tipo de los datos, y el
+                # camino de Python promueve a float64 en `math.sqrt`. Medido:
+                # 77,73592 contra 77,73865, o sea 3,5e-5 relativo.
+                #
+                # Se declara aquí en vez de igualar los tipos porque igualarlos
+                # significaría bajar Python a float32 —perdiendo precisión en la
+                # referencia— o subir C a double, que dobla el ancho de banda
+                # del kernel para un número que nadie compara con esa exigencia.
+                assert float(ts[i]) == pytest.approx(h.t, rel=1e-4)
+
+    def test_con_radios_por_entidad_tambien(self) -> None:
+        grid, centros = self._escena(400, 5)
+        rng = np.random.default_rng(7)
+        radii = (rng.random(len(centros)).astype(np.float32) * 1.4 + 0.1).astype(np.float32)
+        o, d = self._rayos_np(400, 13)
+        idx, _t, _c = raycast_many(grid, o, d, radii=radii, centers_xz=centros)
+        esperado = np.array(
+            [
+                raycast_brute_force(
+                    (float(o[i, 0]), float(o[i, 1])),
+                    (float(d[i, 0]), float(d[i, 1])),
+                    radii=radii,
+                    centers_xz=centros,
+                ).index
+                for i in range(len(o))
+            ],
+            dtype=np.int32,
+        )
+        assert int((idx != esperado).sum()) == 0
+
+    def test_no_recorre_la_rejilla_entera(self) -> None:
+        """Acertar mirándolo todo no es acertar, también en C."""
+        grid, centros = self._escena(2000, 3)
+        o, d = self._rayos_np(200, 17)
+        _i, _t, cells = raycast_many(grid, o, d, radii=RADIO, centers_xz=centros)
+        assert int(cells.max()) < grid.n_cells * 0.2
+
+    def test_una_forma_que_no_es_de_rayos_se_rechaza(self) -> None:
+        grid, centros = self._escena(10, 2)
+        with pytest.raises(ValueError, match="se esperaba"):
+            raycast_many(
+                grid,
+                np.zeros((3, 3), np.float32),
+                np.zeros((3, 3), np.float32),
+                radii=RADIO,
+                centers_xz=centros,
+            )
+
+    def test_la_rejilla_y_las_posiciones_tienen_que_ser_del_mismo_instante(self) -> None:
+        grid, centros = self._escena(10, 2)
+        o, d = self._rayos_np(4, 1)
+        with pytest.raises(ValueError, match="mismo instante"):
+            raycast_many(grid, o, d, radii=RADIO, centers_xz=centros[:5])

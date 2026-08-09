@@ -83,12 +83,12 @@ class TestRejillaInPlace:
         grid.rebuild(xz)
         celdas = grid.cell_of(xz)
         esperado = np.argsort(celdas, kind="stable").astype(np.int32)
-        conteo = np.bincount(celdas, minlength=grid.n_cells).astype(np.int32)
-        inicio = np.zeros(grid.n_cells + 1, dtype=np.int32)
-        np.cumsum(conteo, out=inicio[1:])
-        assert np.array_equal(grid.orden, esperado)
-        assert np.array_equal(grid.conteo, conteo)
-        assert np.array_equal(grid.inicio, inicio)
+        counts = np.bincount(celdas, minlength=grid.n_cells).astype(np.int32)
+        start = np.zeros(grid.n_cells + 1, dtype=np.int32)
+        np.cumsum(counts, out=start[1:])
+        assert np.array_equal(grid.order, esperado)
+        assert np.array_equal(grid.counts, counts)
+        assert np.array_equal(grid.start, start)
 
     def test_rebuild_no_asigna_en_regimen(self) -> None:
         """Tras el primer rebuild, los buffers no vuelven a crecer.
@@ -330,8 +330,8 @@ class TestRevisionAdversarial:
             grid.rebuild(xz)
             celdas = grid.cell_of(xz)
             assert celdas.dtype == np.int64, "la clave se calcularia en int32 y desbordaria"
-            assert np.array_equal(grid.orden, np.argsort(celdas, kind="stable").astype(np.int32))
-            assert grid.agrupamiento_valido(), f"n={n}: el agrupamiento salio desordenado"
+            assert np.array_equal(grid.order, np.argsort(celdas, kind="stable").astype(np.int32))
+            assert grid.grouping_is_valid(), f"n={n}: el agrupamiento salio desordenado"
 
     def test_el_invariante_correcto_no_es_la_permutacion(self) -> None:
         """El aserto que NO sirve: en el régimen silencioso `orden` sí es una
@@ -340,12 +340,12 @@ class TestRevisionAdversarial:
         rng = np.random.default_rng(1)
         grid = SpatialGrid(origin=(-110.0, -110.0), extent=(220.0, 220.0), cell_size=1.0)
         grid.rebuild(rng.uniform(-100, 100, (2_000, 2)).astype(np.float32))
-        assert grid.agrupamiento_valido()
+        assert grid.grouping_is_valid()
         # Y el invariante detecta un agrupamiento roto, que es lo que lo hace útil.
-        grid._orden[:2] = grid._orden[:2][::-1] if grid.n_indexados > 1 else grid._orden[:2]
-        roto = not grid.agrupamiento_valido()
+        grid._order[:2] = grid._order[:2][::-1] if grid.n_indexed > 1 else grid._order[:2]
+        roto = not grid.grouping_is_valid()
         grid.rebuild(rng.uniform(-100, 100, (2_000, 2)).astype(np.float32))
-        assert roto or grid.agrupamiento_valido()
+        assert roto or grid.grouping_is_valid()
 
     def test_la_rejilla_gigante_se_rechaza(self) -> None:
         """No había ninguna validación sobre el número de celdas, y el margen de

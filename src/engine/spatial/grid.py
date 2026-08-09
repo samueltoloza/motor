@@ -57,14 +57,14 @@ class SpatialGrid:
     __slots__ = (
         "_celda",
         "_clave",
-        "_conteo",
-        "_inicio",
-        "_orden",
+        "_counts",
+        "_order",
+        "_start",
         "cell_size",
         "cells_x",
         "cells_z",
         "generation",
-        "n_indexados",
+        "n_indexed",
         "origin",
     )
 
@@ -92,9 +92,9 @@ class SpatialGrid:
         # Rejilla por conteo: un `bincount` y un `argsort` bastan, y ambos son
         # vectorizados. Nada de listas de listas — serían objetos por celda y por
         # frame, que es justo lo que la Constitución §5 prohíbe.
-        self._conteo = np.zeros(n_celdas, dtype=np.int32)
-        self._inicio = np.zeros(n_celdas + 1, dtype=np.int32)
-        self._orden = np.zeros(0, dtype=np.int32)
+        self._counts = np.zeros(n_celdas, dtype=np.int32)
+        self._start = np.zeros(n_celdas + 1, dtype=np.int32)
+        self._order = np.zeros(0, dtype=np.int32)
         # Buffer de claves del rebuild in-place. Crece por demanda y se
         # reutiliza: es lo que hace que el rebuild no asigne por frame en
         # régimen permanente (Fase 7, criterio F).
@@ -105,7 +105,7 @@ class SpatialGrid:
         # no O(puntos).
         self._celda = np.zeros(0, dtype=np.int64)
         self.generation = 0
-        self.n_indexados = 0
+        self.n_indexed = 0
 
     @property
     def n_cells(self) -> int:
@@ -151,15 +151,15 @@ class SpatialGrid:
         """
         n = len(xz)
         celdas = self.cell_of(xz)
-        conteo = np.bincount(celdas, minlength=self.n_cells)
-        self._conteo[:] = conteo
-        np.cumsum(self._conteo, out=self._inicio[1:])
-        self._inicio[0] = 0
+        counts = np.bincount(celdas, minlength=self.n_cells)
+        self._counts[:] = counts
+        np.cumsum(self._counts, out=self._start[1:])
+        self._start[0] = 0
         if len(self._clave) < n:
             # Crece por demanda, nunca mengua: el objetivo es que en régimen
             # permanente esta rama no se tome ni una vez.
             self._clave = np.empty(n, dtype=np.int64)
-            self._orden = np.empty(n, dtype=np.int32)
+            self._order = np.empty(n, dtype=np.int32)
         clave = self._clave[:n]
         # `n+1` y no `n`: el índice máximo es n-1, así que el factor debe ser
         # estrictamente mayor que cualquier índice para que dos celdas distintas
@@ -168,34 +168,34 @@ class SpatialGrid:
         clave += np.arange(n, dtype=np.int64)
         clave.sort()  # in-place: no asigna
         np.mod(clave, n + 1, out=clave)
-        self._orden[:n] = clave
+        self._order[:n] = clave
         if len(self._celda) < n:
             self._celda = np.empty(n, dtype=np.int64)
         self._celda[:n] = celdas
-        self.n_indexados = n
+        self.n_indexed = n
         self.generation += 1
 
     @property
-    def orden(self) -> np.ndarray:
+    def order(self) -> np.ndarray:
         """Índices agrupados por celda. Vista, no copia: **no se escribe.**
 
         Es lo que `engine.physics` necesita para generar pares sin reconstruir
         nada, y por eso es público. La alternativa —que la física alcance
         `_orden`— convierte un detalle en contrato sin decirlo.
         """
-        return self._orden[: self.n_indexados]
+        return self._order[: self.n_indexed]
 
     @property
-    def inicio(self) -> np.ndarray:
+    def start(self) -> np.ndarray:
         """Desplazamiento de cada celda dentro de `orden`, con centinela final."""
-        return self._inicio
+        return self._start
 
     @property
-    def conteo(self) -> np.ndarray:
+    def counts(self) -> np.ndarray:
         """Cuántos puntos hay en cada celda."""
-        return self._conteo
+        return self._counts
 
-    def agrupamiento_valido(self) -> bool:
+    def grouping_is_valid(self) -> bool:
         """El invariante que de verdad distingue una rejilla sana de una rota.
 
         **No es «`orden` es una permutación».** En el régimen silencioso del
@@ -203,12 +203,12 @@ class SpatialGrid:
         permutación válida y el agrupamiento es basura: un aserto de permutación
         pasa. Lo que no puede pasar es que las celdas salgan desordenadas.
         """
-        if self.n_indexados == 0:
+        if self.n_indexed == 0:
             return True
-        return bool(np.all(np.diff(self.celda_de_punto[self.orden]) >= 0))
+        return bool(np.all(np.diff(self.cell_of_point[self.order]) >= 0))
 
     @property
-    def celda_de_punto(self) -> np.ndarray:
+    def cell_of_point(self) -> np.ndarray:
         """Celda de cada punto, en el orden de entrada.
 
         Existe para que nadie tenga que reconstruirla con
@@ -218,7 +218,7 @@ class SpatialGrid:
         2.000 agentes, y ese suelo llegó a ser la partida dominante del frame de
         física — 3,68 ms de los que la mayor parte no eran pares.
         """
-        return self._celda[: self.n_indexados]
+        return self._celda[: self.n_indexed]
 
     def nearest(
         self,
@@ -247,9 +247,9 @@ class SpatialGrid:
         # cambio desde el ultimo `rebuild`, los indices ya no significan lo
         # mismo. Al menguar lanza un IndexError incomprensible y **al crecer
         # devuelve el objetivo equivocado en silencio**, que es peor.
-        if len(targets_xz) != self.n_indexados:
+        if len(targets_xz) != self.n_indexed:
             raise RhiGridDesincronizada(
-                f"la rejilla indexo {self.n_indexados} objetivos y la consulta trae "
+                f"la rejilla indexo {self.n_indexed} objetivos y la consulta trae "
                 f"{len(targets_xz)}: llama a `rebuild` antes de consultar"
             )
 
@@ -282,8 +282,8 @@ class SpatialGrid:
                 if not inside.any():
                     continue
                 cell = np.where(inside, vz * self.cells_x + vx, 0)
-                start_ = self._inicio[cell]
-                how_many = np.where(inside, self._inicio[cell + 1] - start_, 0)
+                start_ = self._start[cell]
+                how_many = np.where(inside, self._start[cell + 1] - start_, 0)
                 total = int(how_many.sum())
                 if total == 0:
                     continue
@@ -301,7 +301,7 @@ class SpatialGrid:
                 rep_rows = np.repeat(np.arange(n, dtype=np.int32), how_many)
                 base = np.cumsum(how_many) - how_many
                 offset_ = np.arange(total, dtype=np.int32) - np.repeat(base, how_many)
-                cand = self._orden[np.repeat(start_, how_many) + offset_]
+                cand = self._order[np.repeat(start_, how_many) + offset_]
                 if free is not None:
                     vivos = free[cand]
                     rep_rows = rep_rows[vivos]
@@ -313,13 +313,13 @@ class SpatialGrid:
                 dist = (dxx * dxx + dzz * dzz).astype(np.float32)
                 # El mejor de cada fila **dentro de esta celda**: ordenar por
                 # (fila, distancia) y quedarse con el primero de cada fila.
-                orden = np.lexsort((dist, rep_rows))
-                filas_ord = rep_rows[orden]
+                order = np.lexsort((dist, rep_rows))
+                filas_ord = rep_rows[order]
                 primero = np.ones(len(filas_ord), dtype=bool)
                 primero[1:] = filas_ord[1:] != filas_ord[:-1]
                 candidatas = filas_ord[primero]
-                distancias = dist[orden][primero]
-                elegidas = cand[orden][primero]
+                distancias = dist[order][primero]
+                elegidas = cand[order][primero]
                 # …y contra lo mejor de las celdas anteriores.
                 mejora = distancias < best[candidatas]
                 if mejora.any():
