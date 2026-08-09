@@ -205,7 +205,7 @@ Cierra dentro, como primera tarea, la **línea base en máquina fría**: lleva o
 fases pendiente, y sin ella todos los presupuestos absolutos del proyecto están
 medidos en caliente, contra lo que exige la Constitución §4.1.
 
-## Fase 10 — «El jugador entra en el slice» (abierta · [diseño v2](design/fase10-v2.md) · [panel](design/fase10-v1-panel.md))
+## Fase 10 — «El jugador entra en el slice» ✅ (cerrada 2026-08-07 · [informe](fase10-informe.md) · [diseño v2](design/fase10-v2.md) · [panel](design/fase10-v1-panel.md) · [revisión](fase10-revision.md))
 
 **Once subsistemas**, alcance elegido por el director conociendo el historial de
 fases grandes. El panel encontró **tres bloqueantes** antes de escribir una línea:
@@ -218,7 +218,13 @@ que además añade dos subsistemas que la v1 omitía: **pases y destino de escen
 Se difiere por **unidad**, no por subsistema: `U1 = {pases, sombras, PBR,
 post-proceso, iluminación}` comparte pipeline y no se puede partir.
 
-## Fase 11 — La simulación cabe en el presupuesto (abierta 2026-08-08 · [diseño v5](design/fase11-v5.md) · [panel v4](design/fase11-v4-panel.md) · [panel v1](design/fase11-v1-panel.md))
+## Fase 11 — La simulación cabe en el presupuesto ✅ (cerrada 2026-08-09 · [informe](fase11-informe.md) · [diseño v5](design/fase11-v5.md) · [panel v4](design/fase11-v4-panel.md) · [panel v1](design/fase11-v1-panel.md) · [revisión](fase11-revision.md))
+
+**Diecinueve piezas entregadas, ninguna diferida. Veintiún criterios obtenidos y dos que NO ARBITRAN** —C16 y C22—: no fallan, es que su sabotaje no separa de su camino sano. La predicción falsable de la §9 del diseño («si el historial manda, U3 cae entera y la fase cierra con 15 piezas o menos») **se cumplió al revés**: el historial no mandó.
+
+C1 pasa de **8,0971 a 4,83–5,39 ms** y el techo **no se encontró**: el barrido llegó a 32.000 agentes con el frame al 19 % del presupuesto. Enmienda propuesta a la Constitución §4 —de «~5.000» a «≥ 32.000 medido»— pendiente de decisión del director.
+
+Revisión adversarial: 23 defectos, **todos cerrados**. 1.024 tests.
 
 El slice lo demandó con un número: la colonia a 20.000 agentes gasta **21,92 ms
 p50 de física sobre 27,08 de simulación** —el 81 % del frame, 30,9 M pares
