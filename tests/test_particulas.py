@@ -82,13 +82,16 @@ def _sistema(engine, **kwargs) -> tuple[ParticleFeature, object]:
 
 
 def _frame(engine, f: ParticleFeature, target, *, dt: float = DT):
-    """Un frame completo: compute → render. Devuelve (stats, imagen)."""
+    """Un frame completo: compute → render. Devuelve (stats, imagen).
+
+    El pase de compute lo abre `extract` desde que la feature es autónoma; este
+    banco solo pone el `dt` y dibuja. Abrirlo aquí también daba «label de pass
+    duplicado», que es la RHI haciendo su trabajo.
+    """
+    f.dt = dt
     frame = engine.gfx.begin_frame()
     assert frame is not None
     f.extract(frame)
-    cp = frame.compute_pass(label="particulas-sim")
-    f.simular(cp, dt)
-    cp.end()
     rp = frame.render_pass(
         colors=(ColorAttachment(target=target.texture, clear_value=(0.0, 0.0, 0.0, 1.0)),),
         label="particulas",

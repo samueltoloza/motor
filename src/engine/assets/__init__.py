@@ -33,10 +33,21 @@ from engine.assets.reload import (
     resolve_system,
 )
 from engine.assets.server import AssetServer, AssetStats
+from engine.assets.skeleton import (
+    AnimationClip,
+    SkeletonAsset,
+    SkinnedMesh,
+    import_skeleton,
+    matrices_de_piel,
+    muestrear,
+    normalizar_pesos,
+    poses_globales,
+)
 
 __all__ = [
     "COOKED_BC1",
     "COOKED_RGBA8",
+    "AnimationClip",
     "AssetDatabase",
     "AssetError",
     "AssetId",
@@ -53,13 +64,20 @@ __all__ = [
     "MeshAsset",
     "ReloadError",
     "ReloadReport",
+    "SkeletonAsset",
+    "SkinnedMesh",
     "TextureAsset",
     "content_hash",
     "cook_image",
     "decode_image",
     "generate_mips",
     "import_glb",
+    "import_skeleton",
+    "matrices_de_piel",
+    "muestrear",
+    "normalizar_pesos",
     "parse_glb",
+    "poses_globales",
     "read_mesh",
     "read_texture_asset",
     "reload_modules",

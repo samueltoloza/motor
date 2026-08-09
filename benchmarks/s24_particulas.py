@@ -83,10 +83,8 @@ def _correr(engine, f, target, *, leer: bool) -> dict:
         frame = engine.gfx.begin_frame()
         if frame is None:
             continue
+        f.dt = DT
         f.extract(frame)
-        cp = frame.compute_pass(label="particulas-sim")
-        f.simular(cp, DT)
-        cp.end()
         rp = frame.render_pass(
             colors=(ColorAttachment(target=target.texture, clear_value=(0.0, 0.0, 0.0, 1.0)),),
             label="particulas",

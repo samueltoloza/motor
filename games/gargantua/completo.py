@@ -147,9 +147,11 @@ class Slice:
         "hud",
         "malla",
         "mezclador",
+        "particulas",
         "picking",
         "raymarch",
         "seleccion",
+        "skin",
         "sombra",
         "tiempo",
         "tonemap",
@@ -158,7 +160,23 @@ class Slice:
         "voz",
     )
 
-    def __init__(self, engine, *, ancho: int, alto: int, fraccion: float = 0.6) -> None:
+    def __init__(
+        self,
+        engine,
+        *,
+        ancho: int,
+        alto: int,
+        fraccion: float = 0.6,
+        particulas: int = 0,
+        skinning: bool = False,
+    ) -> None:
+        """`particulas` y `skinning` son las dos cargas de GPU de la Fase 11.
+
+        Nacen APAGADAS. El slice de la Fase 10 tiene imágenes de referencia y
+        criterios medidos contra ese fotograma; encenderlas por omisión los
+        invalidaría todos de una vez. Las enciende el banco de C16, que es quien
+        quiere medirlas, y el juego con `--particulas N`.
+        """
         gfx = engine.gfx
         self.tiempo = 0.0
         self.seleccion: int | None = None
@@ -251,15 +269,43 @@ class Slice:
         # El orden de REGISTRO ya no decide la etapa —eso lo hace el subsistema
         # 0—, pero sí el orden **dentro** de ella: el blit pinta el fondo y las
         # mallas van encima.
-        for feature in (
+        # --- Fase 11: las dos cargas nuevas de GPU (subsistemas 23b y 24) ---
+        self.particulas = None
+        self.skin = None
+        if particulas > 0:
+            from engine.render import ParticleFeature
+
+            self.particulas = ParticleFeature(
+                gfx,
+                capacidad=particulas,
+                emision_por_segundo=particulas / 2.0,
+                vida_inicial=2.0,
+                origen=(0.0, 0.0, 0.0),
+                tamano=0.08,
+            )
+        if skinning:
+            self.skin = _armar_skinning(gfx)
+
+        # El orden de REGISTRO ya no decide la etapa —eso lo hace el subsistema
+        # 0—, pero sí el orden **dentro** de ella: el blit pinta el fondo y las
+        # mallas van encima.
+        registrables = [
             self.picking,
             self.sombra,
             self.raymarch,
             self.blit,
             self.malla,
-            self.tonemap,
-            self.hud,
-        ):
+        ]
+        if self.skin is not None:
+            registrables.append(self.skin)
+        # Las partículas van DESPUÉS de la malla y ANTES del tonemap: son
+        # aditivas y sin escritura de profundidad, así que se suman sobre la
+        # escena ya resuelta y el tone mapping las trata como parte de la
+        # radiancia — que es lo que son.
+        if self.particulas is not None:
+            registrables.append(self.particulas)
+        registrables += [self.tonemap, self.hud]
+        for feature in registrables:
             engine.add_feature(feature)
 
     # -- mundo ---------------------------------------------------------------
@@ -303,7 +349,14 @@ class Slice:
         )
         vista = look_at(ojo, np.zeros(3, np.float32), np.array([0, 1, 0], np.float32))
         aspecto = self.raymarch.width / max(self.raymarch.height, 1)
-        self.malla.set_camera(vista @ perspective(0.9, aspecto, 0.1, 400.0), eye=ojo)
+        vp = vista @ perspective(0.9, aspecto, 0.1, 400.0)
+        self.malla.set_camera(vp, eye=ojo)
+        if self.particulas is not None:
+            self.particulas.dt = dt
+            # Los ejes de billboard salen de la matriz de VISTA, no de la
+            # completa: la de proyección mete el escorzo, y un quad orientado
+            # con escorzo se estira al alejarse de la cámara.
+            self.particulas.set_camera(vp, ojo, vista[:3, 0], vista[:3, 1])
 
         self.paso_audio(engine, ojo)
         self.paso_hud()
@@ -415,6 +468,45 @@ class Slice:
 
     def cerrar(self) -> None:
         self.audio.stop()
+
+
+def _armar_skinning(gfx):
+    """Un esqueleto sintético de tres niveles, montado como feature.
+
+    Se construye **aquí y a mano** en vez de importarlo de un `.glb`: el slice
+    no tiene todavía un personaje entre sus assets, y traérselo del banco de
+    tests haría que el juego dependiera de `tests/` — que es exactamente la
+    frontera que `test_slice` audita.
+
+    Es deuda declarada, y acotada: lo que C16 necesita medir es **la carga de
+    GPU del skinning**, que no depende de qué malla se deforme. Lo que falta es
+    un personaje de verdad en la escena, y eso es contenido, no motor.
+    """
+    import numpy as np
+
+    from engine.assets import SkeletonAsset, SkinnedMesh, matrices_de_piel, poses_globales
+    from engine.render import VERTEX_FLOATS, SkinningCompute, SkinningFeature
+
+    n = 3
+    skel = SkeletonAsset(
+        nombres=("raiz", "medio", "punta"),
+        padres=np.array([-1, 0, 1], dtype=np.int32),
+        reposo_t=np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0]], dtype=np.float32),
+        reposo_r=np.tile(np.array([0, 0, 0, 1], dtype=np.float32), (n, 1)),
+        reposo_s=np.ones((n, 3), dtype=np.float32),
+        joints=np.arange(n, dtype=np.int32),
+        inverse_bind=np.tile(np.eye(4, dtype=np.float32), (n, 1, 1)),
+    )
+    v = 64
+    bind = np.zeros((v, VERTEX_FLOATS), dtype=np.float32)
+    bind[:, 0] = np.linspace(0.0, 2.0, v, dtype=np.float32)
+    bind[:, 5] = 1.0
+    piel = SkinnedMesh(
+        joints=np.tile(np.arange(4, dtype=np.uint16) % n, (v, 1)),
+        weights=np.tile(np.array([0.6, 0.4, 0.0, 0.0], dtype=np.float32), (v, 1)),
+    )
+    compute = SkinningCompute(gfx, bind, piel, skel.n_joints)
+    return SkinningFeature(compute, matrices_de_piel(skel, poses_globales(skel)))
 
 
 def armar_slice(engine, *, ancho: int, alto: int, **kwargs) -> Slice:

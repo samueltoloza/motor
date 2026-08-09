@@ -286,6 +286,7 @@ class ParticleFeature(RenderFeature):
         "_vivas",
         "bytes_readback",
         "cursor",
+        "dt",
         "emision_por_segundo",
         "gravedad",
         "origen",
@@ -316,6 +317,8 @@ class ParticleFeature(RenderFeature):
         self.gravedad = float(gravedad)
         self.origen = origen
         self.cursor = 0
+        #: Paso de simulación del frame. Lo pone el juego antes de `step`.
+        self.dt = 1.0 / 60.0
         #: El estadístico de C15. Cero, y publicado para que deje de serlo si
         #: alguien mete un readback.
         self.bytes_readback = 0
@@ -512,7 +515,18 @@ class ParticleFeature(RenderFeature):
         return emitir
 
     def extract(self, frame: Frame) -> int:
+        """Sube la cámara **y corre la simulación**, en su propio pase.
+
+        El compute vive aquí y no fuera porque `extract` es el único punto del
+        contrato de `RenderFeature` con un frame abierto y **antes** de que
+        empiece a dibujarse nada. Sacarlo a un paso manual obligaría a cada
+        juego a acordarse de llamarlo en el orden correcto, y un frame que
+        dibuja antes de simular no falla: dibuja el estado anterior.
+        """
         self._gfx.write_buffer(self._camara_ub, self._camara)
+        cp = frame.compute_pass(label="particulas-sim")
+        self.simular(cp, self.dt)
+        cp.end()
         return int(self._camara.nbytes)
 
     def render(self, render_pass: RenderPass) -> None:

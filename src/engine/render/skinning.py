@@ -283,4 +283,65 @@ class SkinningCompute:
         return np.frombuffer(crudo, dtype=np.float32).reshape(self._vertices, VERTEX_FLOATS)
 
 
-__all__ = ["WORKGROUP", "SkinningCompute", "piel_cpu"]
+class SkinningFeature:
+    """`SkinningCompute` como feature: despacha en `extract`, no dibuja.
+
+    Existe para que el slice pueda tener skinning sin que el juego se acuerde
+    de llamar al compute en el sitio correcto del frame. No hereda de
+    `RenderFeature` porque no dibuja nada: su salida la consume el pipeline de
+    escena, que ya es otra feature.
+    """
+
+    from engine.render.passes import RenderStage as _Etapa
+
+    #: SCENE y no PRE_SCENE, aunque el trabajo ocurra antes de dibujar nada.
+    #: La etapa dice **dónde se llama a `render`**, y esta feature no dibuja: su
+    #: compute se abre en `extract`, que el Engine ejecuta para TODAS las
+    #: features antes de empezar cualquier pase de render. Declararla PRE_SCENE
+    #: obligaría a darle un destino propio que no necesita, y el arranque lo
+    #: dice con claridad: «declara etapa PRE_SCENE y no declara destino propio».
+    stage = _Etapa.SCENE
+    pass_label = "skin"
+
+    __slots__ = ("_matrices", "skin")
+
+    def __init__(self, skin: SkinningCompute, matrices: np.ndarray) -> None:
+        self.skin = skin
+        self._matrices = np.ascontiguousarray(matrices, dtype=np.float32)
+
+    def set_pose(self, matrices: np.ndarray) -> None:
+        self._matrices = np.ascontiguousarray(matrices, dtype=np.float32)
+
+    def build(self, world, destination) -> None:
+        return None
+
+    def own_destination(self, width: int, height: int):
+        return None
+
+    def pass_target(self, frame):
+        # Ningún pase de RENDER propio: el trabajo es un compute que se abre en
+        # `extract`. Devolver un pase vacío haría que el Engine lo contase como
+        # dibujo y `draws = 0` se leería como «la etapa no hizo nada».
+        return None
+
+    def extract(self, frame) -> int:
+        escritos = self.skin.set_pose(self._matrices)
+        cp = frame.compute_pass(label="skin")
+        self.skin.dispatch(cp)
+        cp.end()
+        return escritos
+
+    def render(self, render_pass) -> None:
+        return None
+
+    def render_in(self, render_pass, stage) -> None:
+        return None
+
+    def resize(self, width: int, height: int) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+__all__ = ["WORKGROUP", "SkinningCompute", "SkinningFeature", "piel_cpu"]

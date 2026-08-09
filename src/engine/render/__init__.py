@@ -21,6 +21,7 @@ from engine.render.instanced import (
     cube_mesh,
 )
 from engine.render.materials import MAX_SIZE_CLASSES, MaterialError, MaterialTable
+from engine.render.particles import ParticleFeature
 from engine.render.passes import (
     DeclaredPass,
     PassSequence,
@@ -63,6 +64,7 @@ from engine.render.shadow import (
     light_view_proj,
     shadow_wgsl,
 )
+from engine.render.skinning import SkinningCompute, SkinningFeature, piel_cpu
 from engine.render.texto import TextOverlayFeature
 from engine.render.transform import ESCALA_POR_OMISION, IDENTIDAD
 from engine.render.vertex import (
@@ -107,6 +109,7 @@ __all__ = [
     "MeshGroup",
     "MeshLayoutError",
     "OffscreenTarget",
+    "ParticleFeature",
     "PassSequence",
     "PbrParams",
     "RenderDestination",
@@ -115,6 +118,8 @@ __all__ = [
     "SequenceStep",
     "ShadowMap",
     "ShadowMapFeature",
+    "SkinningCompute",
+    "SkinningFeature",
     "StageMismatch",
     "TextOverlayFeature",
     "TonemapFeature",
@@ -128,6 +133,7 @@ __all__ = [
     "needs_manual_encode",
     "orthographic",
     "perspective",
+    "piel_cpu",
     "reference_for",
     "shadow_wgsl",
     "srgb_encode",
