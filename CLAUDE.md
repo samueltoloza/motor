@@ -16,6 +16,13 @@ Ninguna fase se abre sin cerrar la anterior. Cada fase recorre, en orden:
 4. **Revisión adversarial** con refutación.
 5. **Informe** en `docs/faseN-informe.md` con números reales y deuda declarada.
 6. **Commit**.
+7. **Push a `origin/main`**, con el CI local en verde primero.
+
+El paso 7 existe porque faltaba: la Fase 11 entera se cerró en local y se
+acumularon **38 commits sin subir**, hasta que el usuario lo señaló. Una fase
+cerrada que solo existe en una máquina no está cerrada. Se empuja **al terminar
+la fase**, no commit a commit — un `main` remoto con la fase a medias es peor que
+uno atrasado.
 
 ## Cuándo orquestar con multiagente (ultracode)
 
@@ -28,7 +35,7 @@ Se orquesta en **exactamente dos momentos de cada fase**, y en uno excepcional:
 | Momento | Por qué |
 |---|---|
 | **Panel de diseño** (paso 2) | Un diseño malo detectado aquí cuesta una tarde; detectado después cuesta la fase. Historial: atrapó el esquema de timestamps inimplementable (F2), los proxies vivos a 3× presupuesto (F3) y el GIL retenido por `json.loads` que refundó la arquitectura entera (F5) |
-| **Revisión adversarial** (paso 4) | Entre 10 y 14 fallos confirmados por fase, varios corruptores de estado que los tests no cogían |
+| **Revisión adversarial** (paso 4) | Entre 10 y 24 defectos confirmados por fase, varios corruptores de estado que los tests no cogían. Las dos últimas: **24 en la Fase 10**, **23 en la Fase 11** |
 | **Exploración de enfoques** (excepcional) | Solo cuando la pregunta es «¿cuál de estos caminos aguanta?» y no «¿es correcto este diseño?». Reservado para la Fase 6 (vertical slice) |
 
 **Nunca se orquesta la implementación.** Escribir un subsistema es trabajo de
@@ -61,6 +68,8 @@ Por tanto, normativo para cualquier agente lanzado aquí:
 
 - `.venv` con CPython 3.14.6. Tests: `.venv\Scripts\python.exe -m pytest tests -q`
 - CI local completo: `.\scripts\check.ps1 -Hardware`
+- Remoto: `origin` → `github.com/samueltoloza/motor`. `git push origin main` cierra
+  el paso 7, y antes va el CI en verde.
 - `.venv-t` (free-threaded) corre 3.14.3, **prohibida por Constitución §3**: solo
   valida compatibilidad de ecosistema, nunca comportamiento de GC.
 - Medir CPU siempre `--headless`: con la iGPU dibujando, la contención de bus
