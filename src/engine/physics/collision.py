@@ -319,10 +319,17 @@ class CollisionWorld:
         problema, y moverlos sin criterio propio sería colar trabajo.
         """
         n = len(pos)
-        # El kernel exige C-contiguo y float32: el ECS ya los da así, pero un
-        # llamante puede pasar una vista. Negarse es mejor que leer basura.
-        if not pos.flags["C_CONTIGUOUS"]:
-            pos = np.ascontiguousarray(pos)
+        # **N2.** Aquí había un `ascontiguousarray` para vistas no contiguas, y
+        # era un no-operativo silencioso: el kernel resolvía sobre la copia, la
+        # copia se descartaba al volver y `pos` no se movía, con los contadores
+        # publicando el trabajo del camino bueno. Medido con n=800 sobre
+        # `(n,4)[:, :3]`: numpy 668 agentes movidos, nativo **0**, `resueltos`
+        # idéntico en los dos. `PhysicsStats.inactiva` tampoco lo veía, porque
+        # mira pares resueltos y no desplazamiento.
+        #
+        # No se sustituye por un `raise`: el kernel sabe leer con stride desde
+        # el subsistema 17 y ahora el envoltorio se lo dice. Se resuelve **en su
+        # sitio**, que es lo que promete el docstring de `step`.
         st = self._nativo.resolver(
             pos[:n],
             origin=self._grid.origin,

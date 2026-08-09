@@ -274,6 +274,7 @@ class ParticleFeature(RenderFeature):
         "_estilo",
         "_estilo_ub",
         "_gfx",
+        "_gotas",
         "_layout_dibujo",
         "_layout_sim",
         "_pipe_dibujo",
@@ -317,6 +318,12 @@ class ParticleFeature(RenderFeature):
         self.gravity = float(gravity)
         self.origin = origin
         self.cursor = 0
+        #: Resto de emisión acumulado, en partículas. Sin él, `int(tasa · dt)`
+        #: trunca **cada frame** y toda tasa por debajo de los fps emite CERO
+        #: para siempre: medido, 30/s a 60 fps daba 0 partículas en 60 frames y
+        #: 1.000/s perdía el 4 % del caudal. En float de Python, no float32: es
+        #: una suma acumulada y perder dígitos aquí es reinventar el defecto.
+        self._gotas = 0.0
         #: Paso de simulación del frame. Lo pone el juego antes de `step`.
         self.dt = 1.0 / 60.0
         #: El estadístico de C15. Cero, y publicado para que deje de serlo si
@@ -496,7 +503,21 @@ class ParticleFeature(RenderFeature):
 
     def _prepare(self, dt: float) -> int:
         """Escribe el uniforme de simulación. Devuelve cuántas se emiten."""
-        to_emit = min(int(self.emission_per_second * dt), self._capacidad)
+        # **G3.** El resto se acumula, no se tira. `int(tasa · dt)` sin
+        # acumulador trunca cada frame, y como el truncado es una función del
+        # frame y no del tiempo, el error no se compensa nunca: toda tasa por
+        # debajo de los fps emite CERO **para siempre**, y las de encima pierden
+        # caudal. Medido leyendo el contador de la GPU tras 60 frames: 59/s → 0,
+        # 30/s → 0, 100/s a 144 fps → 0, 1.000/s → 960 (4 % perdido). El banco no
+        # lo veía porque usaba 600/s a 1/60, que da 10,0 exacto: el único
+        # régimen en que el defecto es invisible.
+        self._gotas += self.emission_per_second * dt
+        entero = int(self._gotas)
+        # El resto se descuenta SIEMPRE, también cuando el recorte por capacidad
+        # se come la diferencia. Guardarse una deuda que no cabe la hace crecer
+        # sin techo y luego revienta en un frame suelto.
+        self._gotas -= entero
+        to_emit = min(entero, self._capacidad)
         u = self._uniformes
         u[0:2] = np.array([dt, self.gravity], dtype=np.float32).view(np.uint32)
         u[2] = to_emit

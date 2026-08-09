@@ -391,3 +391,89 @@ class TestRevisionAdversarial:
             w.step(pos, radio_estatico=3.0)
         # Con el mismo radio, funciona.
         assert w.step(pos, radio_estatico=0.5).estaticos_resueltos >= 0
+
+
+class TestN2:
+    """**N2 de la revisión adversarial.** El no-operativo silencioso.
+
+    `_step_nativo` copiaba `pos` cuando no era C-contiguo y resolvía sobre la
+    copia. La copia se descartaba al volver, el agente **no se movía**, y los
+    contadores publicaban el trabajo del camino bueno. Medido con n=800 sobre
+    una vista `(n,4)[:, :3]`: numpy movía 800 agentes con `max|Δ|=2,228913` y el
+    nativo movía **0** con `max|Δ|=0,000000`, `resueltos=8781` en los dos.
+
+    `PhysicsStats.inactiva` tampoco lo veía: mira pares resueltos, no
+    desplazamiento. Un caso de manual de que **contar no es comprobar**.
+    """
+
+    def _escena(self, *, vista: bool):
+        rng = np.random.default_rng(3)
+        n = 800
+        base = np.zeros((n, 4), dtype=np.float32)
+        base[:, :3] = rng.uniform(-8.0, 8.0, (n, 3)).astype(np.float32)
+        base[:, 1] = 0.0
+        pos = base[:, :3] if vista else np.ascontiguousarray(base[:, :3])
+        return pos, n
+
+    def _mundo(self, n, *, nativo):
+        return CollisionWorld(
+            origin=(-10.0, -10.0),
+            extent=(20.0, 20.0),
+            radio=0.5,
+            capacidad=n,
+            cota_pares=200_000,
+            nativo=nativo,
+        )
+
+    @pytest.mark.parametrize("nativo", [False, True])
+    def test_una_vista_no_contigua_se_resuelve_en_su_sitio(self, nativo) -> None:
+        """Lo que promete el docstring de `step`, para los dos caminos."""
+        pos, n = self._escena(vista=True)
+        antes = np.array(pos, copy=True)
+        st = self._mundo(n, nativo=nativo).step(pos)
+        movidos = int((np.abs(pos - antes) > 1e-6).any(axis=1).sum())
+        assert st.pares_resueltos > 0, "la escena no genera solapes: el banco no monta el caso"
+        assert movidos > 0, (
+            f"{st.pares_resueltos} pares resueltos y {movidos} agentes movidos: "
+            "el camino resolvió sobre una copia"
+        )
+
+    def test_los_dos_caminos_mueven_lo_mismo_sobre_una_vista(self) -> None:
+        """El contraste que el defecto rompía, con la comparación contigua como
+        control: si el control también divergiera, el banco estaría midiendo la
+        diferencia entre kernels y no el defecto."""
+        salidas = {}
+        for vista in (True, False):
+            for nativo in (False, True):
+                pos, n = self._escena(vista=vista)
+                antes = np.array(pos, copy=True)
+                self._mundo(n, nativo=nativo).step(pos)
+                salidas[vista, nativo] = np.array(pos - antes)
+        for vista in (True, False):
+            # La tolerancia es 1e-4 y no un ulp, y el número está medido: con
+            # tres pasadas de Jacobi los dos caminos suman los empujes en
+            # distinto orden y a n=800 la desviación máxima es **2,96e-5** (a
+            # n=200, 2,62e-6). El 1,19e-7 del subsistema 17 era una pasada sobre
+            # otra escena; escribirlo aquí habría sido copiar un número ajeno.
+            assert np.allclose(salidas[vista, False], salidas[vista, True], atol=1e-4), (
+                f"numpy y nativo divergen con vista={vista}: "
+                f"máx {np.abs(salidas[vista, False] - salidas[vista, True]).max():.3e}"
+            )
+        assert np.array_equal(salidas[True, True], salidas[False, True]), (
+            "el kernel nativo da distinto sobre la vista que sobre el array contiguo"
+        )
+
+    def test_un_stride_que_el_kernel_no_sabe_recorrer_se_rechaza(self) -> None:
+        """Y lo que de verdad no se puede leer sí se niega, en vez de callar."""
+        from engine.native.colision import NativeCollision
+
+        pos, n = self._escena(vista=False)
+        k = NativeCollision(capacity=n, cells_x=20, cells_z=20)
+        with pytest.raises(ValueError, match="strides"):
+            k.resolver(
+                pos[::-1],  # paso de fila negativo
+                origin=(-10.0, -10.0),
+                cell_size=1.0,
+                diametro=1.0,
+                pasadas=3,
+            )

@@ -466,11 +466,16 @@ def test_ctypes_no_se_importa_al_arrancar_el_motor() -> None:
 
 @requiere_nativo
 def test_el_envoltorio_rechaza_lo_que_no_puede_leer() -> None:
-    """Un `pos` no contiguo o de otro dtype se rechaza en vez de leerse mal.
+    """Lo que el kernel no sabe leer se rechaza; lo que sí, se lee.
 
-    El kernel indexa con stride 3 sobre memoria cruda: aceptar una vista
-    *strided* sería devolver un resultado plausible sobre datos equivocados — el
-    modo de fallo que este proyecto lleva once fases persiguiendo.
+    **Reescrito por N2.** Antes este test exigía C-contiguo y daba por buena la
+    exigencia: «aceptar una vista *strided* sería devolver un resultado plausible
+    sobre datos equivocados». La premisa era falsa —el kernel toma el paso como
+    parámetro desde el subsistema 17, justo para leer columnas del ECS— y el
+    precio de la exigencia falsa fue peor que el fallo que evitaba: el llamante
+    la esquivaba copiando y **perdía el resultado entero**.
+
+    La línea queda donde de verdad está: paso positivo y múltiplo del elemento.
     """
     from engine.native.colision import NativeCollision
 
@@ -480,10 +485,12 @@ def test_el_envoltorio_rechaza_lo_que_no_puede_leer() -> None:
         nativo.resolver(np.zeros((5, 3), dtype=np.float64), **kw)
     with pytest.raises(ValueError, match="forma"):
         nativo.resolver(np.zeros((5, 4), dtype=np.float32), **kw)
-    with pytest.raises(ValueError, match="contiguo"):
-        nativo.resolver(np.zeros((5, 6), dtype=np.float32)[:, :3], **kw)
+    with pytest.raises(ValueError, match="strides"):
+        nativo.resolver(np.zeros((5, 3), dtype=np.float32)[::-1], **kw)
     with pytest.raises(ValueError, match="capacidad"):
         nativo.resolver(np.zeros((50, 3), dtype=np.float32), **kw)
+    # Y la vista con relleno, que es el caso de N2, NO se rechaza.
+    nativo.resolver(np.zeros((5, 6), dtype=np.float32)[:, :3], **kw)
 
 
 def test_el_control_del_test_de_frontera() -> None:

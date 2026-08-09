@@ -22,10 +22,15 @@ Y lo que **no** hace, dicho aquí porque cambia el comportamiento observable:
   `False` y eso es honesto, no un descuido.
 - **No resuelve estáticos.** Esa parte sigue en numpy.
 
-Lee las columnas del ECS **con stride**, sin copiarlas: `pos` es un `(n,3)` y el
-kernel indexa `px[i*3]` y `pz[i*3+2]`. La primera versión del banco copiaba las
+Lee las columnas del ECS **con stride**, sin copiarlas: el kernel recibe el paso
+de fila y un puntero propio para `pz`. La primera versión del banco copiaba las
 dos columnas con `ascontiguousarray` y eso costaba **4,4 ms de los 7,81
 medidos** — más que el kernel entero.
+
+El paso se lee de `pos.strides` y no se supone 3, que es la corrección de **N2**
+(Fase 11): el envoltorio exigía C-contiguo, el llamante lo esquivaba copiando y
+la copia se perdía al volver. Una vista `(n,4)[:, :3]` —la forma natural de un
+componente del ECS con relleno— se resuelve ahora en su sitio y sin copia.
 """
 
 import ctypes
@@ -152,10 +157,27 @@ class NativeCollision:
             raise TypeError(f"pos es {pos.dtype}, se esperaba float32")
         if pos.ndim != 2 or pos.shape[1] != 3:
             raise ValueError(f"pos tiene forma {pos.shape}, se esperaba (n, 3)")
-        if not pos.flags["C_CONTIGUOUS"]:
-            # Sin contigüidad el stride no es 3 y el kernel leería basura. Es
-            # mejor negarse que devolver un resultado plausible.
-            raise ValueError("pos no es C-contiguo: el kernel lee con stride 3")
+        # **N2.** Antes esto exigía C-contiguo, y `_step_nativo` desactivaba la
+        # exigencia copiando: el kernel resolvía sobre la copia, la copia se
+        # descartaba al volver y el agente NO se movía, con los contadores
+        # publicando el trabajo del camino bueno. Medido con n=800 sobre una
+        # vista `(n,4)[:, :3]`: numpy movía 800 agentes y el nativo **0**, con
+        # `resueltos=8781` idéntico en los dos.
+        #
+        # Y la exigencia sobraba de raíz: el kernel toma `stride` como parámetro
+        # y `pz` como puntero aparte, justo para leer columnas del ECS sin
+        # copiarlas (ver la cabecera: copiarlas costaba 4,4 ms de los 7,81). Lo
+        # único que clavaba el 3 era este envoltorio.
+        row_stride, col_stride = pos.strides
+        item = pos.itemsize
+        if row_stride % item or col_stride % item or row_stride < 0 or col_stride < 0:
+            # Lo que de verdad no se puede leer sí se niega: strides que no son
+            # múltiplo del elemento (una vista de un dtype estructurado) o
+            # negativos (`pos[::-1]`), que el recorrido del kernel no contempla.
+            raise ValueError(
+                f"pos tiene strides {pos.strides}, que el kernel no sabe recorrer: "
+                "pásale una vista con paso positivo y múltiplo de 4 bytes"
+            )
         n = len(pos)
         if n > self.capacity:
             raise ValueError(f"{n} agentes sobre una capacidad de {self.capacity}")
@@ -171,14 +193,17 @@ class NativeCollision:
 
         st = _Stats()
         base = pos.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        # `pz` es la columna 2: dos pasos de COLUMNA desde el origen. En un
+        # `(n,3)` contiguo son los 2 floats de siempre y en un `(n,4)[:, :3]`
+        # también, porque entre esas dos vistas lo que cambia es el paso de fila.
         columna_z = ctypes.cast(
-            ctypes.addressof(base.contents) + 2 * ctypes.sizeof(ctypes.c_float),
+            ctypes.addressof(base.contents) + 2 * col_stride,
             ctypes.POINTER(ctypes.c_float),
         )
         comunes = (
             base,
             columna_z,
-            ctypes.c_int32(3),
+            ctypes.c_int32(row_stride // item),
             ctypes.c_int32(n),
             ctypes.c_float(origin[0]),
             ctypes.c_float(origin[1]),

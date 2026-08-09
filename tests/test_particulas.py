@@ -274,3 +274,91 @@ class TestValidacion:
                 ParticleFeature(engine.gfx, capacity=WORKGROUP - 1)
         finally:
             engine.close()
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestG3:
+    """**G3 de la revisión adversarial.** El truncado sin acumulador.
+
+    `int(emission_per_second · dt)` trunca **cada frame**, y como el truncado es
+    función del frame y no del tiempo, el error no se compensa nunca: toda tasa
+    por debajo de los fps emite CERO para siempre y las de encima pierden caudal.
+
+    El banco no lo veía porque `test_emite_lo_que_dice_emitir` usa 600/s a 1/60,
+    que da 10,0 **exacto**: el único régimen en el que el defecto es invisible.
+    """
+
+    @pytest.mark.parametrize(
+        ("tasa", "dt", "frames", "esperado"),
+        [
+            (59.0, DT, 60, 59),  # justo por debajo de los fps: emitía 0
+            (30.0, DT, 60, 30),  # media partícula por frame: emitía 0
+            (100.0, 1.0 / 144.0, 60, 41),  # 0,694/frame a 144 fps: emitía 0
+            (1000.0, DT, 60, 1000),  # 16,67/frame: perdía el 4 % del caudal
+        ],
+    )
+    def test_una_tasa_por_debajo_de_los_fps_no_emite_cero(self, tasa, dt, frames, esperado) -> None:
+        """Contador leído de la GPU tras 60 frames, contra `tasa · tiempo`.
+
+        Antes del acumulador: 59/s → 0, 30/s → 0, 100/s a 144 fps → 0, 1.000/s →
+        960. Y `readback_bytes` valía 0, el draw indirecto salía y la pantalla
+        estaba vacía: nada en el motor decía que faltaba nada.
+        """
+        engine = _motor()
+        try:
+            f, target = _sistema(
+                engine, capacity=4096, emission_per_second=tasa, initial_life=1000.0
+            )
+            for _ in range(frames):
+                _frame(engine, f, target, dt=dt)
+            vivas = f.alive_reading_gpu()
+        finally:
+            engine.close()
+        assert vivas == esperado, f"{tasa}/s durante {frames} frames dio {vivas}, no {esperado}"
+
+    def test_el_caudal_no_se_va_en_el_resto_a_la_larga(self) -> None:
+        """Mil frames a una tasa fea. El error acumulado tiene que ser < 1.
+
+        Un acumulador que redondeara en vez de acumular pasaría los de arriba y
+        suspendería este: el resto de 0,617 por frame son 617 partículas perdidas
+        en mil frames, un 62 % del caudal.
+        """
+        tasa, frames = 37.0, 1000
+        engine = _motor()
+        try:
+            f, target = _sistema(
+                engine, capacity=100_000, emission_per_second=tasa, initial_life=1e6
+            )
+            for _ in range(frames):
+                _frame(engine, f, target)
+            vivas = f.alive_reading_gpu()
+        finally:
+            engine.close()
+        exacto = tasa * frames * DT
+        assert abs(vivas - exacto) < 1.0, f"{vivas} vivas contra {exacto:.3f} exactas"
+
+    def test_el_recorte_por_capacidad_no_acumula_deuda(self) -> None:
+        """Sin GPU: el resto se descuenta también cuando la capacidad recorta.
+
+        Guardarse la deuda que no cabe la hace crecer sin techo y luego revienta
+        en un frame suelto, que es un defecto peor que el que se arregla.
+        """
+
+        class _GfxMudo:
+            def write_buffer(self, *a, **k) -> None:
+                pass
+
+        f = ParticleFeature.__new__(ParticleFeature)
+        f._gfx = _GfxMudo()
+        f._capacidad = 100
+        f._gotas = 0.0
+        f.cursor = 0
+        f.emission_per_second = 1_000_000.0
+        f.gravity, f.initial_life, f.initial_speed = -9.8, 1.0, 1.0
+        f.origin = (0.0, 0.0, 0.0)
+        f._uniformes = np.zeros(12, dtype=np.uint32)
+        f._sim_ub = None
+        for _ in range(100):
+            assert f._prepare(DT) == 100
+        assert f._gotas < 1.0, f"deuda acumulada de {f._gotas:.1f} partículas que nunca caben"
