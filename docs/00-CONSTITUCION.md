@@ -94,6 +94,41 @@ Prohibido en cualquier código que se ejecute por-frame o por-entidad:
 
 Obligatorio: `__slots__` / `dataclass(slots=True)` en estructuras calientes del núcleo (con la excepción del modo desarrollo, [ADR-0006](adr/ADR-0006-modos-ejecucion.md)); buffers preasignados y reutilizados; `struct.Struct` precompilado para serialización binaria.
 
+## 5b. Idioma del código (normativa)
+
+**Los identificadores del motor (`src/engine/**`) se escriben en INGLÉS.** Nombres
+de módulo, clase, función, método, atributo, parámetro, constante y variable
+local, más los identificadores dentro del WGSL y del C que el motor genera o
+compila.
+
+**Los comentarios, los docstrings y la documentación se escriben en ESPAÑOL.**
+Los mensajes de error y de registro, también: los lee una persona, no un
+compilador.
+
+Fuera de `src/engine/**` —`tests/`, `benchmarks/`, `games/`, `scripts/`— el
+idioma de los identificadores es libre; lo único que se exige es que un fichero
+sea coherente consigo mismo.
+
+Por qué se escribe aquí y no se deja al criterio de cada día: la regla es de
+2026-08-07 y **la Fase 11 entera se escribió incumpliéndola** —siete subsistemas
+y unos cuarenta identificadores— porque no estaba en ningún sitio que se
+consultara al empezar un módulo. Corregirlo después costó un commit de
+renombrado que tocó 38 ficheros y que rompió tres mensajes de error por el
+camino.
+
+**Al renombrar, se usa el tokenizador de Python y no expresiones regulares.** Un
+`re.sub` sobre `rotar` también reescribe la palabra «rotar» dentro de un
+comentario o de un mensaje; el tokenizador distingue un token `NAME` de una
+cadena y de un comentario, y es la diferencia entre un renombrado y un
+estropicio. Está medido en el commit de corrección de la Fase 11: la pasada con
+regex dejó «no hay library nativa» en tres sitios.
+
+**Deuda viva, declarada:** las Fases 3 y 7–10 conservan identificadores en
+español en su API pública (`CollisionWorld(capacidad=, cota_pares=, pasadas=)`,
+`PhysicsStats.pares_candidatos`, `SpatialGrid.inicio/orden/conteo`). No están
+exentas de esta norma: están **pendientes**, y barrerlas es trabajo con su
+propio commit porque cambia superficie pública y arrastra sus tests y bancos.
+
 ## 6. Estrategia de GC normativa
 
 1. Tras cargar assets/escena: `gc.collect()` completo + `gc.freeze()`.

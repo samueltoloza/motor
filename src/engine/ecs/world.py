@@ -465,16 +465,51 @@ class World:
                         f"spawn_batch: {meta.qualified_name}.{name} tiene forma "
                         f"{actual}, se esperaba {expected} (o un escalar)"
                     )
-        block = self._allocator.alloc_fresh_block(n)
-        # Generación 0 en bloque fresco: pack(i, 0) == i, vectorizable.
-        entities = np.arange(block.start, block.stop, dtype=np.int64)
+        indices, generations = self._allocator.alloc_block(n)
+        # `pack` vectorizado. Antes era `np.arange(inicio, fin)`, que solo vale
+        # con generación 0 — y esa suposición es la que obligaba a no reciclar.
+        entities = indices | (generations << 32)
         table = self._table_for(signature)
-        self._ensure_index(block.stop - 1)  # antes del push: invariante del índice denso
+        self._ensure_index(int(indices.max()))  # antes del push: índice denso
         rows = table.push_batch(entities, values)
-        for index, row in zip(block, rows, strict=True):
+        for index, row in zip(indices.tolist(), rows, strict=True):
             self._entity_table[index] = table
             self._entity_row[index] = row
         return entities
+
+    def clear(self) -> None:
+        """Vacía el mundo: ninguna entidad viva, ninguna tabla con filas.
+
+        La otra mitad del subsistema 25. Cargar una escena nueva sin esto era
+        apilarla sobre la anterior, y la única salida era construir un `World`
+        entero — que tira también las generaciones.
+
+        **Las generaciones NO se reinician, se avanzan.** Es la diferencia entre
+        vaciar el mundo y fingir que nunca existió: un identificador que el juego
+        se guardó antes del `clear()` tiene que seguir dando `alive() == False`
+        después, y con las generaciones a cero volvería a estar vivo apuntando a
+        otra entidad. Ese es el fallo que no lanza.
+
+        Las TABLAS se conservan vacías en vez de descartarse. Su firma y sus
+        columnas son capacidad ya reservada, y la escena siguiente casi siempre
+        usa los mismos arquetipos; tirarlas obligaría a reasignar en el primer
+        frame, que es justo donde no se quiere asignar. Lo que sí sube es la
+        época de arquetipos, para que ningún query se quede con su lista de
+        tablas cacheada.
+        """
+        self._guard_structural()
+        vivos = [i for i, t in enumerate(self._entity_table) if t is not None]
+        for index in vivos:
+            self._entity_table[index] = None
+            self._entity_row[index] = 0
+        self._allocator.free_block(vivos)
+        for table in self._tables.values():
+            table.clear()
+        # Sin esto, un query construido antes del `clear()` sigue apuntando a
+        # las tablas de la escena anterior. Están vacías, así que no devolvería
+        # basura — devolvería NADA, en silencio, también para las entidades
+        # nuevas.
+        self._archetype_epoch += 1
 
     def alive(self, entity: Entity) -> bool:
         if not self._allocator.matches(entity):

@@ -49,6 +49,19 @@ class Table:
                 fields[name] = new_col
         self.capacity = new_capacity
 
+    def clear(self) -> None:
+        """Deja la tabla sin filas **conservando su capacidad**.
+
+        No borra las columnas: `count = 0` ya las hace invisibles —todo el
+        motor lee `[: count]`— y reasignarlas tiraría memoria que la escena
+        siguiente casi seguro vuelve a pedir. Lo que sí sube es la versión de
+        cada componente: un consumidor que detecte cambios por versión tiene
+        que ver que aquí pasó algo, o seguirá creyendo que su vista sirve.
+        """
+        self.count = 0
+        for cid in self.versions:
+            self.versions[cid] += 1
+
     def push(self, entity: int, values: dict[ComponentId, dict[str, object]]) -> int:
         """Añade una fila (ruta fría). Devuelve el índice de fila.
 

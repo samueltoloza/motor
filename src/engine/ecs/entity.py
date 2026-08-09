@@ -9,6 +9,8 @@ Generaciones y free-list en listas Python: medido en el panel de Fase 3,
 indexado escalar de numpy pierde justo donde no hay vectorización posible.
 """
 
+import numpy as np
+
 type Entity = int
 
 _INDEX_BITS = 32
@@ -46,13 +48,50 @@ class EntityAllocator:
         self._generations.append(0)
         return pack(index, 0)
 
-    def alloc_fresh_block(self, n: int) -> range:
-        """Índices frescos consecutivos para carga masiva (``spawn_batch``);
-        la free-list se ignora a propósito: el camino masivo es vectorizable
-        solo con índices contiguos."""
-        start = len(self._generations)
-        self._generations.extend([0] * n)
-        return range(start, start + n)
+    def alloc_block(self, n: int) -> tuple[np.ndarray, np.ndarray]:
+        """`n` índices para carga masiva, **reusando la free-list**. Devuelve
+        `(índices, generaciones)`, los dos `(n,)` int64.
+
+        Antes esto era `alloc_fresh_block`, que ignoraba la free-list «porque el
+        camino masivo es vectorizable solo con índices contiguos». La premisa
+        era falsa y su coste está medido (criterio C17): cien ciclos de crear y
+        destruir 5.000 entidades dejaban **500.000 ranuras** y hacían crecer el
+        RSS un **+125,15 %**, contra +2,30 % del camino escalar, que sí recicla.
+
+        Lo que exigía contigüidad no era la vectorización sino **una línea**:
+        `entities = np.arange(start, stop)`, que solo vale porque `pack(i, 0)`
+        es `i`. Con generaciones distintas de cero hay que empaquetar de verdad,
+        y empaquetar es `índices | (generaciones << 32)` — igual de vectorizado.
+
+        El bucle de Python sobre la parte reciclada es deliberado y está
+        acotado: solo recorre lo que había en la free-list, y las ranuras
+        frescas son todas de generación 0 sin mirar nada.
+        """
+        reused = min(n, len(self._free))
+        indices = np.empty(n, dtype=np.int64)
+        generations = np.zeros(n, dtype=np.int64)
+        if reused:
+            indices[:reused] = self._free[-reused:]
+            del self._free[-reused:]
+            generations[:reused] = np.fromiter(
+                (self._generations[i] for i in indices[:reused]), np.int64, reused
+            )
+        fresh = n - reused
+        if fresh:
+            start = len(self._generations)
+            self._generations.extend([0] * fresh)
+            indices[reused:] = np.arange(start, start + fresh, dtype=np.int64)
+        return indices, generations
+
+    def free_block(self, indices) -> None:
+        """Libera muchos índices de golpe. El inverso de `alloc_block`.
+
+        Recorre en Python porque la saturación de generación es por índice y
+        `_generations` es una lista; lo que importa es que exista, no que sea
+        vectorial: `clear()` se llama al cambiar de escena, no por frame.
+        """
+        for index in indices:
+            self.free(int(index))
 
     def free(self, index: int) -> None:
         gen = self._generations[index] + 1
