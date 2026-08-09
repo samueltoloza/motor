@@ -495,3 +495,84 @@ class TestSliceCompleto:
         # la dispersión de la máquina la deja, no donde queda bonita, y el
         # número real se publica arriba pase lo que pase.
         assert pct < 15.0, f"el anillo se vacía el {pct:.2f} % del tiempo con el motor dibujando"
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestLaImagenFinalEsObservable:
+    """El criterio C21 de la Fase 11, sobre el banco que la mutación ataca.
+
+    `C17-tonemap-de-la-fuente-equivocada` **sobrevivió a la campaña de mutación
+    de este mismo fichero** porque no existía forma de mirar la imagen final: el
+    tone mapping podía leer el target del raymarcher en vez del de la escena y
+    todos los contadores seguían cuadrando. Con el subsistema 29 ya se puede
+    mirar, y este test es el que la caza.
+
+    El discriminante es el **HUD**, y no es arbitrario: se dibuja en el target
+    de escena y **no** en el del raymarcher, así que bajo la mutación la franja
+    superior de la imagen final se queda sin él. Comparar la imagen entera
+    contra una referencia también lo cazaría, pero ataría el test a un
+    fotograma concreto y se rompería con cualquier cambio de iluminación.
+    """
+
+    def test_lo_que_cambia_la_escena_cambia_la_imagen_final(self) -> None:
+        """Diferencial, y por eso sin umbrales que envejezcan.
+
+        Se apagan las sombras —que solo afectan al target de ESCENA— y se
+        comprueba que la imagen final cambia. Bajo la mutación no puede cambiar:
+        el tone mapping estaría leyendo el target del raymarcher, donde las
+        sombras no pintan nada.
+
+        El primer intento fue contar píxeles claros en la franja del HUD, y **no
+        discriminaba**: 1.373 en los dos casos, porque el HUD se dibuja en un
+        pase posterior que va al backbuffer y sobrevive a la mutación. Lo dijo
+        ejecutarlo, no leerlo.
+
+        `avanzar()` NO se llama entre las dos lecturas: el uniforme del
+        raymarcher evoluciona con el tiempo, así que dos frames consecutivos
+        difieren por sí solos y el test aprobaría por la razón equivocada.
+        """
+        engine = _motor()
+        try:
+            escena = _armar(engine)
+            for _ in range(3):
+                escena.avanzar(engine, 1 / 60)
+                engine.step(1 / 60, tick=True)
+            # A partir de aquí el mundo se congela: sin `avanzar`, lo único que
+            # puede mover un píxel es el interruptor.
+            engine.request_backbuffer_read()
+            engine.step(1 / 60, tick=True)
+            con = np.frombuffer(engine.last_backbuffer, dtype=np.uint8).copy()
+            escena.despacho(engine)["sombras"]()
+            engine.request_backbuffer_read()
+            engine.step(1 / 60, tick=True)
+            sin = np.frombuffer(engine.last_backbuffer, dtype=np.uint8).copy()
+        finally:
+            engine.close()
+        distintos = int((con != sin).sum())
+        assert distintos > 0, (
+            "apagar las sombras no cambió ni un byte de la imagen final: el tone "
+            "mapping no está leyendo el target de la escena"
+        )
+
+    def test_el_hud_llega_a_la_imagen_final(self) -> None:
+        engine = _motor()
+        try:
+            escena = _armar(engine)
+            for _ in range(3):
+                escena.avanzar(engine, 1 / 60)
+                engine.step(1 / 60, tick=True)
+            escena.avanzar(engine, 1 / 60)
+            engine.request_backbuffer_read(x=0, y=0, width=ANCHO, height=64)
+            engine.step(1 / 60, tick=True)
+            assert engine.last_backbuffer is not None
+            franja = np.frombuffer(engine.last_backbuffer, dtype=np.uint8).reshape(64, ANCHO, 4)
+        finally:
+            engine.close()
+        # El HUD es texto y botones claros sobre el fondo: bajo la mutación, la
+        # franja superior es el raymarcher escalado y no tiene ninguno.
+        claros = int((franja[:, :, :3].max(axis=2) > 180).sum())
+        assert claros > 200, (
+            f"solo {claros} píxeles claros en la franja del HUD: la imagen final "
+            "no lleva el HUD, así que el tone mapping está leyendo otro target"
+        )

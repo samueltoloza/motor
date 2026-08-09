@@ -307,6 +307,19 @@ class Frame(ABC):
         """
 
     @abstractmethod
+    def request_backbuffer_read(
+        self, *, x: int = 0, y: int = 0, width: int = 0, height: int = 0
+    ) -> None:
+        """Pide la imagen final del frame (subsistema 29). RGBA, sRGB, `bytes`.
+
+        El resultado aparece en `backbuffer_pixels` **después** de `finish()`.
+        Se pide antes y se lee después porque la copia solo es válida entre el
+        submit y el present: antes devuelve ceros en silencio y después
+        **panica en Rust y mata el intérprete**. Que la ventana la elija la RHI
+        y no el llamante es lo que hace imposibles los dos fallos.
+        """
+
+    @abstractmethod
     def finish(self) -> RhiFrameStats: ...
 
 

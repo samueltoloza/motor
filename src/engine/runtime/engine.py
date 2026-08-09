@@ -125,6 +125,7 @@ class Engine:
     """
 
     __slots__ = (
+        "_backbuffer_request",
         "_closed",
         "_executed_passes",
         "_features",
@@ -143,6 +144,7 @@ class Engine:
         "depth",
         "gfx",
         "input",
+        "last_backbuffer",
         "phase_stats",
         "scene_target",
         "schedule",
@@ -187,6 +189,11 @@ class Engine:
         self.scene_target = None
         self._sequence = None
         self._executed_passes: tuple[tuple[str, int], ...] = ()
+        self._backbuffer_request: dict | None = None
+        #: La imagen final del último `step` que la pidió. `None` si nadie la
+        #: pidió, y **no** un buffer de ceros: ceros se leerían como «pantalla
+        #: negra» y aprobarían un test que debía fallar (subsistema 29).
+        self.last_backbuffer: bytes | None = None
 
         # dev = mundo con validaciones; perf = mundo desnudo (ADR-0006).
         self.world = World(debug=config.mode is RunMode.DEV)
@@ -345,6 +352,24 @@ class Engine:
         loader(self.world)
         self._scene_loaded = True
 
+    def request_backbuffer_read(
+        self, *, x: int = 0, y: int = 0, width: int = 0, height: int = 0
+    ) -> None:
+        """Pide la imagen final del **próximo** `step`. Aparece en
+        `last_backbuffer` como `bytes` RGBA ya codificados en sRGB.
+
+        Existe aquí y no solo en la RHI porque el frame lo abre y lo cierra el
+        motor: un juego —o un banco— no puede colarse dentro para pedirla, y
+        hacerlo a mano significaría replicar la composición de pases fuera del
+        motor y medir otra cosa.
+
+        **Instrumento de test, no de frame**: la copia cuesta 3,65 ms una región
+        de 64×64 y 8,90 ms el frame entero (medido por el panel). Pedirla cada
+        frame convierte el bucle en un readback bloqueante, que es exactamente
+        lo que el subsistema 30 existe para quitar del picking.
+        """
+        self._backbuffer_request = {"x": x, "y": y, "width": width, "height": height}
+
     def save_game(self, path) -> int:
         """Guarda el mundo **y el contador de frames**. Devuelve bytes escritos.
 
@@ -472,7 +497,16 @@ class Engine:
 
                 t0 = time.perf_counter()
                 self._execute_sequence(frame)
+                # La petición de imagen final se traslada al frame DESPUÉS de
+                # componer los pases: pedirla antes obligaría a que el motor
+                # supiera si la secuencia acabará dibujando a pantalla, y un
+                # frame sin backbuffer devolvería el swapchain anterior — que
+                # es plausible y falso (subsistema 29).
+                if self._backbuffer_request is not None:
+                    frame.request_backbuffer_read(**self._backbuffer_request)
+                    self._backbuffer_request = None
                 rhi_stats = frame.finish()
+                self.last_backbuffer = frame.backbuffer_pixels
                 draws = rhi_stats.draws
                 render_wall_ms = (time.perf_counter() - t0) * 1e3
                 # La partida presupuestaria es el ENCODE, no el reloj de pared:

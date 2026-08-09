@@ -49,6 +49,19 @@ from engine.rhi import (
 #: Identificador reservado para «aquí no hay nada».
 VACIO = 0
 
+#: Frames que tarda una consulta asíncrona en madurar (subsistema 30).
+#: Dos y no uno: con uno, el `read_buffer` cae en el frame inmediatamente
+#: posterior al submit y la GPU puede no haber terminado, así que la lectura
+#: **espera** — que es exactamente lo que este camino existe para no hacer.
+LATENCIA_FRAMES = 2
+
+#: Ranuras del anillo. Tienen que dar para `consultas por frame × latencia`:
+#: con 5 por frame y 2 de latencia hacen falta 10, y 16 deja margen. Con menos,
+#: las de más esperan en la cola —nunca se pierden ni se pisan— pero la latencia
+#: crece sin fondo si el ritmo de entrada supera al de salida. Medido con 4
+#: ranuras y una sola por frame: **121,5 frames de latencia**.
+RANURAS = 16
+
 
 def wgsl_ids(layout: InstanceLayout = BASE_LAYOUT) -> str:
     """El pase de identificadores, para la variante de instancia de la escena.
@@ -113,19 +126,26 @@ class PickingFeature(RenderFeature):
     pass_label = "picking"
 
     __slots__ = (
+        "_async_frame",
         "_bind_groups",
         "_cam_ub",
         "_caster",
         "_datos",
         "_depth",
+        "_free_slots",
         "_gfx",
         "_id_ubs",
+        "_in_flight",
         "_layout",
+        "_next_ticket",
         "_pick",
         "_pick_bind",
         "_pick_out",
         "_pipeline",
+        "_queued",
         "_rangos",
+        "_ready",
+        "_slots",
         "alto",
         "ancho",
         "draws",
@@ -141,6 +161,14 @@ class PickingFeature(RenderFeature):
         self.enabled = True
         self.draws = 0
         self._rangos: list[tuple[int, int, object]] = []
+        # Anillo del camino asíncrono (subsistema 30).
+        self._slots: list[tuple[object, object]] = []
+        self._free_slots: list[int] = []
+        self._in_flight: list[tuple[int, int, int]] = []
+        self._queued: list[tuple[int, int, int, int]] = []
+        self._ready: list[tuple[int, int, int]] = []
+        self._next_ticket = 0
+        self._async_frame = 0
         self._datos = np.zeros(4, dtype=np.uint32)
         self._bind_groups: list = []
         self._id_ubs: list = []
@@ -236,6 +264,34 @@ class PickingFeature(RenderFeature):
             ((self.texture, TextureViewDesc()), self._pick.uniform, self._pick_out),
             label="picking-reduce",
         )
+        # El anillo del camino asíncrono se reconstruye con la textura vigente,
+        # igual que el bind bloqueante: al redimensionar, un bind group que
+        # apunte a la textura anterior lee píxeles de una ventana que ya no
+        # existe — y no lanza, devuelve identificadores de otro tamaño.
+        if not self._slots:
+            self._slots = [
+                (
+                    self._gfx.create_buffer(
+                        size=16,
+                        usage=BufferUsage.STORAGE | BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
+                        label=f"picking-async-{i}",
+                    ),
+                    None,
+                )
+                for i in range(RANURAS)
+            ]
+            self._free_slots = list(range(RANURAS))
+        self._slots = [
+            (
+                buf,
+                self._gfx.create_bind_group(
+                    self._pick.layout,
+                    ((self.texture, TextureViewDesc()), self._pick.uniform, buf),
+                    label="picking-async",
+                ),
+            )
+            for buf, _ in self._slots
+        ]
 
     def resize(self, width: int, height: int) -> None:
         if (width, height) == (self.ancho, self.alto) or width < 1 or height < 1:
@@ -267,6 +323,12 @@ class PickingFeature(RenderFeature):
         registro deja de importar.
         """
         self._gfx.write_buffer(self._cam_ub, self._caster.camera)
+        # Las consultas asíncronas se lanzan y se cosechan aquí: `extract` es el
+        # único punto del contrato con un frame abierto y anterior a cualquier
+        # dibujo, así que el kernel lee la textura de identificadores del frame
+        # ANTERIOR — que es lo correcto y lo que hace que la latencia sea de
+        # frames y no de sincronizaciones.
+        self._pump_picks(frame)
         return 80
 
     def pass_target(self, frame: Frame) -> DeclaredPass:
@@ -338,6 +400,100 @@ class PickingFeature(RenderFeature):
         cp.end()
         frame.finish()
         return self._pick.leer(self._pick_out)
+
+    # -- camino asíncrono (subsistema 30 de la Fase 11) --------------------
+
+    def request_pick(self, x: int, y: int, *, radio: int = 1) -> int:
+        """Encola una consulta. Devuelve un ticket; **no bloquea ni lee nada**.
+
+        El camino bloqueante (`pick_id`) abre su propio frame y lee 8 bytes con
+        `read_buffer`, que sincroniza con la GPU. El coste no es la
+        transferencia: es la espera. El slice de la Fase 10 lo midió encadenando
+        consultas en un frame — **18 de 296 bloques de audio perdidos, 6,1 %**,
+        contra 6 de 379 (1,6 %) con una sola.
+
+        Aquí la consulta se **apunta** y el kernel se lanza en el pase de
+        compute del frame normal; el resultado se recoge `LATENCIA_FRAMES`
+        frames después con `poll_picks()`. La CPU no espera a nadie.
+
+        El ticket permite casar respuesta con pregunta: con varias consultas en
+        vuelo, devolver solo el identificador obligaría al juego a suponer el
+        orden, y el orden de llegada **no** es el de emisión cuando una consulta
+        cae en un frame que se abandona.
+        """
+        if not (0 <= x < self.ancho and 0 <= y < self.alto):
+            # Fuera de la ventana es VACÍO, igual que en el camino bloqueante, y
+            # se resuelve YA: encolarlo gastaría una ranura del anillo para
+            # devolver lo que ya se sabe.
+            self._next_ticket += 1
+            self._ready.append((self._next_ticket, VACIO, 0))
+            return self._next_ticket
+        self._next_ticket += 1
+        self._queued.append((self._next_ticket, int(x), int(y), int(radio)))
+        return self._next_ticket
+
+    def poll_picks(self) -> list[tuple[int, int, int]]:
+        """Las consultas resueltas: `(ticket, identificador, no_vacíos)`.
+
+        Se llama una vez por frame. Devuelve **lo que hay**, que puede ser nada
+        —la latencia es real— y nunca bloquea.
+        """
+        listos = self._ready
+        self._ready = []
+        return listos
+
+    @property
+    def picks_in_flight(self) -> int:
+        """Consultas pedidas y no resueltas. Es el instrumento de la latencia:
+        sin él, «no bloquea» y «no hace nada» son indistinguibles."""
+        return len(self._queued) + len(self._in_flight)
+
+    def _pump_picks(self, frame) -> None:
+        """Lanza las consultas pendientes y cosecha las maduras. Desde `extract`.
+
+        El orden importa: **primero se cosecha y luego se lanza**. Al revés, una
+        consulta lanzada en este frame se leería en este mismo frame —antes del
+        submit— y `read_buffer` devolvería el resultado de la anterior, que es
+        plausible y de otra pregunta.
+        """
+        self._async_frame += 1
+        now = self._async_frame
+        # PRIMERO cosechar. Al revés, una consulta lanzada en este frame se
+        # leería antes del submit y `read_buffer` devolvería el resultado de la
+        # anterior: plausible y de otra pregunta.
+        still_flying = []
+        for ticket, born, slot in self._in_flight:
+            if now - born >= LATENCIA_FRAMES:
+                buf, _bind = self._slots[slot]
+                ident, no_vacios = self._pick.leer(buf)
+                self._ready.append((ticket, ident, no_vacios))
+                self._free_slots.append(slot)
+            else:
+                still_flying.append((ticket, born, slot))
+        self._in_flight = still_flying
+        # TODAS las que quepan, en UN solo pase. Cada consulta tiene su propia
+        # ranura —buffer y bind group— así que varios dispatches en el mismo
+        # pase escriben en destinos distintos y no se pisan.
+        #
+        # La primera versión lanzaba UNA por frame, y eso no era una decisión
+        # conservadora: era una cola sin fondo. Con cinco consultas por frame y
+        # un lanzamiento por frame, la latencia medida fue de **121,5 frames** y
+        # subiendo — dos segundos para responder a un clic. Lo dijo el banco S26,
+        # no la lectura.
+        if not self._queued or not self._free_slots:
+            return
+        cp = frame.compute_pass(label="picking-async")
+        while self._queued and self._free_slots:
+            ticket, x, y, radio = self._queued.pop(0)
+            slot = self._free_slots.pop()
+            _buf, bind = self._slots[slot]
+            # El uniforme se reescribe por consulta: `write_buffer` en un frame
+            # abierto se ordena con los dispatches del propio frame, así que
+            # cada dispatch ve el punto que le toca.
+            self._pick.apuntar(x, y, radio=radio)
+            self._pick.dispatch(cp, bind)
+            self._in_flight.append((ticket, now, slot))
+        cp.end()
 
     def resolve(self, ident: int):
         """Identificador → entidad. `None` si es VACÍO o no cae en ningún tramo.

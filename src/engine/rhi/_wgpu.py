@@ -432,12 +432,14 @@ def _destino(target) -> tuple[WgpuTexture, TextureViewDesc]:
 class WgpuFrame(Frame):
     __slots__ = (
         "_acquire_wait",
+        "_backbuffer_request",
         "_ctx",
         "_encoder",
         "_labels",
         "_surface_view",
         "_t0",
         "_ts_labels",
+        "backbuffer_pixels",
         "bytes_written",
         "calls",
         "creations",
@@ -454,6 +456,8 @@ class WgpuFrame(Frame):
         self._ctx = ctx
         self._encoder = ctx._device.create_command_encoder()
         self._surface_view = None
+        self._backbuffer_request = None
+        self.backbuffer_pixels = None
         self._acquire_wait = 0.0
         self._labels: set[str] = set()
         self._ts_labels: list[str] = []
@@ -468,6 +472,51 @@ class WgpuFrame(Frame):
         self.timestamp_overflow = 0
         self.dispatches = 0
         self.draws_indirect = 0
+
+    def request_backbuffer_read(
+        self, *, x: int = 0, y: int = 0, width: int = 0, height: int = 0
+    ) -> None:
+        """Pide leer la imagen final. El resultado llega en `backbuffer_pixels`.
+
+        **Se pide antes y se lee después, y esa forma no es incomodidad: es la
+        única correcta.** El subsistema 29 tiene tres modos de fallo, y los
+        tres se cierran POR CONSTRUCCIÓN en vez de documentarse:
+
+        1. **Leer tras el `present()` panica en Rust y mata el intérprete.** No
+           es una excepción que se pueda capturar: se lleva el proceso. Aquí la
+           copia ocurre dentro de `finish()`, **antes** del present, así que no
+           hay forma de pedirla tarde.
+        2. **Leer antes del submit devuelve ceros en silencio**, que es peor:
+           un test lo interpreta como «la pantalla está negra». Igual: la copia
+           va después del submit, dentro de `finish()`.
+        3. **La superficie es BGRA y ya está codificada en sRGB.** Los píxeles
+           que se devuelven están **reordenados a RGBA** por la RHI; la
+           codificación sRGB se conserva y se dice, porque deshacerla es una
+           decisión del que compara y no del transporte.
+
+        `width`/`height` a 0 significan «la superficie entera».
+        """
+        self._check_frame_open()
+        if self._backbuffer_request is not None:
+            raise RhiValidationError("ya hay una lectura de backbuffer pedida en este frame")
+        ancho, alto = self._ctx.surface_size
+        w = ancho if width <= 0 else int(width)
+        h = alto if height <= 0 else int(height)
+        if x < 0 or y < 0 or w < 1 or h < 1 or x + w > ancho or y + h > alto:
+            raise RhiValidationError(
+                f"región ({x}, {y}, {w}, {h}) fuera de la superficie {ancho}×{alto}"
+            )
+        # Adquirir la vista aquí obliga a que el frame TENGA backbuffer: pedir
+        # la imagen final de un frame que no dibuja a pantalla devolvería el
+        # contenido anterior del swapchain, que es plausible y falso.
+        self.backbuffer  # noqa: B018 — adquisición perezosa deliberada
+        self._backbuffer_request = (int(x), int(y), w, h)
+
+    def _check_frame_open(self) -> None:
+        if self._ctx._frame is not self:
+            raise RhiValidationError(
+                "el frame ya se cerró: la lectura de backbuffer se pide ANTES de finish()"
+            )
 
     @property
     def backbuffer(self) -> BackbufferTarget:
@@ -500,12 +549,12 @@ class WgpuFrame(Frame):
                 self.backbuffer  # noqa: B018 — fuerza la adquisición perezosa
                 view = self._surface_view
             else:
-                textura, vista = _destino(att.target)
-                if textura.format.is_depth:
+                texture, vista = _destino(att.target)
+                if texture.format.is_depth:
                     raise RhiValidationError(
-                        f"ColorAttachment con textura de profundidad ({textura.format.name})"
+                        f"ColorAttachment con textura de profundidad ({texture.format.name})"
                     )
-                view = textura.view_of(vista)
+                view = texture.view_of(vista)
             color_attachments.append(
                 {
                     "view": view,
@@ -615,6 +664,15 @@ class WgpuFrame(Frame):
         submit_wait = time.perf_counter() - t0
         self.calls += 2
 
+        # ENTRE EL SUBMIT Y EL PRESENT. Antes del submit la copia devolvería
+        # ceros en silencio; después del present, wgpu PANICA EN RUST y se
+        # lleva el intérprete. Es la única ventana válida, y por eso la lectura
+        # vive aquí dentro y no en un método que alguien pueda llamar cuando le
+        # parezca (subsistema 29).
+        if self._backbuffer_request is not None:
+            self.backbuffer_pixels = ctx._read_backbuffer(self._backbuffer_request)
+            self.calls += 1
+
         present_wait = 0.0
         if self._surface_view is not None:
             t0 = time.perf_counter()
@@ -710,7 +768,15 @@ class WgpuGraphicsContext(GraphicsContext):
             _log.warning("formato de superficie %r no modelado; usando bgra8unorm", preferred)
             self._surface_format = TextureFormat.BGRA8_UNORM
         self._format = self._surface_format.value
-        self._canvas.configure(device=self._device, format=self._format)
+        # `COPY_SRC` además del uso por omisión: sin él, copiar el backbuffer
+        # a un buffer es un error de validación, y ese camino es el subsistema
+        # 29 entero. Cuesta cero cuando nadie lee (es un bit de uso, no una
+        # asignación) y sin él la imagen final no la puede observar nadie.
+        self._canvas.configure(
+            device=self._device,
+            format=self._format,
+            usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC,
+        )
 
         self._bgl_cache: dict[BindGroupLayoutDesc, object] = {}
         self._frame: WgpuFrame | None = None
@@ -1079,13 +1145,13 @@ class WgpuGraphicsContext(GraphicsContext):
                     resource = entry.view_of(TextureViewDesc(dimension=binding.dimension))
                 case (BindingType.TEXTURE_2D, (WgpuTexture(), TextureViewDesc())):
                     # Vista explícita, para acotar niveles o capas.
-                    textura, vista = entry
+                    texture, vista = entry
                     if vista.dimension is not binding.dimension:
                         raise RhiValidationError(
                             f"slot {binding.slot}: la vista declara {vista.dimension.value} "
                             f"y el layout {binding.dimension.value}"
                         )
-                    resource = textura.view_of(vista)
+                    resource = texture.view_of(vista)
                 case (
                     BindingType.SAMPLER
                     | BindingType.SAMPLER_COMPARISON
@@ -1404,35 +1470,90 @@ class WgpuGraphicsContext(GraphicsContext):
                 f"región ({x}, {y}, {width}, {height}) fuera de {texture.width}×{texture.height}"
             )
         bpp = texture.format.bytes_per_block
-        alineado = max(256 // bpp, 1)
+        aligned = max(256 // bpp, 1)
         # Se lee un bloque ALINEADO que contenga la región pedida, y después se
         # recorta. La primera versión devolvía el bloque alineado tal cual: al
         # pedir la columna 1279 de una textura de 1280 el origen se desplazaba a
         # 1216 y `leido[0]` era **el píxel de otra columna**, sin aviso. El
         # llamante pide una región y recibe esa región; el redondeo es un
         # detalle del transporte, no del contrato.
-        x0 = (x // alineado) * alineado
-        ancho_alineado = ((x + width - x0 + alineado - 1) // alineado) * alineado
-        if x0 + ancho_alineado > texture.width:
+        x0 = (x // aligned) * aligned
+        aligned_width = ((x + width - x0 + aligned - 1) // aligned) * aligned
+        if x0 + aligned_width > texture.width:
             # Contra el borde derecho no cabe el bloque: se retrocede lo justo.
-            x0 = max(((texture.width - ancho_alineado) // alineado) * alineado, 0)
-            ancho_alineado = min(ancho_alineado, texture.width - x0)
-            if (ancho_alineado * bpp) % 256:
-                ancho_alineado = min(alineado, texture.width)
-                x0 = max(texture.width - ancho_alineado, 0)
+            x0 = max(((texture.width - aligned_width) // aligned) * aligned, 0)
+            aligned_width = min(aligned_width, texture.width - x0)
+            if (aligned_width * bpp) % 256:
+                aligned_width = min(aligned, texture.width)
+                x0 = max(texture.width - aligned_width, 0)
         data = self._queue.read_texture(
             {"texture": texture.native, "origin": (x0, y, 0)},
-            {"offset": 0, "bytes_per_row": ancho_alineado * bpp},
-            (ancho_alineado, height, 1),
+            {"offset": 0, "bytes_per_row": aligned_width * bpp},
+            (aligned_width, height, 1),
         )
         dx = x - x0
-        if dx == 0 and ancho_alineado == width:
+        if dx == 0 and aligned_width == width:
             return memoryview(data)
         # Recorte sin numpy: la RHI es L0 y no depende del lenguaje de datos.
-        fila = ancho_alineado * bpp
-        crudo = bytes(data)
-        trozos = [crudo[f * fila + dx * bpp : f * fila + (dx + width) * bpp] for f in range(height)]
+        row_bytes = aligned_width * bpp
+        raw = bytes(data)
+        trozos = [
+            raw[f * row_bytes + dx * bpp : f * row_bytes + (dx + width) * bpp]
+            for f in range(height)
+        ]
         return memoryview(b"".join(trozos))
+
+    def _read_backbuffer(self, region: tuple[int, int, int, int]):
+        """Copia la superficie a CPU y la devuelve en RGBA. Solo desde `finish`.
+
+        Devuelve `bytes` de `h × w × 4` en **RGBA**, reordenados desde el BGRA
+        de la superficie. El reordenado lo hace la RHI y no el llamante porque
+        es el tercero de los tres modos de fallo del subsistema 29: un test que
+        compare el canal 0 contra el rojo esperado ve el azul, saca un número
+        plausible y concluye lo que no es.
+
+        La codificación sRGB **no** se deshace: la superficie es sRGB y quien
+        compare contra valores lineales tiene que decidir cómo convertir, que es
+        una decisión de la comparación y no del transporte.
+        """
+        x, y, w, h = region
+        bpp = 4
+        aligned = 256 // bpp  # 64 píxeles
+        x0 = (x // aligned) * aligned
+        aligned_width = ((x + w - x0 + aligned - 1) // aligned) * aligned
+        surf_w = self._size[0]
+        if x0 + aligned_width > surf_w:
+            x0 = max(((surf_w - aligned_width) // aligned) * aligned, 0)
+            aligned_width = min(aligned_width, surf_w - x0)
+            if (aligned_width * bpp) % 256:
+                aligned_width = min(aligned, surf_w)
+                x0 = max(surf_w - aligned_width, 0)
+        texture = self._canvas.get_current_texture()
+        raw = bytes(
+            self._queue.read_texture(
+                {"texture": texture, "origin": (x0, y, 0)},
+                {"offset": 0, "bytes_per_row": aligned_width * bpp},
+                (aligned_width, h, 1),
+            )
+        )
+        dx = x - x0
+        row_bytes = aligned_width * bpp
+        out = bytearray(w * h * bpp)
+        bgra = "bgra" in str(self._format).lower()
+        for f in range(h):
+            base = f * row_bytes + dx * bpp
+            dst = f * w * bpp
+            chunk = raw[base : base + w * bpp]
+            if bgra:
+                # BGRA → RGBA. El swizzle va aquí, en L0, para que ningún
+                # llamante pueda equivocarse de canal.
+                out[dst : dst + w * bpp] = bytes(
+                    chunk[i + 2] if i % 4 == 0 else chunk[i - 2] if i % 4 == 2 else chunk[i]
+                    for i in range(w * bpp)
+                )
+            else:
+                out[dst : dst + w * bpp] = chunk
+        return bytes(out)
 
     @property
     def surface_size(self) -> tuple[int, int]:
