@@ -12,9 +12,13 @@ Benchmarks: `s5_ecs.py` (escenario ECS), `s5_ecs_overhead.py` (coste de la abstr
 
 ## Empieza aquí
 
-**[Guía del motor](docs/GUIA.md)** — todos los conceptos explicados con analogías sencillas, glosario, flujo del código paso a paso y un ejemplo completo comentado. Si es tu primer contacto con el proyecto, este es el documento.
+**[Manual de uso](docs/manual/manual.html)** — cómo se construye un juego con este motor: el paradigma, cada término explicado, código de todas las piezas e ilustraciones. Si es tu primer contacto con el proyecto, este es el documento.
 
-Su ejemplo acompañante, listo para ejecutar: `uv run python examples/tutorial_particulas.py`
+En PDF: `python scripts/build_manual.py` genera `docs/manual/Motor-Manual.pdf` (26 páginas). **Todos sus ejemplos se ejecutan** con `python examples/manual_verificado.py`, y el generador se niega a producir el PDF si alguno falla.
+
+Ejemplos acompañantes: `uv run python examples/tutorial_particulas.py` (paso a paso comentado) y `examples/manual_verificado.py` (los bloques del manual, uno a uno).
+
+**[Guía del motor](docs/GUIA.md)** — anterior al manual y **parcialmente desfasada** (llega hasta la Fase 5). Conserva las analogías largas y el recorrido del frame línea a línea, que el manual resume.
 
 ## Documentos fundacionales
 

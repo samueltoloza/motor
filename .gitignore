@@ -39,3 +39,8 @@ src/engine/native/*.obj
 src/engine/native/*.exp
 src/engine/native/*.lib
 src/engine/native/*.pdb
+
+# El manual en PDF es un artefacto derivado, como la biblioteca nativa: su
+# fuente (docs/manual/manual.html) sí va en git, el binario no. Se genera con
+# .
+docs/manual/*.pdf

@@ -58,6 +58,13 @@ ignore = [
     "RUF003",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Los bloques de `manual_verificado.py` son los ejemplos del manual COPIADOS
+# TAL CUAL, y cada uno lleva sus propios imports para que el lector pueda
+# pegarlo y ejecutarlo. Subirlos todos a la cabecera haría que el fichero
+# dejara de ser lo que es: la prueba de que el manual compila.
+"examples/manual_verificado.py" = ["E402"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"

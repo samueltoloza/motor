@@ -1,5 +1,12 @@
 # Guía del motor: conceptos, flujo y cómo usarlo
 
+> **Este documento es anterior al [manual de uso](manual/manual.html) y está
+> parcialmente desfasado**: describe el motor hasta la Fase 5, así que no cubre
+> assets cocinados, PBR, sombras, física, animación, partículas, entrada de
+> mando, audio, escenas, guardado ni tiempo de juego. Para *cómo se usa el motor
+> de hoy*, ve al manual. Esta guía se conserva porque tiene dos cosas que el
+> manual no repite: las analogías largas y el recorrido del frame línea a línea.
+
 Este documento explica **todo lo que hay dentro del motor** con analogías sencillas, sin dar por sabido nada. Está pensado para leerse de arriba abajo la primera vez y luego usarse como referencia.
 
 Los otros documentos tienen otro propósito: la [Constitución](00-CONSTITUCION.md) dice *qué está permitido*, los [ADRs](adr/) dicen *por qué se decidió así*, y los informes de fase dicen *qué se midió*. Este dice **qué es cada cosa y cómo se usa**.
