@@ -18,6 +18,7 @@ from engine.ecs.components import (
 )
 from engine.ecs.entity import Entity, pack, unpack
 from engine.ecs.errors import EcsStructuralError, EcsValidationError, EntityNotAlive
+from engine.ecs.prefab import Prefab, Scene, SceneEntry
 from engine.ecs.systems import QuerySpec, SystemSpec, bind_queries, system
 from engine.ecs.world import CommandBuffer, ComponentProxy, Query, World, WorldSnapshot
 
@@ -28,8 +29,11 @@ __all__ = [
     "EcsValidationError",
     "Entity",
     "EntityNotAlive",
+    "Prefab",
     "Query",
     "QuerySpec",
+    "Scene",
+    "SceneEntry",
     "SystemSpec",
     "World",
     "WorldSnapshot",

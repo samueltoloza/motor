@@ -17,7 +17,9 @@ free-list a propósito. El sabotaje de C17 es volver a ese camino.
 import numpy as np
 import pytest
 
-from engine.ecs import World, component, f32
+from engine.ecs import Prefab, Scene, SceneEntry, World, component, f32, u32
+from engine.ecs.components import meta_of
+from engine.ecs.errors import EcsValidationError
 
 N = 5_000
 CICLOS = 100
@@ -207,3 +209,162 @@ class TestC17Memoria:
             f"{crecimiento} B en los segundos 45 ciclos: con 45 ciclos de "
             f"{un_ciclo} B cada uno, eso es una fuga"
         )
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  Prefabs y escenas
+# ══════════════════════════════════════════════════════════════════════════
+
+
+@component
+class Mat:
+    slot: u32
+
+
+ARBOL = Prefab("arbol", (Pos(xyz=(1.0, 2.0, 3.0)), Mat(slot=2)))
+
+
+class TestPrefab:
+    def test_el_molde_se_difunde_a_todas_las_instancias(self) -> None:
+        """Un campo vectorial del molde NO es una columna de tres filas.
+
+        `spawn_batch` no puede distinguirlo —ve algo con `__len__` de 3 y lo
+        compara con `(n, 3)`— y por eso el prefab difunde: conoce la forma del
+        campo porque la conoce el componente.
+        """
+        world = World()
+        ids = ARBOL.spawn(world, 4)
+        assert len(ids) == 4
+        for vistas in world.query(Pos, Mat):
+            assert vistas[0].xyz.shape == (4, 3)
+            assert np.all(vistas[0].xyz == np.array([1.0, 2.0, 3.0], dtype=np.float32))
+            assert vistas[1].slot.tolist() == [2, 2, 2, 2]
+
+    def test_un_override_por_instancia_manda_sobre_el_molde(self) -> None:
+        world = World()
+        xyz = np.arange(9, dtype=np.float32).reshape(3, 3)
+        ARBOL.spawn(world, 3, xyz=xyz)
+        for vistas in world.query(Pos, Mat):
+            assert np.array_equal(vistas[0].xyz, xyz)
+            assert vistas[1].slot.tolist() == [2, 2, 2]  # el molde sigue mandando aquí
+
+    def test_la_columna_difundida_es_escribible_y_propia(self) -> None:
+        """`broadcast_to` devuelve solo lectura con stride 0.
+
+        Si esa vista llegara a la columna del ECS, escribir en una entidad
+        escribiría en todas — o lanzaría, según por dónde. Se copia a propósito.
+        """
+        world = World()
+        ARBOL.spawn(world, 3)
+        for vistas in world.query(Pos, write=(Pos,)):
+            vistas[0].xyz[0, 0] = 99.0
+            assert vistas[0].xyz[:, 0].tolist() == [99.0, 1.0, 1.0]
+
+    def test_un_campo_que_no_existe_falla_al_crear_y_dice_cuales_hay(self) -> None:
+        world = World()
+        with pytest.raises(EcsValidationError, match="no son campos"):
+            ARBOL.spawn(world, 1, posicion=(0.0, 0.0, 0.0))
+
+    def test_un_prefab_sin_componentes_se_rechaza_al_declararlo(self) -> None:
+        """Al DECLARAR, que es la mitad del valor de que esto sea un tipo.
+
+        Una entidad sin componentes no aparece en ningún query y no se puede
+        distinguir de que el spawn no ocurriera.
+        """
+        with pytest.raises(EcsValidationError, match="sin componentes"):
+            Prefab("vacio", ())
+
+    def test_un_componente_repetido_se_rechaza(self) -> None:
+        """El último ganaría y el primero desaparecería sin decir nada."""
+        with pytest.raises(EcsValidationError, match="dos veces"):
+            Prefab("doble", (Mat(slot=1), Mat(slot=2)))
+
+    def test_un_campo_ambiguo_entre_dos_componentes_se_rechaza(self) -> None:
+        """`xyz` está en Pos y en Vel: «el que salga primero» no es una regla."""
+        p = Prefab("ambiguo", (Pos(xyz=(0.0, 0.0, 0.0)), Vel(xyz=(0.0, 0.0, 0.0))))
+        with pytest.raises(EcsValidationError, match="está en"):
+            p.spawn(World(), 1, xyz=(1.0, 1.0, 1.0))
+
+    def test_la_firma_se_conoce_sin_crear_nada(self) -> None:
+        assert ARBOL.component_names == tuple(
+            sorted((meta_of(Pos).qualified_name, meta_of(Mat).qualified_name))
+        )
+
+    def test_with_sustituye_y_no_recuerda_de_donde_viene(self) -> None:
+        otro = ARBOL.with_(Mat(slot=9))
+        assert otro is not ARBOL
+        assert ARBOL.carriers[1].slot == 2, "el original se mutó"
+        world = World()
+        otro.spawn(world, 2)
+        for vistas in world.query(Mat):
+            assert vistas[0].slot.tolist() == [9, 9]
+
+
+class TestScene:
+    def _escena(self) -> Scene:
+        return Scene(
+            "bosque",
+            (SceneEntry(ARBOL, 3), SceneEntry(ARBOL.with_(Mat(slot=7)), 2)),
+        )
+
+    def test_cuenta_y_arquetipos_sin_ejecutarla(self) -> None:
+        """Lo que hace que una escena sea dato y no una función.
+
+        Una escena que fuera una función no se puede inspeccionar sin correrla,
+        y correr es justo lo que no se quiere hacer para validar.
+        """
+        escena = self._escena()
+        assert escena.entity_count == 5
+        assert len(escena.signatures) == 1  # los dos prefabs comparten arquetipo
+
+    def test_cargar_dos_veces_no_apila(self) -> None:
+        """Es C17 visto desde la API que el juego usa de verdad."""
+        world = World()
+        self._escena().load(world)
+        primero = _estado(world)
+        for _ in range(10):
+            self._escena().load(world)
+        assert _estado(world) == primero
+        assert sum(t.count for t in world._tables.values()) == 5
+
+    def test_cargar_sin_vaciar_se_pide_explicitamente(self) -> None:
+        world = World()
+        self._escena().load(world)
+        self._escena().load(world, clear=False)
+        assert sum(t.count for t in world._tables.values()) == 10
+
+    def test_dos_entradas_del_mismo_prefab_se_concatenan(self) -> None:
+        """Pisarse perdería entidades vivas del diccionario de vuelta."""
+        escena = Scene("dos", (SceneEntry(ARBOL, 2), SceneEntry(ARBOL, 3)))
+        ids = escena.load(World())
+        assert len(ids["arbol"]) == 5
+        assert len(set(ids["arbol"].tolist())) == 5
+
+    def test_una_entrada_que_no_crea_nada_se_rechaza(self) -> None:
+        with pytest.raises(EcsValidationError, match="count=0"):
+            SceneEntry(ARBOL, 0)
+
+    def test_la_misma_escena_en_dos_mundos_da_el_mismo_checksum(self) -> None:
+        """El oráculo fuerte: una escena es reproducible bit a bit.
+
+        Usa el checksum de `engine.serial`, que se calcula desde el MUNDO. Si
+        cargar la misma escena dos veces diera mundos distintos, todo lo que la
+        Fase 10 construyó sobre guardado y carga dejaría de valer.
+        """
+        from engine.serial import checksum
+
+        a, b = World(), World()
+        self._escena().load(a)
+        self._escena().load(b)
+        assert checksum(a) == checksum(b)
+
+    def test_el_orden_de_las_entradas_se_conserva(self) -> None:
+        """Un juego que guarde referencias por posición depende de esto."""
+        escena = Scene(
+            "orden",
+            (SceneEntry(ARBOL.with_(Mat(slot=1)), 1), SceneEntry(ARBOL.with_(Mat(slot=5)), 1)),
+        )
+        world = World()
+        escena.load(world)
+        slots = [s for v in world.query(Mat) for s in v[0].slot.tolist()]
+        assert slots == [1, 5]
