@@ -59,9 +59,14 @@ class Hit:
 
     index: int = NO_HIT
     t: float = math.inf
-    #: Celdas visited. Es el instrumento que distingue «acertó» de «acertó
-    #: recorriendo la rejilla entera», que es lo que hace un DDA roto que se
-    #: salva por la fuerza bruta de mirarlo todo.
+    #: Celdas **abiertas**: las que el recorrido llegó a mirar por dentro,
+    #: contando el anillo de cada paso. Es el instrumento que distingue «acertó»
+    #: de «acertó recorriendo la rejilla entera».
+    #:
+    #: **N4.** Contaba PASOS del DDA, que es justo la magnitud que no depende del
+    #: radio: con una roca de r=40 entre guijarros de r=1 el anillo pasa de 9 a
+    #: 1.681 celdas por paso, el coste sube x21,8 y el contador marcaba **12 en
+    #: los dos casos**, con la puerta del banco en 180.
     cells: int = 0
 
     @property
@@ -223,7 +228,17 @@ def raycast(
         if t_enter > best_t or t_enter > max_distance:
             break
 
-        visited += 1
+        # **N4.** `visited` cuenta CELDAS ABIERTAS, no pasos del DDA. Contaba
+        # pasos, y cada paso abre `(2·ring+1)²` celdas: con radios heterogéneos
+        # —599 guijarros de r=1 y una roca de r=40— el anillo pasa de 9 a 1.681
+        # celdas por paso, el coste sube **x21,8** (0,465 → 10,137 ms/1000
+        # rayos) y el contador marcaba **12 en los dos casos, ni un punto de
+        # diferencia**, con la puerta del test en 180. El peor rayo abría 20.172
+        # celdas: 22,4 veces la rejilla entera, con el instrumento en verde.
+        #
+        # El instrumento existe para distinguir «acertó» de «acertó mirándolo
+        # todo». Contando pasos no podía: el paso es justo la magnitud que NO
+        # depende del radio.
         # El ring, no la celda suelta. Un círculo cuyo CENTRO está en la celda
         # de al lado asoma dentro de esta y el rayo lo toca sin que el DDA entre
         # nunca en su cell. Medido: 34 de 1.000 rayos discrepaban de la fuerza
@@ -237,6 +252,7 @@ def raycast(
                 if ax < 0 or ax >= nx:
                     continue
                 c = row + ax
+                visited += 1
                 for k in range(int(start[c]), int(start[c + 1])):
                     j = int(order[k])
                     r = r_max if r_arr is None else float(r_arr[j])

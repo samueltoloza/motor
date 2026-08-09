@@ -2,7 +2,7 @@
 
 El **tercer tipo de asset** del motor, después de `mesh` y `texture`. Lee de un
 `.glb` la jerarquía de nodos, las `inverseBindMatrices`, los `JOINTS_0`/
-`WEIGHTS_0` de la malla y los canales de animación, y los cocina a un `.mskel`.
+`WEIGHTS_0` de la malla y los channels_ de animación, y los cocina a un `.mskel`.
 
 ## Por qué el importador no puede limitarse a leer accessors
 
@@ -50,8 +50,28 @@ import numpy as np
 from engine.assets.formats import AssetError
 
 _SKEL_MAGIC = b"MOTORSKL"
-_SKEL_HEADER = struct.Struct("<8sIII")  # magic, versión, nodos, joints
-SKELETON_VERSION = 1
+#: magic, versión, nodos, joints, clips, vértices con piel. Los dos últimos son
+#: de la v2: cero en los dos significa «esqueleto sin animación ni piel», que es
+#: un caso legítimo (un glTF con jerarquía y nada más).
+_SKEL_HEADER = struct.Struct("<8sIIIII")
+#: **2 desde H3.** La v1 guardaba solo la jerarquía: `import_skeleton` leía y
+#: validaba los channels_ de animación y los `JOINTS_0`/`WEIGHTS_0`, y el cocinador
+#: los **descartaba en la asignación** (`esqueleto, _clips, _piel = ...`). El
+#: `.mskel` resultante ocupaba 616 B y `read_skeleton` devolvía 8 nodos, **0
+#: clips y 0 pesos**: por el servidor de assets no había forma de llegar a
+#: ellos, así que un personaje se posaba en reposo y no se animaba ni se
+#: deformaba. Con el logger raíz en DEBUG durante un cocinado completo, **0
+#: líneas** mencionaban el descarte.
+#:
+#: Subirla invalida los `.mskel` de la v1, que es exactamente lo que se quiere:
+#: no tienen el dato.
+SKELETON_VERSION = 2
+
+#: Códigos de `Channel.path` e interpolación en el fichero. Se guardan como
+#: enteros y no como cadenas para que un valor no admitido sea imposible de
+#: escribir, en vez de detectarse al leer.
+_PATHS = ("translation", "rotation", "scale")
+_INTERPS = ("LINEAR", "STEP")
 
 #: Máximo de huesos que influyen en un vértice. Es lo que fija glTF con un solo
 #: set `JOINTS_0`, y subirlo significa leer `JOINTS_1` — otra fase.
@@ -86,7 +106,31 @@ class SkeletonAsset:
     #: contigüidad es lo que permite componer un nivel entero de una vez en vez
     #: de hueso a hueso. Se derivan de `parents`, así que no viajan en el
     #: `.mskel`: se reconstruyen al leer, una vez y no por frame.
+    #:
+    #: **H1.** El default `()` era una trampa en API pública: `global_poses`
+    #: hacía `skel.levels or ((0, n),)`, o sea componía TODO como si fuera un
+    #: solo nivel, que es exactamente no componer. Devolvía las matrices
+    #: **locales** en silencio: con una cadena de tres huesos y la raíz girada
+    #: 90° en Z, `[[0,0,0],[-0,10,0],[-5,10,0]]` contra
+    #: `[[0,0,0],[10,0,0],[0,5,0]]` — desviación 7,07 y error de matriz 10,0.
+    #:
+    #: Ahora el default se **deriva** en vez de degradar. Los dos constructores
+    #: del motor los pasan ya calculados y esto no les cuesta nada; quien
+    #: construya un `SkeletonAsset` a mano —está en `__all__`— obtiene un
+    #: esqueleto correcto en vez de uno que compone mal sin decirlo.
     levels: tuple[tuple[int, int], ...] = ()
+    #: Los clips del fichero y los pesos de la malla, **si los traía** (H3).
+    #: Viven en el asset y no en un `kind` aparte porque son el mismo fichero
+    #: fuente y la misma lectura: un `kind='clip'` obligaría al juego a pedir
+    #: tres cosas y a casarlas él, que es justo el desajuste que el subsistema
+    #: 23a existe para evitar. Las anotaciones van como cadena porque las dos
+    #: clases se declaran más abajo en este mismo módulo.
+    clips: tuple[AnimationClip, ...] = ()
+    skin: SkinnedMesh | None = None
+
+    def __post_init__(self) -> None:
+        if not self.levels and len(self.parents):
+            object.__setattr__(self, "levels", _levels_from_parents(self.parents))
 
     @property
     def nbytes(self) -> int:
@@ -99,6 +143,9 @@ class SkeletonAsset:
             + self.rest_s.nbytes
             + self.joints.nbytes
             + self.inverse_bind.nbytes
+            # Los clips y la piel también ocupan, y `bytes_loaded` los publica.
+            + sum(c.times.nbytes + c.values.nbytes for cl in self.clips for c in cl.channels)
+            + (self.skin.joints.nbytes + self.skin.weights.nbytes if self.skin else 0)
         )
 
     @property
@@ -224,7 +271,10 @@ def global_poses(skel: SkeletonAsset, t=None, r=None, s=None) -> np.ndarray:
     # esto era un bucle con una matmul 4×4 por hueso: **102 µs por esqueleto de
     # cinco huesos**, o 10,17 ms para cien personajes — el coste no era la
     # multiplicación, era llamar a numpy quinientas veces.
-    for start, stop in skel.levels or ((0, len(parents)),):
+    # Sin `or (...)`: ese fallback componía todo como un nivel, que es no
+    # componer, y devolvía las locales en silencio (H1). Los niveles los deriva
+    # `__post_init__`, así que aquí siempre están.
+    for start, stop in skel.levels:
         if start == 0 and int(parents[0]) < 0:
             globals_[start:stop] = locals_[start:stop]
         else:
@@ -261,7 +311,7 @@ def global_poses_many(skel: SkeletonAsset, t, r, s) -> np.ndarray:
     locals_ = locals_.reshape(m, n, 4, 4)
     globals_ = np.empty_like(locals_)
     parents = skel.parents
-    for start, stop in skel.levels or ((0, n),):
+    for start, stop in skel.levels:  # sin fallback: ver H1 en `levels`
         if start == 0 and int(parents[0]) < 0:
             globals_[:, start:stop] = locals_[:, start:stop]
         else:
@@ -517,15 +567,39 @@ def normalize_weights(weights: np.ndarray) -> np.ndarray:
 # ── formato cocinado ──────────────────────────────────────────────────────
 
 
-def write_skeleton(path: Path, skel: SkeletonAsset) -> int:
-    """Escribe un `.mskel`. Los nombres van al final, en UTF-8 con longitud."""
+def _string(s: str) -> bytes:
+    b = s.encode("utf-8")
+    return len(b).to_bytes(2, "little") + b
+
+
+def write_skeleton(
+    path: Path,
+    skel: SkeletonAsset,
+    clips: tuple[AnimationClip, ...] | list[AnimationClip] | None = None,
+    skin: SkinnedMesh | None = None,
+) -> int:
+    """Escribe un `.mskel`. Los nombres van al final, en UTF-8 con longitud.
+
+    **H3.** `clips` y `skin` son de la v2. Si no se pasan se toman del propio
+    asset, para que `write_skeleton(p, read_skeleton(p))` sea la identidad; el
+    cocinador los pasa explícitos porque los tiene sueltos del importador.
+
+    Antes esto solo escribía la jerarquía y el cocinador tiraba lo demás en la
+    asignación. La vía cerrada **sí lanzaba** en la frontera de la API
+    (`load(kind='clip')` → `AssetError`), pero el descarte en sí era 100 %
+    silencioso: 616 B de `.mskel` con 0 clips y 0 pesos, y ni una línea de log.
+    """
+    clips = tuple(skel.clips if clips is None else clips)
+    skin = skel.skin if skin is None else skin
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    names = b"".join(
-        len(b).to_bytes(2, "little") + b for b in (n.encode("utf-8") for n in skel.names)
-    )
+    n_piel = 0 if skin is None else len(skin.joints)
     with tmp.open("wb") as out:
-        out.write(_SKEL_HEADER.pack(_SKEL_MAGIC, SKELETON_VERSION, skel.n_nodes, skel.n_joints))
+        out.write(
+            _SKEL_HEADER.pack(
+                _SKEL_MAGIC, SKELETON_VERSION, skel.n_nodes, skel.n_joints, len(clips), n_piel
+            )
+        )
         for a in (
             skel.parents,
             skel.rest_t,
@@ -535,14 +609,37 @@ def write_skeleton(path: Path, skel: SkeletonAsset) -> int:
             skel.inverse_bind,
         ):
             out.write(np.ascontiguousarray(a).tobytes())
-        out.write(names)
+        out.write(b"".join(_string(x) for x in skel.names))
+        if skin is not None:
+            out.write(np.ascontiguousarray(skin.joints, dtype=np.uint16).tobytes())
+            out.write(np.ascontiguousarray(skin.weights, dtype=np.float32).tobytes())
+        for clip in clips:
+            out.write(_string(clip.name))
+            out.write(len(clip.channels).to_bytes(4, "little"))
+            for ch in clip.channels:
+                values_ = np.ascontiguousarray(ch.values, dtype=np.float32)
+                # `path` e interpolación como CÓDIGO y no como cadena: así una
+                # variante no admitida es imposible de escribir en vez de
+                # detectarse al leer, cuando ya no se sabe de dónde salió.
+                out.write(
+                    struct.pack(
+                        "<iBBIB",
+                        int(ch.node),
+                        _PATHS.index(ch.path),
+                        _INTERPS.index(ch.interpolation),
+                        len(ch.times),
+                        values_.shape[1],
+                    )
+                )
+                out.write(np.ascontiguousarray(ch.times, dtype=np.float32).tobytes())
+                out.write(values_.tobytes())
     tmp.replace(path)
     return path.stat().st_size
 
 
 def read_skeleton(path: Path) -> SkeletonAsset:
     raw_ = path.read_bytes()
-    magic, version, n, j = _SKEL_HEADER.unpack_from(raw_, 0)
+    magic, version, n, j, n_clips, n_piel = _SKEL_HEADER.unpack_from(raw_, 0)
     if magic != _SKEL_MAGIC:
         raise AssetError(f"{path.name} no es un .mskel (magic {magic!r})")
     if version != SKELETON_VERSION:
@@ -565,12 +662,43 @@ def read_skeleton(path: Path) -> SkeletonAsset:
     s = read(np.float32, (n, 3))
     joints = read(np.int32, (j,))
     inverse_bind = read(np.float32, (j, 4, 4))
-    names = []
-    for _ in range(n):
+
+    def read_string() -> str:
+        nonlocal off
         length_ = int.from_bytes(raw_[off : off + 2], "little")
         off += 2
-        names.append(raw_[off : off + length_].decode("utf-8"))
+        texto = raw_[off : off + length_].decode("utf-8")
         off += length_
+        return texto
+
+    names = [read_string() for _ in range(n)]
+
+    skin = None
+    if n_piel:
+        skin = SkinnedMesh(
+            joints=read(np.uint16, (n_piel, INFLUENCES)),
+            weights=read(np.float32, (n_piel, INFLUENCES)),
+        )
+    clips = []
+    for _ in range(n_clips):
+        name_ = read_string()
+        n_ch = int.from_bytes(raw_[off : off + 4], "little")
+        off += 4
+        channels_ = []
+        for _ in range(n_ch):
+            node, path_c, interp_c, k, comps = struct.unpack_from("<iBBIB", raw_, off)
+            off += struct.calcsize("<iBBIB")
+            channels_.append(
+                Channel(
+                    node=int(node),
+                    path=_PATHS[path_c],
+                    interpolation=_INTERPS[interp_c],
+                    times=read(np.float32, (k,)),
+                    values=read(np.float32, (k, comps)),
+                )
+            )
+        clips.append(AnimationClip(name=name_, channels=tuple(channels_)))
+
     return SkeletonAsset(
         levels=_levels_from_parents(parents),
         names=tuple(names),
@@ -580,6 +708,8 @@ def read_skeleton(path: Path) -> SkeletonAsset:
         rest_s=s,
         joints=joints,
         inverse_bind=inverse_bind,
+        clips=tuple(clips),
+        skin=skin,
     )
 
 

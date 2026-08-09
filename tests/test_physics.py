@@ -353,14 +353,25 @@ class TestRevisionAdversarial:
         with pytest.raises(ValueError, match="celdas"):
             SpatialGrid(origin=(0.0, 0.0), extent=(1e6, 1e6), cell_size=0.01)
 
-    def test_pares_resueltos_no_cuenta_lo_que_no_separa(self) -> None:
+    @pytest.mark.parametrize("nativo", [False, True])
+    def test_pares_resueltos_no_cuenta_lo_que_no_separa(self, nativo) -> None:
         """C5. Con 800 agentes apilados en un punto, el contador publicaba
         319.600 pares «resueltos» con `desplazamiento_max = 0,0` y `pos` sin
-        cambiar. Es el instrumento del criterio D: si miente ahí, no vale."""
+        cambiar. Es el instrumento del criterio D: si miente ahí, no vale.
+
+        **R-b.** Este test llamaba a `_mundo(n)` sin fijar el camino, así que
+        desde que existe el Nivel C (Fase 11) corría **solo en C** y no ejecutaba
+        ni una vez la línea de Python que fue escrito para vigilar. Reintroducido
+        el defecto original (`resueltos += len(ci)`), los 107 tests de física
+        seguían **verdes**; con `nativo=False` el mismo assert da 958.800.
+
+        El guardián de un criterio de la Fase 7 llevaba muerto desde que se
+        promovió el kernel. La fase no lo introdujo: lo destapó.
+        """
         n = 800
         pos = _pos(np.zeros((n, 2)))
         antes = pos.copy()
-        w = _mundo(n)
+        w = _mundo(n, nativo=nativo)
         s = w.step(pos)
         assert np.array_equal(pos, antes), "la escena degenerada no deberia moverse"
         assert s.pares_resueltos == 0, f"conto {s.pares_resueltos} pares que no separo"
@@ -477,3 +488,111 @@ class TestN2:
                 diametro=1.0,
                 pasadas=3,
             )
+
+
+class TestMasasEnElSolver:
+    """**S22-2, S22-3 y S22-4.** Los tres defectos de la rama de masas.
+
+    Los tres tenían **cobertura cero**: el refutador aplicó los tres parches y
+    ningún test de los 107 cambió de estado, porque no había ni uno que llamara a
+    `step` con `inv_mass`, y menos aún con `inv_mass` **y** `radio_estatico` a la
+    vez. `inv_mass` no tiene un solo uso en `src/` ni en `games/`: es API pública
+    estrenada por la fase y estrenada sin llamante.
+    """
+
+    def _uno(self, x: float, w: float):
+        pos = _pos(np.array([[x, 0.0]]))
+        return pos, np.array([w], dtype=np.float32)
+
+    # -- S22-2: el contador ------------------------------------------------
+
+    def test_dos_masas_infinitas_no_son_un_par_resuelto(self) -> None:
+        """La física es correcta —no deben moverse— y el contador mentía.
+
+        Medido antes del parche: 800 props con `w=0` solapados publicaban
+        `pares_resueltos=2397` con `desplazamiento_max=0,0` e `inactiva=False`,
+        mientras `penetracion_residual` daba 799 pares sobre tolerancia. Es el
+        modo de fallo exacto que el contador existe para cerrar, reintroducido
+        por la rama de masas al contar `seguro` en vez de `mov`.
+        """
+        n = 800
+        xs = np.linspace(0.0, 200.0, n, dtype=np.float32)  # separación 0,25 << 1
+        pos = _pos(np.stack([xs, np.zeros(n, dtype=np.float32)], axis=1))
+        antes = pos.copy()
+        s = _mundo(n, nativo=False).step(pos, inv_mass=np.zeros(n, dtype=np.float32))
+        assert np.array_equal(pos, antes), "cuerpos de masa infinita se han movido"
+        assert s.desplazamiento_max == 0.0
+        assert s.pares_resueltos == 0, f"contó {s.pares_resueltos} pares que no separó"
+        assert s.inactiva, "el paso no movió nada y `inactiva` dice que sí"
+
+    def test_con_masas_finitas_el_contador_sigue_contando(self) -> None:
+        """El control. Sin él, el test de arriba lo aprobaría un `return 0`."""
+        pos = _pos(np.array([[0.0, 0.0], [0.4, 0.0]]))
+        s = _mundo(2, nativo=False).step(pos, inv_mass=np.ones(2, dtype=np.float32))
+        assert s.pares_resueltos == 1
+        assert s.desplazamiento_max > 0.0
+
+    # -- S22-3: los estáticos ----------------------------------------------
+
+    def test_un_cuerpo_inmovil_no_lo_empuja_un_obstaculo(self) -> None:
+        """`inv_mass` llegaba al bucle agente-agente y no a los estáticos.
+
+        Medido: `inv_mass=[0.0]` contra un estático en x=0,6 pasaba de `pos_x=0,0`
+        a **−0,4000000059604645** — el empuje entero, como si pesara 1.
+        """
+        pos, w = self._uno(0.0, 0.0)
+        mundo = _mundo(1, nativo=False)
+        mundo.set_estaticos(np.array([[0.6, 0.0]], dtype=np.float32), 0.5)
+        s = mundo.step(pos, radio_estatico=0.5, inv_mass=w)
+        assert float(pos[0, 0]) == 0.0, f"el inmóvil se movió a {float(pos[0, 0])}"
+        assert s.estaticos_resueltos == 0
+
+    def test_un_cuerpo_movil_si_lo_empuja(self) -> None:
+        """El control del anterior, y el mismo obstáculo: lo que separa los dos
+        casos es la masa y nada más."""
+        pos, w = self._uno(0.0, 1.0)
+        mundo = _mundo(1, nativo=False)
+        mundo.set_estaticos(np.array([[0.6, 0.0]], dtype=np.float32), 0.5)
+        s = mundo.step(pos, radio_estatico=0.5, inv_mass=w)
+        assert float(pos[0, 0]) < -0.3, f"el móvil apenas se movió: {float(pos[0, 0])}"
+        assert s.estaticos_resueltos == 1
+
+    def test_sin_masas_los_estaticos_empujan_como_siempre(self) -> None:
+        """La regresión que el parche podría haber metido: `inv_mass=None` es el
+        camino que usa el slice, y tiene que salir bit a bit igual."""
+        pos, _ = self._uno(0.0, 1.0)
+        mundo = _mundo(1, nativo=False)
+        mundo.set_estaticos(np.array([[0.6, 0.0]], dtype=np.float32), 0.5)
+        mundo.step(pos, radio_estatico=0.5)
+        assert float(pos[0, 0]) == pytest.approx(-0.4, abs=1e-6)
+
+    # -- S22-4: masa inversa negativa --------------------------------------
+
+    def test_una_masa_inversa_negativa_no_teletransporta_el_par(self) -> None:
+        """`w=[1, −0,5]` daba `suma=0,5 > 0`, `fi=2` y `fj=−1`.
+
+        Medido: `pos_x` acababa en `[−0,800000011920929, 0,20000001788139343]` y
+        el centro del par saltaba de 0,3 a −0,3 — **0,6 m de la nada**, y ahí se
+        quedaba: tras 20 frames seguía clavado. `motion.integrate` ya se defendía
+        de `w < 0` (`motion.py:101`); el solver no.
+        """
+        pos = _pos(np.array([[0.0, 0.0], [0.6, 0.0]]))
+        w = np.array([1.0, -0.5], dtype=np.float32)
+        centro_antes = float((pos[0, 0] + pos[1, 0]) / 2)
+        mundo = _mundo(2, nativo=False)
+        for _ in range(20):
+            mundo.step(pos, inv_mass=w)
+        centro = float((pos[0, 0] + pos[1, 0]) / 2)
+        # El de `w = −0,5` se lee como inmóvil, así que se separa solo el otro y
+        # el centro se desplaza la mitad de la penetración, no 0,6 m de la nada.
+        assert abs(centro - centro_antes) < 0.25, f"el centro del par saltó a {centro}"
+        assert float(np.hypot(pos[1, 0] - pos[0, 0], pos[1, 2] - pos[0, 2])) > 0.99
+
+    def test_la_negativa_se_lee_como_inmovil_y_no_como_uno(self) -> None:
+        """Simetría con `motion.integrate`: `w < 0` es dato corrupto y el motor
+        lo trata como «no cede», no como «cede lo que sea»."""
+        pos_neg = _pos(np.array([[0.0, 0.0], [0.6, 0.0]]))
+        pos_cero = pos_neg.copy()
+        _mundo(2, nativo=False).step(pos_neg, inv_mass=np.array([1.0, -3.0], dtype=np.float32))
+        _mundo(2, nativo=False).step(pos_cero, inv_mass=np.array([1.0, 0.0], dtype=np.float32))
+        assert np.array_equal(pos_neg, pos_cero)

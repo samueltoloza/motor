@@ -170,6 +170,63 @@ GEOMETRY_LAYOUTS = BASE_LAYOUT.layouts()
 #: la variante base: una sola fuente para las dos formas de pedirlo.
 WGSL_INSTANCE_WORLD = BASE_LAYOUT.wgsl()
 
+
+def caster_layout(caster) -> InstanceLayout:
+    """El layout del caster, o un error que dice qué falta.
+
+    **T3.** Los pases de sombra e identificadores hacían
+    `getattr(caster, "instance_layout", BASE_LAYOUT)`. Ese default es un
+    fallback **mudo**: si un caster no declara su variante, el pipeline se
+    construye con la base, enlaza tres streams donde la geometría tiene cinco y
+    la sombra sale de otra escena. Medido con un oclusor girado 90° y escala
+    (1, 0.5, 0.25): el borde caía en x=2,9951 contra el analítico 2,7500,
+    **39,6 px** de error frente a la puerta de 1 px de C6 — y el banco no lo
+    veía, porque forzando `BASE_LAYOUT` en los dos ficheros pasaban los 953.
+
+    Hoy los 4 sitios de construcción pasan un `InstancedMeshFeature`, que sí
+    tiene la property, así que el fallback está **muerto**. Se borra en vez de
+    cubrirse: `vertex.py` afirma que el desajuste de streams «pasa a ser
+    imposible de construir», y un default silencioso lo vuelve posible otra vez.
+    """
+    layout = getattr(caster, "instance_layout", None)
+    if layout is None:
+        raise TypeError(
+            f"{type(caster).__name__} no declara `instance_layout`: el pase no puede "
+            "saber qué streams enlaza su geometría. Suponer la variante base "
+            "construiría un pipeline que enlaza tres buffers donde hay cinco"
+        )
+    return layout
+
+
+def bind_geometry(render_pass, group) -> None:
+    """Enlaza los buffers de UN grupo dibujable. **La única definición.**
+
+    **R-a.** El pase de identificadores repetía este bucle a mano y enlazaba
+    solo los tres primeros, así que con un caster que declarase rotación o
+    escala reventaba en el primer frame:
+    `GPUValidationError: Currently set RenderPipeline with 'picking' label
+    requires vertex buffer 3 to be set`. El pase de sombra no reventaba porque
+    llama a `draw_geometry`, que sí los enlaza los cinco.
+
+    Vive aquí y no en `InstancedMeshFeature` porque los tres consumidores están
+    en dos paquetes distintos y el orden de los streams es del **layout**, no
+    del caster: tenerlo escrito dos veces es tenerlo escrito en ninguna.
+    """
+    from engine.rhi import IndexFormat
+
+    render_pass.set_vertex_buffer(0, group.vb)
+    render_pass.set_vertex_buffer(1, group.instance_vb)
+    render_pass.set_vertex_buffer(2, group.material_vb)
+    # El MISMO orden que `InstanceLayout.layouts()`: rotación y luego escala.
+    slot = 3
+    if group.rot_vb is not None:
+        render_pass.set_vertex_buffer(slot, group.rot_vb)
+        slot += 1
+    if group.scale_vb is not None:
+        render_pass.set_vertex_buffer(slot, group.scale_vb)
+    render_pass.set_index_buffer(group.ib, IndexFormat.UINT32)
+
+
 __all__ = [
     "BASE_LAYOUT",
     "GEOMETRY_LAYOUTS",
@@ -181,4 +238,6 @@ __all__ = [
     "VERTEX_STRIDE",
     "WGSL_INSTANCE_WORLD",
     "InstanceLayout",
+    "bind_geometry",
+    "caster_layout",
 ]

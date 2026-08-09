@@ -34,6 +34,34 @@ class SystemPhase(enum.Enum):
     interfaz, lo que colorea. Si un sistema de esos escribe en el mundo, su
     escritura entra en el checksum y la pausa deja de ser bit-idéntica — es
     correcto que se note, porque entonces no era un sistema de presentación.
+
+    ## Qué garantiza exactamente la pausa (F1)
+
+    Esa última frase estaba escrita **aquí** y no en el enunciado de C20, que
+    decía «bit-idéntico» a secas. El criterio lo pasaba porque su banco eligió un
+    sistema de solo lectura; con otros, no. Los cuatro casos, medidos sobre 60
+    frames de pausa:
+
+    | sistema PRESENTATION | bit-idéntico |
+    |---|---|
+    | solo lee (el del banco original) | **sí** |
+    | graba comandos y no graba nada | **sí** |
+    | declara `write=` sin iterar | **sí** |
+    | spawn + despawn con saldo cero | **NO** (generaciones 0→60, free-list 0→1) |
+
+    Y el rompedor más canónico: una cámara que itera una vista de escritura deja
+    los **datos idénticos** y el checksum distinto, con las versiones de tabla
+    de 1 a 61. Es el mismo mecanismo del sabotaje `dt = 0`.
+
+    O sea que la pausa garantiza bit-identidad **si y solo si los sistemas de
+    presentación no mutan el mundo**, ni en datos ni en estructura. No es una
+    limitación del schedule: `phases` filtra exactamente lo que se le pide. Es la
+    definición de «presentación», y el criterio tiene que enunciarla en vez de
+    darla por supuesta — un criterio cuyo veredicto depende de qué sistema eligió
+    su banco no es un criterio.
+
+    Hoy es 100 % latente: **0 apariciones de `SystemPhase.PRESENTATION` y 0 de
+    `records_commands=True`** en `src/`, `games/` y `benchmarks/`.
     """
 
     SIMULATION = "simulation"

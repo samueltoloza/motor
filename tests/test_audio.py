@@ -98,14 +98,14 @@ class TestCriterioC4Azimut:
         Sin él, una ley lineal leída con su propio decodificador da 0° de error
         y pasaría el criterio del azimut entero.
         """
-        izquierda, derecha = ganancias(AZIMUTES)
-        db = potencia_db(izquierda, derecha)
+        izquierda, right = ganancias(AZIMUTES)
+        db = potencia_db(izquierda, right)
         assert float(np.max(db) - np.min(db)) <= PUERTA_POTENCIA_DB
 
     def test_la_ley_lineal_tiene_su_agujero_de_potencia(self) -> None:
         """Y se publica el número: es la razón de que la ley sea seno-coseno."""
-        izquierda, derecha = ganancias_lineales(AZIMUTES)
-        db = potencia_db(izquierda, derecha)
+        izquierda, right = ganancias_lineales(AZIMUTES)
+        db = potencia_db(izquierda, right)
         caida = float(np.max(db) - np.min(db))
         assert caida > PUERTA_POTENCIA_DB * 4, f"la ley lineal solo cae {caida:.4f} dB"
 
@@ -119,14 +119,14 @@ class TestCriterioC4Azimut:
         criterio una prueba y no un espejo.
         """
 
-        def decodificador_lineal(izquierda, derecha):
-            total = np.asarray(izquierda) + np.asarray(derecha)
-            t = np.asarray(derecha) / np.maximum(total, 1e-12)
+        def decodificador_lineal(izquierda, right):
+            total = np.asarray(izquierda) + np.asarray(right)
+            t = np.asarray(right) / np.maximum(total, 1e-12)
             return ARCO_DECLARADO[0] + t * (ARCO_DECLARADO[1] - ARCO_DECLARADO[0])
 
-        izquierda, derecha = ganancias_lineales(AZIMUTES)
-        propio = decodificador_lineal(izquierda, derecha)
-        del_motor = azimut_de_ganancias(izquierda, derecha)
+        izquierda, right = ganancias_lineales(AZIMUTES)
+        propio = decodificador_lineal(izquierda, right)
+        del_motor = azimut_de_ganancias(izquierda, right)
 
         error_propio = float(np.max(np.abs(propio - AZIMUTES)))
         error_cruzado = float(np.max(np.abs(del_motor - AZIMUTES)))
@@ -147,8 +147,8 @@ class TestCriterioC4Azimut:
         """
 
         def ley_invertida(azimut):
-            izquierda, derecha = ganancias(azimut)
-            return derecha, izquierda
+            izquierda, right = ganancias(azimut)
+            return right, izquierda
 
         for az in (-60.0, -30.0, 30.0, 60.0):
             sano = azimut_de_bloque(_bloque_de(az))

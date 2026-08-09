@@ -535,3 +535,129 @@ class TestConsultaPorCursor:
             assert entidad in entidades
         finally:
             engine.close()
+
+
+@component
+class Rot:
+    xyzw: tuple[f32, 4]
+
+
+@component
+class Esc:
+    xyz: tuple[f32, 3]
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestRaYT3:
+    """**R-a y T3.** El pase de identificadores con un caster de la Fase 11.
+
+    R-a: `render` enlazaba a mano los tres primeros buffers mientras su pipeline
+    se construye con el layout del caster. Con un caster que declare rotación o
+    escala, eso es `GPUValidationError: Currently set RenderPipeline with
+    'picking' label requires vertex buffer 3 to be set` **en el primer frame**,
+    con `rot_vb` y `scale_vb` existiendo. El pase de sombra no lo sufría porque
+    llama a `draw_geometry`, que sí los enlaza los cinco.
+
+    Y no había ni un test: los cuatro casters del árbol son de la variante base,
+    o sea que el subsistema 21 y el 30 nunca se han visto la cara.
+    """
+
+    def _motor(self, *, rotacion: bool, escala: bool):
+        import math
+
+        from engine.core import EngineConfig, GcPolicy, RunMode
+        from engine.platform import WindowConfig
+        from engine.render import TonemapFeature, look_at, orthographic
+        from engine.render import transform as T
+        from engine.render.instanced import InstancedMeshFeature, cube_mesh
+        from engine.runtime import Engine
+
+        engine = Engine(
+            EngineConfig(app_name="picking-rot", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+            window_config=WindowConfig(title="picking-rot", width=ANCHO, height=ALTO),
+            headless=False,
+            scene_hdr=True,
+            scene_clear=(0.0, 0.0, 0.0, 1.0),
+        )
+        escena = InstancedMeshFeature(
+            engine.gfx,
+            cube_mesh(),
+            Pos,
+            rotation_component=Rot if rotacion else None,
+            scale_component=Esc if escala else None,
+            pick_entities=True,
+        )
+        escena.lights.clear()
+        escena.lights.ambient = (1.0, 1.0, 1.0)
+        ojo = np.array([0.0, 0.0, 12.0], dtype=np.float32)
+        vista = look_at(ojo, np.zeros(3, np.float32), np.array([0, 1, 0], np.float32))
+        escena.set_camera(vista @ orthographic(-5.0, 5.0, -5.0, 5.0, 0.1, 40.0), eye=ojo)
+        picking = PickingFeature(engine.gfx, escena, width=ANCHO, height=ALTO)
+        engine.add_feature(picking)
+        engine.add_feature(escena)
+        engine.add_feature(TonemapFeature(engine.gfx, engine.scene_target))
+
+        quat = tuple(T.from_axis_angle([0.0, 0.0, 1.0], math.radians(30.0))[0])
+
+        def poblar(world: World) -> None:
+            extra = {}
+            if rotacion:
+                extra["rot"] = Rot(xyzw=quat)
+            if escala:
+                extra["esc"] = Esc(xyz=(2.0, 2.0, 2.0))
+            world.spawn(Pos(xyz=(0.0, 0.0, 0.0)), *extra.values())
+
+        engine.start(scene=poblar)
+        return engine, picking
+
+    @pytest.mark.parametrize(("rotacion", "escala"), [(True, False), (False, True), (True, True)])
+    def test_el_pase_de_picking_dibuja_con_streams_de_la_fase_11(self, rotacion, escala) -> None:
+        """El defecto era una excepción, así que el test es «no revienta y pinta»."""
+        engine, picking = self._motor(rotacion=rotacion, escala=escala)
+        try:
+            for _ in range(2):
+                engine.step(1 / 60, tick=True)
+            ident, texeles = picking.pick_id(ANCHO // 2, ALTO // 2, radio=1)
+        finally:
+            engine.close()
+        assert picking.draws == 1
+        assert ident != VACIO, "el pase se abrió y no escribió un solo identificador"
+        assert texeles > 0
+
+    def test_el_identificador_sigue_a_la_geometria_que_se_dibuja(self) -> None:
+        """Que no reviente no basta: el clic tiene que acertar donde el objeto
+        **está**, no donde estaría sin la escala.
+
+        Con escala 2 el cubo llega a x≈±1,0 en mundo (la escala por omisión del
+        motor es 0,5); sin ella, a ±0,5. En una ortográfica de semiancho 5 sobre
+        512 px eso son 51,2 px contra 25,6: se mira un punto entre los dos.
+        """
+        engine, picking = self._motor(rotacion=False, escala=True)
+        try:
+            for _ in range(2):
+                engine.step(1 / 60, tick=True)
+            # x = 0,75 en mundo → dentro con escala 2, fuera sin ella.
+            px = int(ANCHO * (0.75 / 5.0 * 0.5 + 0.5))
+            ident, _t = picking.pick_id(px, ALTO // 2, radio=1)
+        finally:
+            engine.close()
+        assert ident != VACIO, (
+            "el identificador no llega a x=0,75: el pase dibuja la geometría SIN escalar"
+        )
+
+    def test_un_caster_sin_layout_declarado_se_niega_a_construir(self) -> None:
+        """**T3.** El `getattr(..., BASE_LAYOUT)` era un fallback mudo.
+
+        Medido: forzando `BASE_LAYOUT` en los dos pases, la suite entera pasa
+        (953 tests) y el borde de una sombra se va **39,6 px** contra una puerta
+        de 1 px. Se borra en vez de cubrirse; esto fija que quede borrado.
+        """
+        from engine.render.vertex import caster_layout
+
+        class _SinLayout:
+            def drawable_groups(self):
+                return []
+
+        with pytest.raises(TypeError, match="instance_layout"):
+            caster_layout(_SinLayout())

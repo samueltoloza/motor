@@ -426,14 +426,6 @@ class CollisionWorld:
             # aparte (criterio D) y no se inventa una normal que nadie ha
             # medido; con la regla de movimiento del slice no ocurre.
             seguro = dist > np.float32(1e-6)
-            # `resueltos` cuenta los que SE SEPARAN, no los que se miran. Antes
-            # sumaba `len(ci)` antes de calcular `seguro`, así que 2.000 agentes
-            # apilados en un punto publicaban 5.997.000 pares «resueltos» con
-            # `desplazamiento_max = 0,0` y `pos` sin cambiar. Un contador que
-            # miente en el caso degenerado es peor que no tenerlo: es el
-            # instrumento del criterio D.
-            resueltos += int(seguro.sum())
-            coincidentes += int(len(ci) - seguro.sum())
             # El reparto de la corrección entre los dos cuerpos del par. Sin
             # masas es 0,5 y 0,5; con masas es `w/(w_i+w_j)`, que **coincide**
             # con 0,5 cuando los dos pesan igual — o sea que no son dos caminos
@@ -445,9 +437,20 @@ class CollisionWorld:
                 cx = (dx[contacto] * escala).astype(np.float32)
                 cz_ = (dz[contacto] * escala).astype(np.float32)
                 fi = fj = None
+                mov = seguro
             else:
+                # **S22-4.** Una masa inversa negativa se lee como cero, igual
+                # que en `motion.integrate` (`motion.py:101`): es un dato
+                # corrupto, y el solver no puede repartir una corrección entre
+                # un cuerpo que empuja y otro que tira. Sin esto, `w=[1,-0,5]`
+                # da `suma=0,5 > 0`, `fi=2` y `fj=-1`: el par se separa **y** su
+                # centro salta 0,6 m de la nada, medido, y se queda ahí. El
+                # `maximum` escribe sobre la copia que ya hace el indexado, así
+                # que no asigna nada nuevo en el camino caliente.
                 wi = inv_mass[ci]
                 wj = inv_mass[cj]
+                np.maximum(wi, np.float32(0.0), out=wi)
+                np.maximum(wj, np.float32(0.0), out=wj)
                 suma = wi + wj
                 # Dos cuerpos inmóviles no se separan: la corrección no tiene a
                 # quién repartirse. Dividir sin esta guarda daría 0/0 y un NaN
@@ -462,6 +465,16 @@ class CollisionWorld:
                 np.divide(wj, suma, out=fj, where=mov)
                 cx = (dx[contacto] * unidad).astype(np.float32)
                 cz_ = (dz[contacto] * unidad).astype(np.float32)
+            # **S22-2.** `resueltos` cuenta los que SE SEPARAN, no los que se
+            # miran, y con masas «separarse» es `mov` y no `seguro`: dos cuerpos
+            # de masa infinita en contacto no se mueven y no son un par resuelto.
+            # La rama de masas reintrodujo exactamente el modo de fallo que este
+            # contador existe para cerrar — medido, 800 props con w=0 solapados
+            # publicaban `pares_resueltos=2397` con `desplazamiento_max=0,0` e
+            # `inactiva=False`, mientras `penetracion_residual` daba 799 pares
+            # sobre tolerancia. La física era correcta; el instrumento mentía.
+            resueltos += int(mov.sum())
+            coincidentes += int(len(ci) - seguro.sum())
             acc_x[:] = 0.0
             acc_z[:] = 0.0
             # `np.add.at` **1-D y con los dtypes casados**. Las dos formas malas
@@ -486,7 +499,7 @@ class CollisionWorld:
 
         est_resueltos = 0
         if radio_estatico is not None and self._est_gen is not None:
-            est_resueltos, pen_est = self._resolver_estaticos(pos, radio_estatico)
+            est_resueltos, pen_est = self._resolver_estaticos(pos, radio_estatico, inv_mass)
             pen_max = max(pen_max, pen_est)
 
         return PhysicsStats(
@@ -619,12 +632,25 @@ class CollisionWorld:
         cols = self._est_items[np.repeat(self._static_start[celda], cuantos) + desp]
         return filas, cols
 
-    def _resolver_estaticos(self, pos: np.ndarray, radio_estatico: float) -> tuple[int, float]:
+    def _resolver_estaticos(
+        self,
+        pos: np.ndarray,
+        radio_estatico: float,
+        inv_mass: np.ndarray | None = None,
+    ) -> tuple[int, float]:
         """Agentes contra obstáculos inmóviles. **Solo se mueve el agente.**
 
         La aritmética no es la misma que entre agentes: el empuje es **completo**
         y no medio, porque el otro lado no cede. Por eso este camino existe
         aparte y no reutiliza el de arriba.
+
+        **S22-3.** `inv_mass` llegaba hasta el bucle agente-agente y no hasta
+        aquí, así que un cuerpo con `w = 0` —o sea, declarado inamovible— cedía
+        el empuje **entero** contra un obstáculo. Medido: un cuerpo único con
+        `inv_mass=[0.0]` contra un estático en x=0,6 pasaba de `pos_x = 0,0` a
+        **−0,4000000059604645**, exactamente como si pesara 1. Un cuerpo con
+        masa infinita que los obstáculos empujan no es una aproximación: es lo
+        contrario de lo que la palabra significa.
 
         Ninguna lente del panel midió este caso, y la primera implementación lo
         pagó: fuerza bruta densa sobre la suposición de que «los estáticos son
@@ -656,6 +682,13 @@ class CollisionWorld:
         dist = np.sqrt(d2[choca], dtype=np.float32)
         pen = suma_radios - dist
         seguro = dist > np.float32(1e-6)
+        if inv_mass is not None:
+            # `w <= 0` es inmóvil y `w < 0` es dato corrupto: los dos se leen
+            # como «este cuerpo no cede», igual que arriba y que en `motion`. No
+            # se escala por `w`: el empuje contra un estático es completo o no
+            # es, porque el otro lado no reparte nada. Escalarlo por `w` haría
+            # que un cuerpo ligero se hundiera en la roca, que es peor.
+            seguro = seguro & (inv_mass[fa] > np.float32(0.0))
         escala = np.zeros_like(dist)
         np.divide(pen, dist, out=escala, where=seguro)
         acc_x = self._acc_x[: len(pos)]
@@ -666,7 +699,10 @@ class CollisionWorld:
         np.add.at(acc_z, fa, (dz[choca] * escala).astype(np.float32))
         pos[:, 0] += acc_x
         pos[:, 2] += acc_z
-        return len(fa), float(pen.max())
+        # `seguro.sum()` y no `len(fa)`, por lo mismo que S22-2 arriba: lo que se
+        # publica es lo que se separó. Sin masas los dos números coinciden salvo
+        # en el caso coincidente.
+        return int(seguro.sum()), float(pen.max())
 
     # -- verificación --------------------------------------------------------
 

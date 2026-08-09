@@ -113,15 +113,15 @@ def apply_impulse(vel: np.ndarray, impulso: np.ndarray, inv_mass: np.ndarray) ->
     vel += np.asarray(impulso, dtype=np.float32) * inv_mass[:, None]
 
 
-def masses_to_inverse(masa: np.ndarray) -> np.ndarray:
+def masses_to_inverse(mass: np.ndarray) -> np.ndarray:
     """`(n,)` de masas → masas inversas. Masa ≤ 0 significa **inmóvil**.
 
     Se acepta 0 y negativo en vez de rechazarlos porque «masa 0» es la forma
     natural de escribir «esto no se mueve» en un editor, y traducirlo aquí es
     mejor que obligar a cada llamante a acordarse de la convención.
     """
-    masa = np.asarray(masa, dtype=np.float32)
-    return np.where(masa > 0.0, 1.0 / np.where(masa > 0.0, masa, 1.0), 0.0).astype(np.float32)
+    mass = np.asarray(mass, dtype=np.float32)
+    return np.where(mass > 0.0, 1.0 / np.where(mass > 0.0, mass, 1.0), 0.0).astype(np.float32)
 
 
 def analytic_fall(t: float, g: float = GRAVITY) -> float:

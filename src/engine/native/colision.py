@@ -44,6 +44,19 @@ from engine.native import library
 #: memoria y el hyperthreading no aporta ancho de banda.
 HILOS_POR_OMISION = 4
 
+#: Cota dura de hilos. **N3.** Es el tamaño de los dos arrays de estadísticas
+#: por hilo que `colision_resolver_mt` reserva en la PILA, y `hilos` solo se
+#: validaba con `hilos < 1`. Medido con n=400: hasta 64 los contadores son
+#: constantes (candidatos=463, resueltos=392); con **65** salía
+#: `resueltos=-4545820873877094008`, con 80 `458384229924211`, y con 256 una
+#: violación de acceso. Las posiciones quedaban bit a bit idénticas —`max|delta|
+#: = 0`— así que el daño se confinaba a los contadores y no se veía en la escena.
+#:
+#: El número tiene que ser el mismo que `MAX_HILOS` en `colision.c`. El kernel
+#: recorta por su cuenta además de esto, porque quien lo llame por ctypes desde
+#: fuera del motor no pasa por aquí.
+MAX_THREADS = 64
+
 
 class _Stats(ctypes.Structure):
     _fields_ = [
@@ -102,6 +115,12 @@ class NativeCollision:
             raise RuntimeError("no hay biblioteca nativa; usa el camino de numpy")
         if hilos < 1:
             raise ValueError(f"hilos={hilos}: al menos uno")
+        if hilos > MAX_THREADS:
+            raise ValueError(
+                f"hilos={hilos} sobre un máximo de {MAX_THREADS}: el kernel reserva "
+                "sus estadísticas por hilo en la pila. Por encima escribía fuera y "
+                "publicaba contadores basura sin tocar las posiciones (N3)"
+            )
 
         self._fn = lib.colision_resolver
         self._fn.restype = None
@@ -246,4 +265,4 @@ class NativeCollision:
         }
 
 
-__all__ = ["HILOS_POR_OMISION", "NativeCollision"]
+__all__ = ["HILOS_POR_OMISION", "MAX_THREADS", "NativeCollision"]

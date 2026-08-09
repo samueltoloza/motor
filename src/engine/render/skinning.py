@@ -32,12 +32,24 @@ sin normalizar», y un importador que normalizara haría ese sabotaje
 irreproducible. Normaliza quien construye la pose, que es este módulo, y el
 fichero conserva lo que exportó el artista.
 
-## La normal se transforma con la misma matriz que el vértice
+## La normal tiene su propia matriz (G1)
 
-Con huesos que solo rotan y trasladan es correcto. Con un hueso **escalado** no
-lo es —haría falta la inversa traspuesta, como en `render.transform`— y se
-declara como límite en vez de aproximarse: un esqueleto con escala no uniforme
-por hueso es raro y detectarlo es barato, así que se avisa.
+Se transformaba con **la misma matriz que el vértice**. Con huesos rígidos eso
+es correcto, y por eso el defecto sobrevivió: todo lo que el banco animaba lo
+era. Con un hueso escalado no lo es, y el límite estaba declarado aquí con un
+«detectarlo es barato, así que se avisa» que **nunca se cumplió**: `_log` se
+creaba y no se usaba en las 347 líneas del módulo.
+
+Lo peor no era el error sino que **no había forma de verlo**: `skin_cpu`, que es
+el oráculo del criterio C14, cometía exactamente el mismo. Medido con un hueso
+`diag(1,4,1) @ Rz(30°)` y normal (0, 0.6, 0.8), GPU y oráculo coincidían a
+`2,98e-8` —contra una puerta de 1e-4— y los dos estaban a **60,945°** de la
+respuesta correcta. Dos implementaciones del mismo error se confirman entre sí.
+
+Ahora `normal_matrices` deriva la inversa traspuesta en CPU, una vez por hueso y
+por frame, y va a la GPU en su propio buffer. El aviso prometido existe, y se
+emite donde de verdad hay que decidir algo: un hueso singular, que no tiene
+inversa y cuya normal se deja sin corregir.
 """
 
 import math
@@ -71,6 +83,11 @@ struct Info {{ vertices: u32, pad0: u32, pad1: u32, pad2: u32 }}
 @group(0) @binding(3) var<storage, read> piel: array<mat4x4f>;
 @group(0) @binding(4) var<storage, read_write> salida: array<f32>;
 @group(0) @binding(5) var<uniform> info: Info;
+// G1: las normales NO se transforman con la matriz del vertice. Este segundo
+// juego es su inversa traspuesta, calculada en CPU una vez por hueso y no una
+// vez por vertice — invertir una 4x4 por influencia y por vertice seria el
+// mismo trabajo repetido decenas de miles de veces.
+@group(0) @binding(6) var<storage, read> piel_normal: array<mat4x4f>;
 
 const ANCHO: u32 = {VERTEX_FLOATS}u;
 
@@ -103,7 +120,13 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {{
         // puerta de 1e-4, y con la pose de reposo —donde todo es la identidad—
         // los dos caminos coinciden, o sea que el test del reposo NO lo caza.
         pp = pp + weight * (m * p);
-        nn = nn + weight * (m * n);
+        // Y la normal con la SUYA. Con `m` aqui, un hueso con escala no
+        // uniforme ilumina mal sin deformar la silueta: medido con un hueso
+        // diag(1,4,1) @ Rz(30) y normal (0, 0.6, 0.8), la GPU daba
+        // [-0.4743, 0.8216, 0.3162] contra la correcta [-0.0921, 0.1596,
+        // 0.9829] — **60,945 grados**. Y el oraculo de C14 repetia el mismo
+        // error, asi que la puerta de 1e-4 la pasaban dos resultados falsos.
+        nn = nn + weight * (piel_normal[h[k]] * n);
     }}
 
     salida[base] = pp.x;
@@ -119,6 +142,40 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {{
     salida[base + 7u] = bind_pose[base + 7u];
 }}
 """
+
+
+def normal_matrices(matrices: np.ndarray) -> np.ndarray:
+    """`(j,4,4)` de piel → `(j,4,4)` para transformar **normales**.
+
+    La inversa traspuesta de la parte lineal. Con huesos rígidos —rotación y
+    traslación— sale igual que la de entrada, y por eso el defecto **G1** vivió
+    once fases: todo lo que el banco animaba era rígido. En cuanto un nodo del
+    glTF lleva escala, la matriz del vértice gira la normal a otro sitio.
+
+    Un hueso singular (escala 0 en un eje: un miembro colapsado, que es un dato
+    que llega) no tiene inversa. Ahí se devuelve la parte lineal tal cual y se
+    **avisa**, que es lo que el docstring del módulo lleva prometiendo desde que
+    `_log` se creó: la alternativa era un `LinAlgError` en mitad del frame.
+    """
+    m = np.asarray(matrices, dtype=np.float32)
+    if m.ndim != 3 or m.shape[1:] != (4, 4):
+        raise ValueError(f"matrices {m.shape}, se esperaba (j, 4, 4)")
+    out = np.zeros_like(m)
+    out[:, 3, 3] = 1.0
+    lineal = m[:, :3, :3].astype(np.float64)
+    det = np.linalg.det(lineal)
+    bueno = np.abs(det) > 1e-12
+    if not bueno.all():
+        malos = np.flatnonzero(~bueno).tolist()
+        _log.warning(
+            "huesos con matriz singular (det≈0), sus normales se dejan sin corregir: %s", malos
+        )
+        out[~bueno, :3, :3] = m[~bueno, :3, :3]
+    if bueno.any():
+        # `inv(L).T` en fila-mayor, que es el convenio del motor: el vértice va
+        # como fila (`p @ M`), así que la normal va con `n @ inv(M)ᵀ`.
+        out[bueno, :3, :3] = np.linalg.inv(lineal[bueno]).transpose(0, 2, 1).astype(np.float32)
+    return out
 
 
 def skin_cpu(
@@ -145,6 +202,11 @@ def skin_cpu(
     nor = np.concatenate([v[:, 3:6], np.zeros((len(v), 1), dtype=np.float32)], axis=1)
     acc_p = np.zeros((len(v), 4), dtype=np.float32)
     acc_n = np.zeros((len(v), 4), dtype=np.float32)
+    # **G1.** El oráculo usaba la matriz del vértice también para la normal, o
+    # sea el mismo error que la GPU, así que la puerta de 1e-4 de C14 la pasaban
+    # dos resultados igualmente falsos con `max|diff| = 2,98e-8` entre ellos. Un
+    # oráculo que comparte el error de lo que juzga no es un oráculo.
+    normales = normal_matrices(matrices)
     for k in range(INFLUENCES):
         w = weights[:, k : k + 1]
         m = matrices[bones[:, k]]  # (v,4,4)
@@ -152,7 +214,7 @@ def skin_cpu(
         # en fila-mayor. Con `m @ p` saldría la traspuesta, que también es una
         # transformación y coloca los vértices en otro sitio plausible.
         acc_p += w * np.einsum("vi,vij->vj", pos, m)
-        acc_n += w * np.einsum("vi,vij->vj", nor, m)
+        acc_n += w * np.einsum("vi,vij->vj", nor, normales[bones[:, k]])
     output[:, :3] = acc_p[:, :3]
     norm = np.linalg.norm(acc_n[:, :3], axis=1, keepdims=True)
     output[:, 3:6] = np.divide(
@@ -177,6 +239,7 @@ class SkinningCompute:
         "_info",
         "_layout",
         "_matrices",
+        "_matrices_normal",
         "_pesos",
         "_pipeline",
         "_vertices",
@@ -218,6 +281,9 @@ class SkinningCompute:
         self._matrices = gfx.create_buffer(
             size=n_joints * 64, usage=BufferUsage.STORAGE | BufferUsage.COPY_DST, label="skin-m"
         )
+        self._matrices_normal = gfx.create_buffer(
+            size=n_joints * 64, usage=BufferUsage.STORAGE | BufferUsage.COPY_DST, label="skin-mn"
+        )
         self.output = gfx.create_buffer(
             size=v.nbytes,
             # VERTEX para dibujarla, COPY_SRC para que C14 pueda leerla: sin lo
@@ -239,6 +305,7 @@ class SkinningCompute:
                 Binding(slot=3, type=ro, visibility=ShaderStage.COMPUTE),
                 Binding(slot=4, type=BindingType.STORAGE_BUFFER_RW, visibility=ShaderStage.COMPUTE),
                 Binding(slot=5, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.COMPUTE),
+                Binding(slot=6, type=ro, visibility=ShaderStage.COMPUTE),
             )
         )
         self._bind = gfx.create_bind_group(
@@ -250,6 +317,7 @@ class SkinningCompute:
                 self._matrices,
                 self.output,
                 self._info,
+                self._matrices_normal,
             ),
             label="skin",
         )
@@ -262,12 +330,20 @@ class SkinningCompute:
         return self._vertices
 
     def set_pose(self, matrices: np.ndarray) -> int:
-        """Sube las matrices de piel del frame. Devuelve bytes escritos."""
+        """Sube las matrices de piel del frame. Devuelve bytes escritos.
+
+        Sube **dos** juegos: el de los vértices y su inversa traspuesta para las
+        normales (**G1**). El segundo cuesta `j` inversas 3×3 por frame, que con
+        los esqueletos que este motor mueve son microsegundos, y evita invertir
+        una matriz por influencia y por vértice dentro del shader.
+        """
         m = np.ascontiguousarray(matrices, dtype=np.float32)
         if m.ndim != 3 or m.shape[1:] != (4, 4):
             raise ValueError(f"matrices {m.shape}, se esperaba (j, 4, 4)")
         self._gfx.write_buffer(self._matrices, m)
-        return int(m.nbytes)
+        n = np.ascontiguousarray(normal_matrices(m), dtype=np.float32)
+        self._gfx.write_buffer(self._matrices_normal, n)
+        return int(m.nbytes + n.nbytes)
 
     def dispatch(self, compute_pass) -> None:
         compute_pass.set_pipeline(self._pipeline)
@@ -344,4 +420,4 @@ class SkinningFeature:
         return None
 
 
-__all__ = ["WORKGROUP", "SkinningCompute", "SkinningFeature", "skin_cpu"]
+__all__ = ["WORKGROUP", "SkinningCompute", "SkinningFeature", "normal_matrices", "skin_cpu"]

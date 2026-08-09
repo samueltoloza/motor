@@ -13,7 +13,7 @@ No hay un segundo camino de rasterización de interfaz, y no debe haberlo.
 from engine.ui.widgets import Ui
 
 
-def dibujar(ui: Ui, overlay, *, margen: float = 6.0) -> int:
+def draw(ui: Ui, overlay, *, margen: float = 6.0) -> int:
     """Pinta los widgets sobre un `TextOverlayFeature`. Devuelve cuántos.
 
     Los dibuja **en orden de z creciente**, así que el que gana el hit-test es
@@ -32,4 +32,4 @@ def dibujar(ui: Ui, overlay, *, margen: float = 6.0) -> int:
     return len(orden)
 
 
-__all__ = ["dibujar"]
+__all__ = ["draw"]

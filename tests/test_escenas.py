@@ -368,3 +368,73 @@ class TestScene:
         escena.load(world)
         slots = [s for v in world.query(Mat) for s in v[0].slot.tolist()]
         assert slots == [1, 5]
+
+
+class TestH4:
+    """**H4.** `clear()` no invalidaba las entidades **reservadas**.
+
+    `CommandBuffer.spawn` reserva un `Entity` real al grabar y lo materializa en
+    `apply()`. Entre las dos cosas, `_entity_table[i]` vale `None` —igual que un
+    índice que nunca se pidió—, y `clear()` recorre buscando `t is not None`: la
+    reserva no se veía, su generación no avanzaba y `matches()` seguía dando
+    True. Contra el docstring literal de `clear`: «ninguna entidad viva».
+
+    Dos consecuencias medidas. **Un fantasma**: escena A reserva el índice 3,
+    `Escena B.load(world)`, `world.apply(cb)` **no lanza** y deja vivas
+    `[1,2,3]`, con la 3 llevando `xyz=[9,9,9]` de la escena anterior dentro de
+    la nueva. **Una fuga**: 10/50/200 ciclos perdían 20/100/400 ranuras con la
+    free-list a cero. Con `discard()` la fuga no ocurría (50 ciclos → free-list
+    2, 0 perdidas), o sea que el camino limpio ya lo hacía bien y el sucio no.
+
+    Cobertura previa: `tests/test_escenas.py` llama a `clear()` trece veces y a
+    `commands()` **cero**.
+    """
+
+    def test_una_reserva_no_sobrevive_al_cambio_de_escena(self) -> None:
+        w = World()
+        cb = w.commands()
+        fantasma = cb.spawn(Pos(xyz=(9.0, 9.0, 9.0)))
+        w.clear()
+        assert not w.alive(fantasma)
+        # Y aplicar el buffer caduco no puede materializarlo: el spawn se salta
+        # como cualquier comando sobre una entidad muerta.
+        w.apply(cb)
+        assert not w.alive(fantasma), "el fantasma entró en la escena nueva"
+
+    def test_el_indice_reservado_vuelve_a_la_free_list(self) -> None:
+        """La fuga, en su forma más pequeña: sin esto la ranura se pierde."""
+        w = World()
+        antes = len(w._allocator)
+        for _ in range(20):
+            cb = w.commands()
+            cb.spawn(Pos(xyz=(0.0, 0.0, 0.0)))
+            w.clear()
+        # Veinte ciclos con una reserva cada uno: si no vuelven, el allocator
+        # crece veinte índices. Con el arreglo crece uno y lo recicla.
+        assert len(w._allocator) - antes <= 2, (
+            f"{len(w._allocator) - antes} ranuras nuevas en 20 ciclos: se fugan"
+        )
+
+    def test_lo_que_si_se_aplico_no_se_libera_dos_veces(self) -> None:
+        """El control. Un `clear()` que liberase también las ya materializadas
+        metería el mismo índice dos veces en la free-list, y eso es el ABA que
+        las generaciones existen para impedir."""
+        w = World()
+        cb = w.commands()
+        e = cb.spawn(Pos(xyz=(1.0, 2.0, 3.0)))
+        w.apply(cb)
+        assert w.alive(e)
+        w.clear()
+        assert not w.alive(e)
+        libres = list(w._allocator._free)
+        assert len(libres) == len(set(libres)), f"índice duplicado en la free-list: {libres}"
+
+    def test_descartar_sigue_funcionando_despues_del_clear(self) -> None:
+        """`discard()` ya liberaba bien; no puede empezar a liberar dos veces."""
+        w = World()
+        cb = w.commands()
+        cb.spawn(Pos(xyz=(0.0, 0.0, 0.0)))
+        w.clear()
+        assert cb.discard() == 0, "el clear ya la liberó; discard no debe repetir"
+        libres = list(w._allocator._free)
+        assert len(libres) == len(set(libres))

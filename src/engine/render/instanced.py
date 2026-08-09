@@ -23,6 +23,7 @@ from engine.render.vertex import (
     BASE_LAYOUT,
     VERTEX_FLOATS,
     InstanceLayout,
+    bind_geometry,
 )
 from engine.rhi import (
     AddressMode,
@@ -35,7 +36,6 @@ from engine.rhi import (
     DepthState,
     FilterMode,
     Frame,
-    IndexFormat,
     PipelineDesc,
     RenderPass,
     SamplerDesc,
@@ -1070,20 +1070,11 @@ class InstancedMeshFeature(RenderFeature):
         """
         dibujables = self.drawable_groups()
         for grupo in dibujables:
-            render_pass.set_vertex_buffer(0, grupo.vb)
-            render_pass.set_vertex_buffer(1, grupo.instance_vb)
-            render_pass.set_vertex_buffer(2, grupo.material_vb)
-            # El MISMO orden que `InstanceLayout.layouts()`: rotación y luego
-            # escala. Los tres pases pasan por aquí, así que un desajuste de
-            # orden sería el mismo desajuste en los tres — que es justo lo que
-            # hace que sea detectable en vez de sutil.
-            siguiente = 3
-            if grupo.rot_vb is not None:
-                render_pass.set_vertex_buffer(siguiente, grupo.rot_vb)
-                siguiente += 1
-            if grupo.scale_vb is not None:
-                render_pass.set_vertex_buffer(siguiente, grupo.scale_vb)
-            render_pass.set_index_buffer(grupo.ib, IndexFormat.UINT32)
+            # El enlazado vive en `vertex.bind_geometry` desde R-a: el pase de
+            # identificadores lo tenía copiado y se le habían quedado fuera los
+            # dos streams de la Fase 11, así que reventaba con cualquier caster
+            # que declarase rotación. Dos copias del orden de streams son cero.
+            bind_geometry(render_pass, grupo)
             render_pass.draw_indexed(grupo.index_count, instances=grupo.instances)
         return len(dibujables)
 

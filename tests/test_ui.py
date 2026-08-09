@@ -314,7 +314,7 @@ class TestDibujo:
     """
 
     def test_se_dibuja_en_orden_de_z_creciente(self) -> None:
-        from engine.ui.feature import dibujar
+        from engine.ui.feature import draw
 
         class _OverlayFalso:
             def __init__(self) -> None:
@@ -333,7 +333,7 @@ class TestDibujo:
             ]
         )
         overlay = _OverlayFalso()
-        assert dibujar(ui, overlay) == 2
+        assert draw(ui, overlay) == 2
         # El de z menor se pinta primero, así que el de z mayor queda encima:
         # la misma ordenación que decide el clic.
         assert overlay.rects[0][0] == 1.0
@@ -348,7 +348,7 @@ class TestDibujo:
         from engine.platform import WindowConfig
         from engine.render import TextOverlayFeature
         from engine.runtime import Engine
-        from engine.ui.feature import dibujar
+        from engine.ui.feature import draw
 
         engine = Engine(
             EngineConfig(app_name="ui-test", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
@@ -366,7 +366,7 @@ class TestDibujo:
                 ]
             )
             overlay.limpiar()
-            assert dibujar(ui, overlay) == 2
+            assert draw(ui, overlay) == 2
             stats = engine.step(1 / 60, tick=True)
             assert stats.draws > 0
         finally:

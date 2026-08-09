@@ -48,11 +48,11 @@ class TestCabeceo:
 class TestLookTo:
     def test_una_direccion_paralela_al_arriba_lanza_en_vez_de_dar_nan(self) -> None:
         eye = np.array([0.0, 3.0, 14.0], dtype=np.float32)
-        arriba = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
         with pytest.raises(ValueError, match="paralela"):
-            look_to(eye, arriba, arriba)
+            look_to(eye, up, up)
         with pytest.raises(ValueError, match="nula"):
-            look_to(eye, np.zeros(3, dtype=np.float32), arriba)
+            look_to(eye, np.zeros(3, dtype=np.float32), up)
 
     def test_look_at_sobre_el_propio_ojo_lanza(self) -> None:
         eye = np.array([1.0, 2.0, 3.0], dtype=np.float32)
@@ -63,13 +63,13 @@ class TestLookTo:
         """``target = eye + fwd`` y luego ``target - eye`` es una resta de dos
         float32 casi iguales: a |eye|~1e7 la dirección reconstruida salía con
         22° de error. ``look_to`` consume la dirección sin ese viaje."""
-        arriba = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
         fwd = np.array([0.3, 0.2, -0.9], dtype=np.float32)
         fwd /= np.linalg.norm(fwd)
-        referencia = look_to(np.zeros(3, dtype=np.float32), fwd, arriba)
+        referencia = look_to(np.zeros(3, dtype=np.float32), fwd, up)
         for escala in (1e2, 1e4, 1e6, 1e7):
             eye = (fwd * -escala).astype(np.float32)
-            m = look_to(eye, fwd, arriba)
+            m = look_to(eye, fwd, up)
             # La base (3x3 superior) no debe depender de dónde esté la cámara.
             assert np.allclose(m[:3, :3], referencia[:3, :3], atol=1e-6), f"escala {escala:g}"
 

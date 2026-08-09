@@ -100,11 +100,11 @@ def _desfiltrar(cruda: np.ndarray, alto: int, ancho: int, bpp: int) -> np.ndarra
             prev = anterior
             for i in range(stride):
                 a = b[i - bpp] if i >= bpp else 0
-                arriba = int(prev[i])
+                up = int(prev[i])
                 c = int(prev[i - bpp]) if i >= bpp else 0
-                p = a + arriba - c
-                pa, pb_, pc = abs(p - a), abs(p - arriba), abs(p - c)
-                pred = a if (pa <= pb_ and pa <= pc) else (arriba if pb_ <= pc else c)
+                p = a + up - c
+                pa, pb_, pc = abs(p - a), abs(p - up), abs(p - c)
+                pred = a if (pa <= pb_ and pa <= pc) else (up if pb_ <= pc else c)
                 b[i] = (b[i] + pred) & 0xFF
             fila = np.frombuffer(bytes(b), dtype=np.uint8)
         else:

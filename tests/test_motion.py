@@ -291,6 +291,12 @@ class TestRaycast:
         Con 3.600 celdas y una escena densa, un rayo tiene que resolverse en
         unas decenas. Sin esta cota, C11 lo pasaría una implementación que
         visita las 3.600 y el criterio no diría nada del índice espacial.
+
+        Desde **N4** el contador cuenta celdas **abiertas** y no pasos, así que
+        el número que sale es el del anillo: con `RADIO=0,5` y celda 2,0 el
+        anillo es 3×3 y las cifras se multiplican por nueve. La cota es relativa
+        a la rejilla, así que sigue significando lo mismo — pero el punto ciego
+        que tenía (radios heterogéneos) lo cubre `TestN4`, no este test.
         """
         grid, centros = _escena_rayos(2000, 3)
         visitas = [
@@ -602,3 +608,85 @@ class TestRayosEnElBorde:
         o[0, 1] = 0.49996
         idx, _t, _cc = raycast_many(grid, o, d, radii=0.5, centers_xz=c)
         assert int(idx[0]) == 0, "el control no toca: el banco rechaza cualquier cosa"
+
+
+class TestN4:
+    """**N4.** El contador que decía celdas y contaba pasos.
+
+    `Hit.cells` existe para distinguir «acertó» de «acertó recorriendo la
+    rejilla entera». Contaba **pasos del DDA**, que es exactamente la magnitud
+    que no depende del radio: cada paso abre `(2·ring+1)²` celdas, y con radios
+    heterogéneos el anillo crece sin que el contador se entere.
+
+    Medido con 599 guijarros de r=1 y **una roca de r=40** sobre 900 celdas:
+    el coste pasa de 0,465 a 10,137 ms por 1.000 rayos —**×21,8**— y
+    `cells.max()` marcaba **12 en los dos casos, ni un punto de diferencia**,
+    con la puerta del banco en 180. El peor rayo abría 12·1681 = **20.172**
+    celdas: 22,4 veces la rejilla entera.
+    """
+
+    def _escena(self, roca: bool):
+        m = 15.0
+        rng = np.random.default_rng(4)
+        c = rng.uniform(-m, m, (600, 2)).astype(np.float32)
+        grid = SpatialGrid(origin=(-m, -m), extent=(2 * m, 2 * m), cell_size=1.0)
+        grid.rebuild(c)
+        r = np.full(600, 1.0, dtype=np.float32)
+        if roca:
+            r[0] = 40.0
+        return grid, c, r
+
+    def _celdas(self, grid, c, r):
+        return [
+            raycast(grid, o, d, radii=r, centers_xz=c).cells
+            for o, d in [((-20.0, y), (1.0, 0.0)) for y in np.linspace(-14, 14, 40)]
+        ]
+
+    def test_una_roca_entre_guijarros_mueve_el_contador(self) -> None:
+        """El defecto en una línea: con y sin roca, el mismo número."""
+        grid, c, r = self._escena(roca=False)
+        sin = max(self._celdas(grid, c, r))
+        grid, c, r = self._escena(roca=True)
+        con = max(self._celdas(grid, c, r))
+        assert con > sin * 10, (
+            f"con roca {con} celdas y sin ella {sin}: el contador no ve el anillo. "
+            "El anillo pasa de 3x3 a 81x81 y el instrumento tiene que notarlo"
+        )
+
+    def test_el_contador_cuadra_con_el_anillo_de_la_escena(self) -> None:
+        """Y no solo sube: sube **lo que tiene que subir**.
+
+        Un contador que subiera por cualquier otra razón pasaría el test de
+        arriba. Aquí se comprueba contra la aritmética: celdas abiertas = pasos
+        × (2·ring+1)², con los pasos acotados por el ancho de la rejilla.
+        """
+        m, cell = 15.0, 1.0
+        for r_max, ring in ((1.0, 1), (4.0, 4)):
+            rng = np.random.default_rng(4)
+            c = rng.uniform(-m, m, (200, 2)).astype(np.float32)
+            grid = SpatialGrid(origin=(-m, -m), extent=(2 * m, 2 * m), cell_size=cell)
+            grid.rebuild(c)
+            # Un rayo que atraviesa la rejilla entera sin tocar nada: se conocen
+            # los pasos (el ancho en celdas) y por tanto las celdas abiertas.
+            lejos = np.array([[100.0, 100.0]], dtype=np.float32)
+            g2 = SpatialGrid(origin=(-m, -m), extent=(2 * m, 2 * m), cell_size=cell)
+            g2.rebuild(lejos)
+            h = raycast(g2, (-m - 1.0, 0.5), (1.0, 0.0), radii=r_max, centers_xz=lejos)
+            anillo = (2 * ring + 1) ** 2
+            # Los pasos son el ancho más el margen que el recorrido camina por
+            # fuera; las celdas abiertas son un múltiplo del anillo, recortado
+            # en los bordes. La cota floja de abajo es la que discrimina: con el
+            # contador de pasos, `cells` valdría los pasos y no su múltiplo.
+            assert h.cells >= grid.cells_x * anillo * 0.4, (
+                f"ring={ring}: {h.cells} celdas para {grid.cells_x} pasos de anillo {anillo}"
+            )
+
+    def test_el_camino_nativo_cuenta_igual(self) -> None:
+        """El espejo en C tiene que contar lo mismo, o el contador significa dos
+        cosas según el camino y deja de ser comparable entre bancos."""
+        grid, c, r = self._escena(roca=True)
+        o = np.array([[-20.0, y] for y in np.linspace(-14, 14, 40)], dtype=np.float32)
+        d = np.tile(np.array([[1.0, 0.0]], dtype=np.float32), (40, 1))
+        _i, _t, cells = raycast_many(grid, o, d, radii=r, centers_xz=c)
+        py = self._celdas(grid, c, r)
+        assert list(cells) == py, "C y Python cuentan celdas distintas"

@@ -32,7 +32,7 @@ _NOMBRES = {
 }
 
 _candado = threading.Lock()
-_state: dict[str, object] = {"cargado": False, "lib": None, "reason": "", "path": None}
+_state: dict[str, object] = {"loaded": False, "lib": None, "reason": "", "path": None}
 
 
 def _plataforma() -> str:
@@ -51,13 +51,13 @@ def expected_path() -> Path:
 def _cargar() -> None:
     """Intenta cargar una vez. Idempotente y con candado: el motor puede
     preguntarlo desde varios hilos durante el arranque."""
-    if _state["cargado"]:
+    if _state["loaded"]:
         return
     path = expected_path()
     _state["path"] = path
     if not path.exists():
         _state.update(
-            cargado=True,
+            loaded=True,
             lib=None,
             reason=(
                 f"no hay biblioteca nativa en {path.name}: el motor usa el camino "
@@ -71,12 +71,12 @@ def _cargar() -> None:
         # La library EXISTE y no carga: eso no es degradación, es una
         # instalación rota. Se deja el reason a la vista.
         _state.update(
-            cargado=True,
+            loaded=True,
             lib=None,
             reason=f"la library {path.name} existe pero no carga: {exc}",
         )
         return
-    _state.update(cargado=True, lib=lib, reason="ok")
+    _state.update(loaded=True, lib=lib, reason="ok")
 
 
 def available() -> bool:
@@ -104,7 +104,7 @@ def reset_native() -> None:
     """Olvida el estado de carga. **Solo para tests**, que necesitan simular
     una máquina sin library renombrando el artefacto (criterio C6)."""
     with _candado:
-        _state.update(cargado=False, lib=None, reason="", path=None)
+        _state.update(loaded=False, lib=None, reason="", path=None)
 
 
 __all__ = ["available", "expected_path", "library", "reason", "reset_native"]

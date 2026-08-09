@@ -159,7 +159,18 @@ fn quat_rotate(q: vec4f, v: vec3f) -> vec3f {
 fn instance_normal(n: vec3f, q: vec4f, escala: vec3f) -> vec3f {
     // Inversa traspuesta: para una escala diagonal es 1/s. Aplicar la MISMA
     // escala que al vértice deforma la iluminación sin deformar la silueta.
-    let safe = max(abs(escala), vec3f(1e-6));
+    //
+    // NRM-1: el signo se conserva. La inversa traspuesta de diag(s) es diag(1/s)
+    // y NO diag(1/|s|): con el abs() de por medio, un espejo en X devolvia la
+    // normal +X donde toca -X — 180,00 grados — y una escala oblicua 73,74. El
+    // max(abs(...), 1e-6) sigue estando para que una escala 0 no divida por
+    // cero, pero se le devuelve el signo aparte.
+    //
+    // Esto NO hace que el motor soporte el espejo: con un numero impar de ejes
+    // negativos el bobinado se voltea y el cull=BACK de instanced.py se come las
+    // caras. Arreglar la normal es necesario y no suficiente, y lo suficiente
+    // —voltear el front-face por instancia— no cabe en un WGSL.
+    let safe = sign(escala + vec3f(1e-30)) * max(abs(escala), vec3f(1e-6));
     return normalize(quat_rotate(q, n / safe));
 }
 """

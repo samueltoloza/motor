@@ -648,3 +648,99 @@ class TestNearestNativo:
             rings=1,
             output=np.empty(2, dtype=np.int64),
         )
+
+
+@requiere_nativo
+class TestN3:
+    """**N3.** `hilos` sin cota y dos arrays de 64 en la pila.
+
+    `colision_resolver_mt` reserva `Stats por_hilo[64]` y `int32_t
+    hubo_hilo[64]` en la pila y `hilos` solo se validaba con `hilos < 1`.
+    Medido con n=400 sobre una máquina de 8 núcleos: de 1 a 64 los contadores
+    salen constantes (candidatos=463, resueltos=392, pen=0,908195); con **65**
+    `resueltos = −4545820873877094008`; con 80, `458384229924211`; con 128,
+    `4791464250569497`; con 256, `OSError: access violation`.
+
+    Lo silencioso era que las **posiciones no se tocaban**: con 4, 65, 80 y 128
+    hilos salían bit a bit idénticas, `max|delta| = 0,000e+00`. El daño se
+    quedaba entero dentro de los contadores, o sea dentro del instrumento.
+    """
+
+    def _escena(self):
+        rng = np.random.default_rng(5)
+        pos = np.zeros((400, 3), dtype=np.float32)
+        pos[:, ::2] = rng.uniform(-8.0, 8.0, (400, 2)).astype(np.float32)
+        return pos
+
+    def test_un_numero_de_hilos_imposible_se_rechaza_al_construir(self) -> None:
+        """En el envoltorio, que es donde está el llamante."""
+        from engine.native.colision import MAX_THREADS, NativeCollision
+
+        with pytest.raises(ValueError, match="máximo"):
+            NativeCollision(capacity=16, cells_x=4, cells_z=4, hilos=MAX_THREADS + 1)
+        with pytest.raises(ValueError, match="al menos uno"):
+            NativeCollision(capacity=16, cells_x=4, cells_z=4, hilos=0)
+        # Y el límite exacto sí construye: una cota que rechaza el caso bueno
+        # se acaba subiendo a ojo.
+        NativeCollision(capacity=16, cells_x=4, cells_z=4, hilos=MAX_THREADS)
+
+    def test_el_kernel_recorta_por_su_cuenta_y_no_corrompe_la_pila(self) -> None:
+        """Saltándose el envoltorio, que es lo que hace quien usa ctypes.
+
+        Se llama al símbolo con 200 hilos. Antes eso escribía 136 entradas fuera
+        de dos arrays de pila; ahora el kernel recorta a 64 y los contadores
+        tienen que salir **iguales** que con 4.
+        """
+        import ctypes
+
+        from engine.native.colision import NativeCollision, _Stats
+
+        pos = self._escena()
+        salidas = {}
+        # El pool se dimensiona para el MÁXIMO que se va a pedir. Ese contrato
+        # —`acc_pool` tiene `n · hilos · 2` floats— es del llamante y el kernel
+        # no puede comprobarlo; lo que sí es suyo, y era el defecto, son los dos
+        # arrays de pila de tamaño fijo. Montarlo al revés desborda el montón en
+        # vez de la pila, que es otro fallo y no el que este test persigue.
+        pool = np.zeros(len(pos) * 200 * 2, dtype=np.float32)
+        for hilos in (64, 200):
+            k = NativeCollision(capacity=len(pos), cells_x=20, cells_z=20, hilos=4)
+            k._acc_pool = pool
+            p = np.array(pos, copy=True)
+            st = _Stats()
+            base = p.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+            zcol = ctypes.cast(
+                ctypes.addressof(base.contents) + 2 * p.strides[1],
+                ctypes.POINTER(ctypes.c_float),
+            )
+            k._fn_mt(
+                base,
+                zcol,
+                ctypes.c_int32(p.strides[0] // p.itemsize),
+                ctypes.c_int32(len(p)),
+                ctypes.c_float(-10.0),
+                ctypes.c_float(-10.0),
+                ctypes.c_float(1.0),
+                ctypes.c_int32(20),
+                ctypes.c_int32(20),
+                ctypes.c_float(1.0),
+                ctypes.c_int32(1),
+                ctypes.c_int32(hilos),
+                k._ptr(k._cursor, ctypes.c_int32),
+                k._ptr(k._start, ctypes.c_int32),
+                k._ptr(k._order, ctypes.c_int32),
+                k._ptr(k._cell_of, ctypes.c_int32),
+                k._ptr(k._acc_pool),
+                ctypes.byref(st),
+            )
+            salidas[hilos] = (int(st.resueltos), int(st.candidatos), p)
+        # Se compara contra **64** y no contra 4: el recorte lleva los 200 a 64,
+        # y entre 4 y 64 hilos la reducción de Jacobi suma en distinto orden, así
+        # que las posiciones difieren por redondeo aunque los contadores no. Esa
+        # diferencia es legítima y compararla habría sido medir la partición de
+        # OpenMP en vez del defecto.
+        assert salidas[200][:2] == salidas[64][:2], (
+            f"con 200 hilos los contadores son {salidas[200][:2]} y con 64 {salidas[64][:2]}"
+        )
+        assert int(salidas[200][0]) >= 0, "un contador negativo es basura de pila"
+        assert np.array_equal(salidas[200][2], salidas[64][2])

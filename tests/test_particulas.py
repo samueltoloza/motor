@@ -362,3 +362,57 @@ class TestG3:
         for _ in range(100):
             assert f._prepare(DT) == 100
         assert f._gotas < 1.0, f"deuda acumulada de {f._gotas:.1f} partículas que nunca caben"
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestX2:
+    """**X2.** El contador de C15 contaba llamadas a un método, no readbacks.
+
+    `readback_bytes` se incrementaba dentro de `alive_reading_gpu`, o sea dentro
+    del único método que hace la lectura que el criterio prohíbe: solo podía
+    detectar su propio camino. Se veía sin mutar nada — el `_frame()` de este
+    banco llama a `target.read()` en los 60 frames y el contador seguía a cero.
+
+    Medido con una mutación de tres líneas (un `read_buffer` de los 16 B de ARGS
+    en `extract`): **8 passed con `readback_bytes = 0`**, y el coste real era
+    +86 %, +61 % y +69 % en tres pares A/B interleavados. Ahora lo cuenta
+    `read_buffer` en la RHI, que es por donde sale todo.
+    """
+
+    def test_un_readback_que_no_pasa_por_alive_tambien_cuenta(self) -> None:
+        """La mutación del refutador, montada como test en vez de a mano."""
+        engine = _motor()
+        try:
+            f, target = _sistema(engine, capacity=4096, emission_per_second=600.0)
+            _frame(engine, f, target)
+            limpio = f.readback_bytes
+            for _ in range(10):
+                _frame(engine, f, target)
+                # El readback ajeno: nadie llama a `alive_reading_gpu`.
+                engine.gfx.read_buffer(f._args, size=ARGS_BYTES)
+            sucio = f.readback_bytes
+        finally:
+            engine.close()
+        assert sucio - limpio == 10 * ARGS_BYTES, (
+            f"{sucio - limpio} B contados de {10 * ARGS_BYTES} leídos: el contador "
+            "sigue midiendo llamadas a un método y no bytes"
+        )
+
+    def test_el_camino_limpio_sigue_valiendo_cero(self) -> None:
+        """El control, y el que hace útil al de arriba.
+
+        Contar en la RHI podría haber metido en la cuenta el readback del
+        arranque —cargar un asset **es** un readback legítimo, y C15 prohíbe el
+        de FRAME—. Por eso `readback_bytes` resta lo que el adaptador ya llevaba
+        cuando la feature se construyó; sin esa resta, C15 suspendería siempre.
+        """
+        engine = _motor()
+        try:
+            f, target = _sistema(engine, capacity=4096, emission_per_second=600.0)
+            for _ in range(20):
+                _frame(engine, f, target)
+            medido = f.readback_bytes
+        finally:
+            engine.close()
+        assert medido == 0, f"{medido} B en 20 frames sin pedir ninguna lectura"

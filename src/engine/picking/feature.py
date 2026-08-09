@@ -25,7 +25,7 @@ from engine.compute import PickReduction
 from engine.ecs import World
 from engine.render.feature import RenderFeature
 from engine.render.passes import DeclaredPass, RenderDestination, RenderStage
-from engine.render.vertex import BASE_LAYOUT, InstanceLayout
+from engine.render.vertex import BASE_LAYOUT, InstanceLayout, bind_geometry, caster_layout
 from engine.rhi import (
     BindGroupLayoutDesc,
     Binding,
@@ -37,7 +37,6 @@ from engine.rhi import (
     DepthAttachment,
     DepthState,
     Frame,
-    IndexFormat,
     PipelineDesc,
     RenderPass,
     ShaderStage,
@@ -205,7 +204,7 @@ class PickingFeature(RenderFeature):
         )
         # Igual que el pase de sombra: la variante la manda el caster, porque es
         # su geometría la que se enlaza en `draw_geometry`.
-        layout = getattr(self._caster, "instance_layout", BASE_LAYOUT)
+        layout = caster_layout(self._caster)
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
                 shader_wgsl=wgsl_ids(layout),
@@ -355,6 +354,13 @@ class PickingFeature(RenderFeature):
         del frame: aunque el pase ya esté grabándose, cada grupo lee su valor
         final. Cada grupo tiene su propio uniforme, así que no hay dos
         escrituras compitiendo por el mismo destino.
+
+        **R-a.** Este bucle enlazaba los buffers a mano y solo los tres primeros,
+        mientras el pipeline se construye con el layout del caster. Con un caster
+        que declare rotación o escala eso es un `GPUValidationError` en el primer
+        frame («requires vertex buffer 3 to be set»), con los buffers existiendo:
+        el pase de picking no arrancaba. Ahora enlaza `bind_geometry`, la misma
+        función que usa `draw_geometry`, y el orden de streams vive en un sitio.
         """
         self.draws = 0
         self._rangos = []
@@ -369,10 +375,7 @@ class PickingFeature(RenderFeature):
             self._datos[0] = base
             gfx.write_buffer(self._id_ubs[i], self._datos)
             render_pass.set_bind_group(0, self._bind_groups[i])
-            render_pass.set_vertex_buffer(0, grupo.vb)
-            render_pass.set_vertex_buffer(1, grupo.instance_vb)
-            render_pass.set_vertex_buffer(2, grupo.material_vb)
-            render_pass.set_index_buffer(grupo.ib, IndexFormat.UINT32)
+            bind_geometry(render_pass, grupo)
             render_pass.draw_indexed(grupo.index_count, instances=grupo.instances)
             self._rangos.append((base, grupo.instances, grupo))
             base += grupo.instances

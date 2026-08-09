@@ -47,7 +47,19 @@ class AssetRecord:
     kind: str  # "mesh", "texture", …
     content_hash: str = ""
     mtime_ns: int = 0  # solo pista: el hash es la verdad
-    cooked: str = ""  # ruta relativa del artefacto cocinado
+    cooked: str = ""  # ruta relativa del artefacto cocinado del `kind` actual
+    #: Cocinados **por tipo**. Un `.glb` produce una malla y un esqueleto
+    #: (subsistema 23a), y con un solo `cooked` por registro el segundo pisaba
+    #: al primero: al arrancar, la poda veía huérfano el cocinado del otro tipo
+    #: y lo borraba, así que se re-importaba en **cada sesión**. Medido sobre un
+    #: `.glb` que no cambia: 6 sesiones seguidas escriben `['mesh','skel']` y
+    #: luego `['mesh']` cinco veces — **re-cocinado en 5 de 5 arranques**, contra
+    #: 0 escrituras en el control de un solo tipo. Coste: 1,415 ms por arranque
+    #: en el glb de banco (1,025 y 0,838 en los otros dos).
+    #:
+    #: No hay corrupción: el asset publicado siempre es correcto. Es desperdicio
+    #: silencioso, y es específico de la relación 1:N que estrena la fase (H2).
+    cooked_by_kind: dict = field(default_factory=dict)
     dependencies: tuple[AssetId, ...] = ()
     # Opciones de cocinado declaradas en el `.meta`. Existen porque la
     # compresión BC1 **no se puede aplicar a ciegas**: mide 43,4 dB en albedo
@@ -63,6 +75,7 @@ class AssetRecord:
             "hash": self.content_hash,
             "mtime_ns": self.mtime_ns,
             "cooked": self.cooked,
+            "cooked_by_kind": dict(self.cooked_by_kind),
             "deps": list(self.dependencies),
             "options": self.options,
         }
@@ -76,6 +89,14 @@ class AssetRecord:
             content_hash=data.get("hash", ""),
             mtime_ns=data.get("mtime_ns", 0),
             cooked=data.get("cooked", ""),
+            # Una base de datos anterior a H2 no trae el mapa. Se siembra con lo
+            # único que se sabe —el cocinado del tipo persistido— en vez de
+            # dejarlo vacío: así la primera sesión tras el cambio conserva el
+            # cocinado que ya existía en vez de re-cocinarlo por la migración.
+            cooked_by_kind=dict(
+                data.get("cooked_by_kind")
+                or ({data["kind"]: data["cooked"]} if data.get("cooked") else {})
+            ),
             dependencies=tuple(data.get("deps", ())),
             options=dict(data.get("options", {})),
         )
@@ -189,8 +210,14 @@ class AssetDatabase:
             return
         _log.info("asset %s cambia de tipo: %s → %s", record.source, record.kind, kind)
         record.kind = kind
-        record.cooked = ""
-        record.content_hash = ""
+        # **H2.** Esto ponía los dos a vacío, y con la relación 1:N eso no es
+        # «olvidar un cocinado inválido» sino «olvidar el del otro tipo», que es
+        # perfectamente válido y está en disco. Ahora se **recuerda** por tipo:
+        # si hay cocinado para el que se pide, se recupera; si no, queda vacío y
+        # se cocina, que es el comportamiento que este método buscaba.
+        record.cooked = record.cooked_by_kind.get(kind, "")
+        if not record.cooked:
+            record.content_hash = ""
 
     def get(self, asset_id: AssetId) -> AssetRecord:
         record = self._by_id.get(asset_id)

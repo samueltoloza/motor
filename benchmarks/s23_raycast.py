@@ -19,18 +19,34 @@ por cada mil rayos: 4,7 veces el presupuesto entero del frame.** Ser 22× mejor
 que algo que no cabe no significa caber.
 
 El raycast bajó a C (`engine/native/ray.c`, `spatial.raycast_many`) con la
-enmienda 1 del ADR-0002 detrás — el banco demuestra que el cuello es el
-intérprete, igual que con `nearest`:
+enmienda 1 del ADR-0002 detrás: el banco demuestra que el cuello es el
+intérprete, igual que con `nearest`.
 
-| 1.000 rayos, 5.000 entidades | Python | C | |
-|---|---|---|---|
-| total | 79,30 ms | **0,694 ms** | **114,2×** |
-| por rayo | 79,30 µs | 0,694 µs | |
-| índices idénticos a la fuerza bruta | — | **1.000 / 1.000** | |
+## Corrección 2: el «114,2×» no lo producía este banco (R-c)
 
-Lo que este banco sigue midiendo, y por eso no se borra, es el **algoritmo**:
-las celdas visitadas (p50 de 1 a 5 sobre 3.600) no dependen del lenguaje, y el
-cruce contra la fuerza bruta vectorizada tampoco.
+Aquí vivía una tabla con «0,694 ms y 114,2×» que **ningún banco del repositorio
+reproducía**: este fichero importaba `raycast` y `raycast_brute_force` y no
+`raycast_many`, así que el camino nativo no se medía. El número salió de un
+script suelto, de **una sola corrida y sin banda**, y el script se borró.
+
+Con la máquina ociosa y tres corridas, el camino nativo da 0,7724 / 0,6282 /
+1,1699 ms y los cocientes 110,0× / 121,5× / 77,8×: el 114,2× **sí cae** en esa
+dispersión, o sea que el número no era falso. Falsa era la forma de publicarlo,
+que es la lección de la Fase 9 por tercera vez — un número sin su configuración
+es tan irreproducible como uno sin banda. Por eso el arreglo no fue cambiar la
+cifra sino que **este banco mida `raycast_many`** y publique su dispersión.
+
+Y el cociente que sale de aquí **no es el de aquella tabla**: con la máquina
+cargada da 55× y con ella ociosa, del orden de 110×. Ese factor dos entre
+estados térmicos es justo la razón de no fijar un número en un docstring. El
+banco publica lo que midió, con su banda y su estado declarado; quien quiera un
+número comparable corre el banco.
+
+Lo que el banco medía antes y sigue midiendo es el **algoritmo**: las celdas
+abiertas no dependen del lenguaje, y el cruce contra la fuerza bruta vectorizada
+tampoco. Desde N4 ese contador cuenta celdas de verdad y no pasos del DDA, y por
+eso hay una escala de **radios heterogéneos**: era el punto ciego exacto del
+banco, que llamaba a los cuatro caminos con `RADIO` uniforme.
 
 Uso: `.venv\\Scripts\\python.exe -m benchmarks.s23_raycast [n...]`
 """
@@ -43,7 +59,7 @@ import time
 
 import numpy as np
 
-from engine.spatial import SpatialGrid, raycast, raycast_brute_force
+from engine.spatial import SpatialGrid, raycast, raycast_brute_force, raycast_many
 
 MUNDO = 60.0
 RADIO = 0.5
@@ -71,43 +87,88 @@ def _rayos(cuantos: int, semilla: int) -> list:
     return out
 
 
-def _medir(n: int) -> dict:
-    grid, centros = _escena(n, 3)
-    rayos = _rayos(RAYOS, 11)
-    for o, d in rayos[:20]:  # calentamiento
-        raycast(grid, o, d, radii=RADIO, centers_xz=centros)
-        raycast_brute_force(o, d, radii=RADIO, centers_xz=centros)
+def _lote(rayos):
+    """Los mismos rayos en la forma `(n,2)` que come `raycast_many`."""
+    o = np.array([r[0] for r in rayos], dtype=np.float32)
+    d = np.array([r[1] for r in rayos], dtype=np.float32)
+    return o, d
 
-    rej, bru, cells = [], [], []
+
+def _heterogeneos(n: int) -> np.ndarray:
+    """`n−1` guijarros y **una roca**: el punto ciego de N4.
+
+    El banco llamaba a los cuatro caminos con `RADIO` uniforme, que es
+    exactamente el régimen en que el contador de celdas no puede equivocarse: el
+    anillo mide una celda y una celda por paso es un paso. Con una roca de r=40
+    el anillo pasa a 1.681 celdas por paso y el coste sube x21,8.
+    """
+    r = np.full(n, RADIO, dtype=np.float32)
+    r[0] = 40.0
+    return r
+
+
+def _medir(n: int, *, radios=None, etiqueta: str = "radio uniforme") -> dict:
+    grid, centros = _escena(n, 3)
+    if radios is None:
+        radios = RADIO
+    rayos = _rayos(RAYOS, 11)
+    lo, ld = _lote(rayos)
+    for o, d in rayos[:20]:  # calentamiento
+        raycast(grid, o, d, radii=radios, centers_xz=centros)
+        raycast_brute_force(o, d, radii=radios, centers_xz=centros)
+    raycast_many(grid, lo, ld, radii=radios, centers_xz=centros)
+
+    rej, bru, nat, cells = [], [], [], []
     for ronda in range(RONDAS):
         # Inversión de orden dentro del par: sin ella, cualquier calentamiento
-        # del proceso se atribuye entero al camino que corre segundo.
-        orden = (0, 1) if ronda % 2 == 0 else (1, 0)
+        # del proceso se atribuye entero al camino que corre segundo. Con tres
+        # caminos se invierte el orden entero, que es la misma idea con tres.
+        orden = [(0, 1, 2), (2, 1, 0)][ronda % 2]
         for cual in orden:
             t0 = time.perf_counter()
             if cual == 0:
-                vis = [raycast(grid, o, d, radii=RADIO, centers_xz=centros).cells for o, d in rayos]
+                vis = [
+                    raycast(grid, o, d, radii=radios, centers_xz=centros).cells for o, d in rayos
+                ]
                 rej.append((time.perf_counter() - t0) * 1e6 / RAYOS)
                 cells.extend(vis)
-            else:
+            elif cual == 1:
                 for o, d in rayos:
-                    raycast_brute_force(o, d, radii=RADIO, centers_xz=centros)
+                    raycast_brute_force(o, d, radii=radios, centers_xz=centros)
                 bru.append((time.perf_counter() - t0) * 1e6 / RAYOS)
+            else:
+                # **R-c.** El camino que el motor usa de verdad, y el que este
+                # banco no medía: la tabla del «114,2×» salía de un script
+                # suelto que ya no existe.
+                raycast_many(grid, lo, ld, radii=radios, centers_xz=centros)
+                nat.append((time.perf_counter() - t0) * 1e6 / RAYOS)
 
     p_rej = statistics.median(rej)
     p_bru = statistics.median(bru)
+    p_nat = statistics.median(nat)
     return {
+        "escena": etiqueta,
         "entidades": n,
         "rayos": RAYOS,
-        "rejilla_us_por_rayo": round(p_rej, 3),
+        "rondas": RONDAS,
+        "nativo_us_por_rayo": round(p_nat, 4),
+        "rejilla_python_us_por_rayo": round(p_rej, 3),
         "fuerza_bruta_us_por_rayo": round(p_bru, 3),
+        "cociente_python_entre_nativo": round(p_rej / p_nat, 1),
         "cociente_bruta_entre_rejilla": round(p_bru / p_rej, 2),
-        "celdas_visitadas_p50": statistics.median(cells),
-        "celdas_visitadas_max": max(cells),
+        "celdas_abiertas_p50": statistics.median(cells),
+        "celdas_abiertas_max": max(cells),
         "celdas_de_la_rejilla": grid.n_cells,
+        # La dispersión de los TRES, no de dos: publicar un cociente sin la
+        # banda del denominador es lo que hizo irreproducible al 114,2×.
+        "dispersion_nativo_min_max_us": [round(min(nat), 4), round(max(nat), 4)],
         "dispersion_rejilla_min_max_us": [round(min(rej), 3), round(max(rej), 3)],
         "dispersion_bruta_min_max_us": [round(min(bru), 3), round(max(bru), 3)],
     }
+
+
+def _heterogenea(n: int) -> dict:
+    return _medir(n, radios=_heterogeneos(n), etiqueta="una roca r=40 entre guijarros r=0,5")
 
 
 def main() -> int:
@@ -120,7 +181,8 @@ def main() -> int:
             "de dos algoritmos, y por eso se publica tambien el numero de celdas "
             "visitadas, que es el estadistico del algoritmo solo."
         ),
-        "escalas": [_medir(n) for n in escalas],
+        "escalas": [_medir(n) for n in escalas]
+        + [_heterogenea(n) for n in escalas[:1] + escalas[-1:]],
     }
     print(json.dumps(output, indent=2, ensure_ascii=False))
     return 0

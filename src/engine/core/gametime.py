@@ -91,6 +91,21 @@ class GameClock:
             return 0
         if wall_dt < 0.0:
             raise ValueError(f"wall_dt={wall_dt}: el tiempo de pared no retrocede")
+        # **F3.** La misma guarda que la de arriba, que faltaba. Con `scale < 0`
+        # el acumulador se hace negativo, `int()` trunca hacia cero y `advance`
+        # devuelve pasos **negativos**: medido con escala −1 y 120 frames, pasos
+        # min/max −1/−1, suma −120 y `sim_frame = −90`, con `dropped_steps` a 0 y
+        # **cero pasos realmente corridos**. O sea una congelación silenciosa con
+        # el contador de simulación retrocediendo.
+        #
+        # Se rechaza en vez de saturarse a 0 porque «tiempo hacia atrás» no es un
+        # modo del motor: `pause()` y `scale = 0` ya expresan «no avanzar», y una
+        # escala negativa solo puede venir de un cálculo equivocado.
+        if self.scale < 0.0:
+            raise ValueError(
+                f"scale={self.scale}: la escala de tiempo no puede ser negativa. "
+                "Para detener la simulación, usa `pause()` o `scale = 0`"
+            )
         self._acc += wall_dt * self.scale
         steps = int(self._acc / self.fixed_dt)
         if steps > MAX_STEPS:

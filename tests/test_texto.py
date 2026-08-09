@@ -189,9 +189,9 @@ class TestGeometriaDeLaFuente:
             _componer_hud(h, 123456, 1.07, agentes)
             px, py, pw, ph = h.paneles[0]
             for x, y, texto in h.etiquetas:
-                derecha = x + len(texto) * HUD_AVANCE * h.px_em
-                assert derecha <= px + pw + 1e-9, (
-                    f"con {agentes} agentes, {texto!r} llega a {derecha:.2f} px y el panel "
+                right = x + len(texto) * HUD_AVANCE * h.px_em
+                assert right <= px + pw + 1e-9, (
+                    f"con {agentes} agentes, {texto!r} llega a {right:.2f} px y el panel "
                     f"acaba en {px + pw:.2f}"
                 )
                 assert y + h.px_em * HUD_INTERLINEA <= py + ph + 1e-9
@@ -572,7 +572,7 @@ class TestCriterioAConGpu:
             label="texto-prof",
         )
 
-        def dibujar(px: int, emitir) -> tuple[np.ndarray, int]:
+        def draw(px: int, emitir) -> tuple[np.ndarray, int]:
             ov.px_em = px
             img, draws = None, 0
             for _ in range(4):
@@ -594,14 +594,14 @@ class TestCriterioAConGpu:
                 img, draws = destino.read().copy(), frame.draws
             return img, draws
 
-        return engine, overlays, dibujar
+        return engine, overlays, draw
 
     def test_el_texto_sano_pasa_las_tres_clausulas(self) -> None:
         f = Fuente()
-        engine, _, dibujar = self._arnes()
+        engine, _, draw = self._arnes()
         try:
             for px in self.CUERPOS:
-                img, _ = dibujar(px, lambda ov: ov.label(self.OX, self.OY, self.TEXTO))
+                img, _ = draw(px, lambda ov: ov.label(self.OX, self.OY, self.TEXTO))
                 r = criterio_a(img, self.TEXTO, f, origen_px=(self.OX, self.OY), px_em=px)
                 assert r["a1_px"] <= 1.5, f"A1 {r['a1_px']:.3f} px a {px} px/em"
                 assert r["a2_ok"], f"A2 {r['a2_manchas']}/{r['a2_esperadas']} a {px} px/em"
@@ -616,11 +616,11 @@ class TestCriterioAConGpu:
         A1 da cociente 1,00× y A2 sale 9/9 en los tres cuerpos. Sin A3 el
         criterio no podía fallar ante un glifo equivocado."""
         f = Fuente()
-        engine, _, dibujar = self._arnes()
+        engine, _, draw = self._arnes()
         try:
             for px in self.CUERPOS:
-                sana, _ = dibujar(px, lambda ov: ov.label(self.OX, self.OY, self.TEXTO))
-                mala, _ = dibujar(px, lambda ov: ov.label(self.OX, self.OY, "SIM 1.O7 MS"))
+                sana, _ = draw(px, lambda ov: ov.label(self.OX, self.OY, self.TEXTO))
+                mala, _ = draw(px, lambda ov: ov.label(self.OX, self.OY, "SIM 1.O7 MS"))
                 r0 = criterio_a(sana, self.TEXTO, f, origen_px=(self.OX, self.OY), px_em=px)
                 r1 = criterio_a(mala, self.TEXTO, f, origen_px=(self.OX, self.OY), px_em=px)
                 assert r1["a1_px"] == pytest.approx(r0["a1_px"], rel=0.02), "A1 no debería verlo"
@@ -637,7 +637,7 @@ class TestCriterioAConGpu:
         A hueco negativo el estadístico deja de ser monótono, así que A2 vale
         como control de fusión y no como medida continua de apretado."""
         f = Fuente()
-        engine, _, dibujar = self._arnes()
+        engine, _, draw = self._arnes()
 
         def apretado(k: float):
             return lambda ov: [
@@ -647,8 +647,8 @@ class TestCriterioAConGpu:
             ]
 
         try:
-            sana, _ = dibujar(16, apretado(1.0))
-            rota, _ = dibujar(16, apretado(0.78))
+            sana, _ = draw(16, apretado(1.0))
+            rota, _ = draw(16, apretado(0.78))
             f_ = f
             assert criterio_a(sana, self.TEXTO, f_, origen_px=(self.OX, self.OY), px_em=16)["a2_ok"]
             r = criterio_a(rota, self.TEXTO, f_, origen_px=(self.OX, self.OY), px_em=16)
@@ -677,10 +677,10 @@ class TestCriterioAConGpu:
             return original(self_, celda_px, **kw)
 
         monkeypatch.setattr(Fuente, "construir_atlas", contando)
-        engine, overlays, dibujar = self._arnes()
+        engine, overlays, draw = self._arnes()
         try:
             for px in self.CUERPOS:
-                _, draws = dibujar(px, lambda ov: ov.label(self.OX, self.OY, self.TEXTO))
+                _, draws = draw(px, lambda ov: ov.label(self.OX, self.OY, self.TEXTO))
                 assert draws == 1, f"{draws} draws a {px} px/em"
             ov = overlays[24]
             assert len(llamadas) == 1, f"{len(llamadas)} atlas construidos: {llamadas}"

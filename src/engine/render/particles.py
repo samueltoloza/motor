@@ -281,6 +281,7 @@ class ParticleFeature(RenderFeature):
         "_pipe_reiniciar",
         "_pipe_simular",
         "_pos",
+        "_readback_base",
         "_sim_ub",
         "_uniformes",
         "_vel",
@@ -292,7 +293,6 @@ class ParticleFeature(RenderFeature):
         "initial_life",
         "initial_speed",
         "origin",
-        "readback_bytes",
     )
 
     def __init__(
@@ -326,9 +326,10 @@ class ParticleFeature(RenderFeature):
         self._gotas = 0.0
         #: Paso de simulación del frame. Lo pone el juego antes de `step`.
         self.dt = 1.0 / 60.0
-        #: El estadístico de C15. Cero, y publicado para que deje de serlo si
-        #: alguien mete un readback.
-        self.readback_bytes = 0
+        #: Lo que el adaptador ya había leído antes de existir esta feature: el
+        #: arranque del motor sí hace readbacks (cargar assets), y C15 prohíbe el
+        #: readback **por frame**, no leer nunca. `readback_bytes` resta esto.
+        self._readback_base = int(getattr(gfx, "readback_bytes", 0))
         self._estilo = np.array([size, color[0], color[1], color[2]], dtype=np.float32)
         # 12 floats: dt, gravedad, a_emitir(u32 vista como f32), cursor,
         # origin(4), vida, velocidad, capacidad, seed. Se arma como bytes
@@ -353,7 +354,7 @@ class ParticleFeature(RenderFeature):
     def capacity(self) -> int:
         return self._capacidad
 
-    def set_camera(self, view_proj: np.ndarray, eye, derecha, arriba) -> None:
+    def set_camera(self, view_proj: np.ndarray, eye, right, up) -> None:
         """La matriz y los tres vectores que el billboard necesita.
 
         `derecha` y `arriba` son los ejes de la cámara en mundo. Se pasan en vez
@@ -363,8 +364,8 @@ class ParticleFeature(RenderFeature):
         """
         self._camara[:16] = np.asarray(view_proj, dtype=np.float32).reshape(16)
         self._camara[16:19] = np.asarray(eye, dtype=np.float32)[:3]
-        self._camara[20:23] = np.asarray(derecha, dtype=np.float32)[:3]
-        self._camara[24:27] = np.asarray(arriba, dtype=np.float32)[:3]
+        self._camara[20:23] = np.asarray(right, dtype=np.float32)[:3]
+        self._camara[24:27] = np.asarray(up, dtype=np.float32)[:3]
 
     def build(self, world: World, destination: RenderDestination) -> None:
         gfx = self._gfx
@@ -556,16 +557,34 @@ class ParticleFeature(RenderFeature):
         render_pass.set_bind_group(0, self._bind_dibujo)
         render_pass.draw_indirect(self._args)
 
+    @property
+    def readback_bytes(self) -> int:
+        """Bytes traídos de la GPU desde que existe esta feature. **El criterio.**
+
+        Sale del contador de la RHI (**X2**) menos el que hubiera al construirse,
+        para que mida lo de esta escena y no lo del arranque del motor —que sí
+        lee, y con razón: C15 prohíbe el readback **por frame**, no cargar un
+        asset—. Si el adaptador no lo publica —un doble de test—, vale 0.
+        """
+        return int(getattr(self._gfx, "readback_bytes", 0)) - self._readback_base
+
     def alive_reading_gpu(self) -> int:
         """**Solo para tests y bancos.** Lee el contador. NO llamar por frame.
 
         Existe porque C15 necesita comprobar que el sistema simula de verdad, y
-        eso no se puede verificar sin mirar el número alguna vez. Suma a
-        `readback_bytes` a propósito: si aparece en un camino de frame, el
-        contador del criterio deja de valer cero y el sabotaje se delata solo.
+        eso no se puede verificar sin mirar el número alguna vez. Se cuenta a
+        propósito: si aparece en un camino de frame, el contador del criterio
+        deja de valer cero y el sabotaje se delata solo.
+
+        **X2.** Ya no se suma aquí: lo cuenta `read_buffer` en la RHI. Contarlo
+        en este método era contar **llamadas a este método**, así que cualquier
+        otro readback quedaba fuera del criterio — medido, un `read_buffer` de
+        16 B metido en `extract` dejaba `readback_bytes = 0` con la suite en
+        verde y un +86 % de coste. `readback_bytes` sigue publicándose aquí
+        porque es donde C15 lo lee, pero ahora es una **vista del contador de la
+        RHI** y no un apunte propio.
         """
         datos = self._gfx.read_buffer(self._args, size=ARGS_BYTES)
-        self.readback_bytes += ARGS_BYTES
         return int(np.frombuffer(datos, dtype=np.uint32)[1])
 
 

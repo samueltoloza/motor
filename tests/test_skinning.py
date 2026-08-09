@@ -34,7 +34,7 @@ from engine.assets.skeleton import (
     sample_clip,
     skin_matrices,
 )
-from engine.render.skinning import SkinningCompute, skin_cpu
+from engine.render.skinning import SkinningCompute, normal_matrices, skin_cpu
 from engine.render.vertex import VERTEX_FLOATS
 
 #: La puerta del criterio, relativa a la diagonal de la caja envolvente.
@@ -299,3 +299,129 @@ class TestLayout:
         i = skel.names.index("brazo")
         angulo = 2.0 * math.degrees(math.acos(min(1.0, abs(float(r[i][3])))))
         assert angulo == pytest.approx(180.0, abs=0.01)
+
+
+def _hueso_escalado(sx: float, sy: float, sz: float, grados: float) -> np.ndarray:
+    """Un solo hueso `diag(s) @ Rz(θ)`, en fila-mayor y como `(1,4,4)`.
+
+    Sin pasar por el importador: el punto de este banco es que C14 **nunca ha
+    ejercido escala** —`tests/test_skinning.py` mencionaba «escala» cero veces—
+    y montarlo con el glb del banco enterraría el caso bajo el importador.
+    """
+    c, s = math.cos(math.radians(grados)), math.sin(math.radians(grados))
+    rz = np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    m = np.eye(4, dtype=np.float64)
+    m[:3, :3] = np.diag([sx, sy, sz]) @ rz
+    return m[None, :, :].astype(np.float32)
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestG1:
+    """**G1.** La normal se transformaba con la matriz del vértice.
+
+    Con huesos rígidos es correcto, y todo lo que C14 animaba lo era. Con escala
+    no lo es, y lo grave no era el error sino que **el oráculo repetía el mismo**:
+    `skin_cpu` y el WGSL coincidían a `2,98e-8` contra una puerta de 1e-4, y los
+    dos estaban a **60,945°** de la respuesta correcta. Dos implementaciones del
+    mismo error se confirman entre sí.
+    """
+
+    def _malla(self, normal) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        bind = np.zeros((1, VERTEX_FLOATS), dtype=np.float32)
+        bind[0, 0:3] = (1.0, 0.0, 0.0)
+        bind[0, 3:6] = normal
+        huesos = np.zeros((1, 4), dtype=np.int64)
+        pesos = np.zeros((1, 4), dtype=np.float32)
+        pesos[0, 0] = 1.0
+        return bind, huesos, pesos
+
+    def _correcta(self, normal, m) -> np.ndarray:
+        """El oráculo, con `np.linalg.inv` y sin tocar el motor."""
+        lineal = m[0, :3, :3].astype(np.float64)
+        n = np.asarray(normal, dtype=np.float64) @ np.linalg.inv(lineal).T
+        return n / np.linalg.norm(n)
+
+    def test_la_cpu_da_la_normal_correcta_con_un_hueso_escalado(self) -> None:
+        """El caso exacto del informe: `diag(1,4,1) @ Rz(30°)`, n=(0, 0.6, 0.8).
+
+        Antes: `[-0.4743, 0.8216, 0.3162]`. Correcta: `[-0.0921, 0.1596,
+        0.9829]`. 60,945° entre las dos, con la puerta de C14 en verde.
+        """
+        normal = (0.0, 0.6, 0.8)
+        m = _hueso_escalado(1.0, 4.0, 1.0, 30.0)
+        bind, huesos, pesos = self._malla(normal)
+        salida = skin_cpu(bind, huesos, pesos, m)
+        esperada = self._correcta(normal, m)
+        cos = float(np.clip(np.dot(salida[0, 3:6].astype(np.float64), esperada), -1.0, 1.0))
+        grados = math.degrees(math.acos(cos))
+        assert grados < 0.5, f"{grados:.3f}° de error: {salida[0, 3:6]} contra {esperada}"
+
+    def test_el_banco_separa_la_matriz_buena_de_la_del_vertice(self) -> None:
+        """El control. Sin él, el test de arriba lo aprobaría un hueso rígido.
+
+        Se comprueba que en ESTE caso las dos matrices dan respuestas muy
+        distintas, y de paso queda escrito el número que hace útil al caso.
+        """
+        normal = np.array([0.0, 0.6, 0.8])
+        m = _hueso_escalado(1.0, 4.0, 1.0, 30.0)
+        buena = self._correcta(normal, m)
+        mala = normal @ m[0, :3, :3].astype(np.float64)
+        mala /= np.linalg.norm(mala)
+        sep = math.degrees(math.acos(float(np.clip(np.dot(buena, mala), -1.0, 1.0))))
+        assert sep > 50.0, f"el caso solo separa {sep:.2f}°: no discrimina"
+
+    def test_la_gpu_y_la_cpu_coinciden_con_escala(self) -> None:
+        """Y las dos ramas siguen de acuerdo, ahora en la respuesta correcta.
+
+        Este assert por sí solo no vale nada —lo pasaban las dos equivocadas— y
+        por eso va acompañado del de arriba, que compara contra `np.linalg.inv`.
+        """
+        normal = (0.0, 0.6, 0.8)
+        m = _hueso_escalado(1.0, 4.0, 1.0, 30.0)
+        bind, huesos, pesos = self._malla(normal)
+        esperado = skin_cpu(bind, huesos, pesos, m)
+
+        class _Piel:
+            joints = np.zeros((1, 4), dtype=np.uint16)
+            weights = pesos
+
+        engine = _motor()
+        try:
+            medido = _gpu(engine, bind, _Piel(), _Skel(1), m)
+        finally:
+            engine.close()
+        assert medido[0, 3:6] == pytest.approx(esperado[0, 3:6], abs=1e-5)
+        esperada = self._correcta(normal, m)
+        cos = float(np.clip(np.dot(medido[0, 3:6].astype(np.float64), esperada), -1.0, 1.0))
+        assert math.degrees(math.acos(cos)) < 0.5
+
+    def test_un_hueso_rigido_no_cambia_de_matriz(self) -> None:
+        """La no-regresión: con rotación pura la inversa traspuesta ES la misma
+        matriz, así que todo lo que C14 ya medía tiene que salir idéntico."""
+        m = _hueso_escalado(1.0, 1.0, 1.0, 37.0)
+        assert normal_matrices(m)[0, :3, :3] == pytest.approx(m[0, :3, :3], abs=1e-6)
+
+    def test_un_hueso_singular_avisa_en_vez_de_reventar(self, caplog) -> None:
+        """Escala 0 en un eje —un miembro colapsado— es un dato que llega.
+
+        El docstring del módulo prometía este aviso desde la Fase 11 y `_log` no
+        se usaba en las 347 líneas del fichero. Ahora se emite donde de verdad
+        hay que decidir algo, y la alternativa —un `LinAlgError` a mitad de
+        frame— habría sido peor que la normal sin corregir.
+        """
+        import logging
+
+        m = _hueso_escalado(1.0, 0.0, 1.0, 30.0)
+        with caplog.at_level(logging.WARNING):
+            out = normal_matrices(m)
+        assert "singular" in caplog.text, f"ningún aviso: {caplog.text!r}"
+        assert np.isfinite(out).all()
+        assert out[0, :3, :3] == pytest.approx(m[0, :3, :3], abs=1e-6)
+
+
+class _Skel:
+    """Lo mínimo que `SkinningCompute` mira de un esqueleto: `n_joints`."""
+
+    def __init__(self, n: int) -> None:
+        self.n_joints = n

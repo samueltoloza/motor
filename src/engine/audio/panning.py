@@ -54,7 +54,7 @@ def ganancias_lineales(azimut_grados):
     return 1.0 - t, t
 
 
-def azimut_de_ganancias(izquierda, derecha):
+def azimut_de_ganancias(izquierda, right):
     """Decodificador **derivado de la ley**, no ajustado a ella.
 
     De `L = cos(φ)` y `R = sin(φ)` sale `φ = atan2(R, L)` sin más álgebra, y de
@@ -62,7 +62,7 @@ def azimut_de_ganancias(izquierda, derecha):
     decodificador con constantes de ajuste sería un segundo modelo, y dos
     modelos que se persiguen siempre acaban coincidiendo.
     """
-    phi = np.arctan2(np.asarray(derecha, dtype=np.float64), np.asarray(izquierda, dtype=np.float64))
+    phi = np.arctan2(np.asarray(right, dtype=np.float64), np.asarray(izquierda, dtype=np.float64))
     t = phi / (np.pi / 2.0)
     return AZIMUT_MIN + t * (AZIMUT_MAX - AZIMUT_MIN)
 
@@ -82,9 +82,9 @@ def azimut_de_bloque(bloque: np.ndarray) -> float:
     return float(azimut_de_ganancias(rms[0], rms[1]))
 
 
-def potencia_db(izquierda, derecha) -> np.ndarray:
+def potencia_db(izquierda, right) -> np.ndarray:
     """Potencia total en dB. Constante = 0 dB para la ley sana, por definición."""
-    p = np.asarray(izquierda, dtype=np.float64) ** 2 + np.asarray(derecha, dtype=np.float64) ** 2
+    p = np.asarray(izquierda, dtype=np.float64) ** 2 + np.asarray(right, dtype=np.float64) ** 2
     return 10.0 * np.log10(np.maximum(p, 1e-12))
 
 

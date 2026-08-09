@@ -738,6 +738,7 @@ class WgpuGraphicsContext(GraphicsContext):
         "_ts_query_set",
         "_ts_resolve_buffer",
         "_ts_staging",
+        "readback_bytes",
     )
 
     def __init__(self, window, *, prefer_high_performance: bool = True) -> None:
@@ -781,6 +782,10 @@ class WgpuGraphicsContext(GraphicsContext):
         self._bgl_cache: dict[BindGroupLayoutDesc, object] = {}
         self._frame: WgpuFrame | None = None
         self._frame_index = 0
+        #: Bytes leídos de la GPU a la CPU en toda la vida del adaptador (X2).
+        #: El criterio C15 lo quiere en cero por frame; contarlo aquí y no en el
+        #: llamante es lo que impide que un readback nuevo pase invisible.
+        self.readback_bytes = 0
         self._last_stats = RhiFrameStats()
         self._timings = GpuTimings()
         self._timings_pending: deque[GpuTimings] = deque()
@@ -1425,7 +1430,21 @@ class WgpuGraphicsContext(GraphicsContext):
         return memoryview(data)
 
     def read_buffer(self, buffer, *, offset: int = 0, size: int | None = None) -> memoryview:
-        """Readback de buffer. BLOQUEANTE: tests y arranque (Constitución §5)."""
+        """Readback de buffer. BLOQUEANTE: tests y arranque (Constitución §5).
+
+        **X2.** Suma a `readback_bytes`, que es el estadístico del criterio C15.
+        Vivía en `ParticleFeature.alive_reading_gpu`, o sea **dentro del único
+        método que hace la lectura que el criterio prohíbe**: un contador así
+        solo puede detectar su propio camino, y cualquier otro readback pasa
+        invisible. Medido con una mutación de tres líneas —un `read_buffer` de
+        los 16 B de ARGS dentro de `extract`—: `pytest --hardware` daba **8
+        passed con `readback_bytes = 0`**, y el coste real era **+86 %, +61 % y
+        +69 %** en tres pares A/B interleavados (2,03/2,06/1,96 ms contra
+        3,77/3,32/3,31). El criterio se quedaba en verde con la regresión dentro.
+
+        Aquí abajo no puede escapar ninguno: es el único sitio de la RHI por el
+        que sale un buffer hacia la CPU.
+        """
         self._check_open()
         total = buffer.size
         if size is None:
@@ -1446,6 +1465,7 @@ class WgpuGraphicsContext(GraphicsContext):
             raise RhiValidationError(
                 "read_buffer exige que el buffer se creara con BufferUsage.COPY_SRC"
             )
+        self.readback_bytes += size
         return memoryview(self._queue.read_buffer(buffer.native, buffer_offset=offset, size=size))
 
     def read_texture_region(

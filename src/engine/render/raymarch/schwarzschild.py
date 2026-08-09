@@ -431,16 +431,16 @@ class SchwarzschildUniform:
         )
         fwd = -pos / np.linalg.norm(pos)
         arriba_mundo = np.array([0.0, 1.0, 0.0])
-        derecha = np.cross(arriba_mundo, fwd)
-        derecha /= np.linalg.norm(derecha)
-        arriba = np.cross(fwd, derecha)
+        right = np.cross(arriba_mundo, fwd)
+        right /= np.linalg.norm(right)
+        up = np.cross(fwd, right)
 
         d = self.datos
         d[0:3] = pos
         d[3] = RS
-        d[4:7] = derecha * FOV_ESCALA
+        d[4:7] = right * FOV_ESCALA
         d[7] = aspecto
-        d[8:11] = arriba * FOV_ESCALA
+        d[8:11] = up * FOV_ESCALA
         # JITTER SUBPÍXEL. Se aplica desplazando el eje de vista, no tocando el
         # shader: el plano de imagen es `fwd + right·uv.x + up·uv.y`, así que
         # sumarle una fracción del paso de píxel desplaza la imagen entera esa
@@ -452,8 +452,8 @@ class SchwarzschildUniform:
             paso_y = 2.0 / max(alto_px, 1)
             fwd = (
                 fwd
-                + derecha * (jitter[0] * paso_x * FOV_ESCALA)
-                + arriba * (jitter[1] * paso_y * FOV_ESCALA)
+                + right * (jitter[0] * paso_x * FOV_ESCALA)
+                + up * (jitter[1] * paso_y * FOV_ESCALA)
             )
             fwd = fwd / np.linalg.norm(fwd)
         d[12:15] = fwd

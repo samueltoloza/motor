@@ -64,7 +64,12 @@ from engine.render.shadow import (
     light_view_proj,
     shadow_wgsl,
 )
-from engine.render.skinning import SkinningCompute, SkinningFeature, skin_cpu
+from engine.render.skinning import (
+    SkinningCompute,
+    SkinningFeature,
+    normal_matrices,
+    skin_cpu,
+)
 from engine.render.texto import TextOverlayFeature
 from engine.render.transform import DEFAULT_SCALE, IDENTITY
 from engine.render.vertex import (
@@ -131,6 +136,7 @@ __all__ = [
     "look_at",
     "look_to",
     "needs_manual_encode",
+    "normal_matrices",
     "orthographic",
     "perspective",
     "reference_for",

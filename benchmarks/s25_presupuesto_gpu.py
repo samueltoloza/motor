@@ -140,7 +140,7 @@ def _correr(*, particulas: int, skinning: bool) -> dict:
 
 def _pareado(particulas: int) -> dict:
     """Control (sin cargas) contra cargado, alternando el orden por ronda."""
-    base, cargado = [], []
+    base, loaded = [], []
     detalle_base = detalle_carga = None
     for ronda in range(RONDAS):
         if ronda % 2 == 0:
@@ -150,10 +150,10 @@ def _pareado(particulas: int) -> dict:
             b = _correr(particulas=particulas, skinning=True)
             a = _correr(particulas=0, skinning=False)
         base.append(a["gpu_total_p50_ms"])
-        cargado.append(b["gpu_total_p50_ms"])
+        loaded.append(b["gpu_total_p50_ms"])
         detalle_base, detalle_carga = a, b
     p_base = statistics.median(base)
-    p_carga = statistics.median(cargado)
+    p_carga = statistics.median(loaded)
     return {
         "control_sin_cargas": detalle_base,
         "con_particulas_y_skinning": detalle_carga,
@@ -163,7 +163,7 @@ def _pareado(particulas: int) -> dict:
         "puerta_c16": FACTOR_C16,
         "cumple_c16": bool(p_carga <= FACTOR_C16 * p_base),
         "dispersion_base_min_max_ms": [round(min(base), 4), round(max(base), 4)],
-        "dispersion_cargado_min_max_ms": [round(min(cargado), 4), round(max(cargado), 4)],
+        "dispersion_cargado_min_max_ms": [round(min(loaded), 4), round(max(loaded), 4)],
         "rondas": RONDAS,
     }
 

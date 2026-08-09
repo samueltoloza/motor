@@ -26,12 +26,19 @@ un juego que sí las use:
 
 | ruta | antes | ahora | |
 |---|---|---|---|
-| raycast, 1.000 rayos | 79,30 ms | 0,694 ms | 114,2× (a C) |
+| raycast, 1.000 rayos | 79,30 ms | ver `s23_raycast` | a C |
 | animación, 100 personajes de 30 huesos | 14,48 ms | 1,24 ms | 11,6× (vectorizado) |
 
 Se citan aquí porque un techo publicado sobre un slice que no las ejercita
 diría muy poco de un juego que sí; el número de arriba es el del slice, y estos
 dos son los de las rutas que el slice no toca.
+
+**El «0,694 ms / 114,2×» que había en esta celda se ha retirado (R-c).** No lo
+producía ningún banco del repositorio: salía de un script suelto, de una sola
+corrida y sin banda, y el script se borró. El número no era falso —cae en la
+dispersión de tres corridas ociosas— pero un número sin su configuración no es
+citable. `benchmarks/s23_raycast.py` lo mide ahora con su dispersión, y ahí es
+donde hay que ir a buscarlo en vez de copiarlo a una tabla de otro banco.
 
 Uso: `.venv\\Scripts\\python.exe -m benchmarks.s27_barrido_escala [escalas...]`
 """

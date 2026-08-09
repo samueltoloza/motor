@@ -50,7 +50,7 @@ from engine.render.raymarch import WGSL_FS, RaymarchBlit, RaymarchFeature, Schwa
 from engine.rhi import TextureFormat
 from engine.serial import checksum, load, save
 from engine.ui import Ui, Widget
-from engine.ui import dibujar as dibujar_ui
+from engine.ui import draw as dibujar_ui
 
 
 @component
@@ -373,12 +373,12 @@ class Slice:
             position = self.posicion_de(engine.world, self.seleccion)
             if position is not None:
                 frente = -ojo / max(float(np.linalg.norm(ojo)), 1e-6)
-                derecha = np.cross(np.array([0.0, 1.0, 0.0], dtype=np.float32), frente)
-                derecha /= max(float(np.linalg.norm(derecha)), 1e-6)
+                right = np.cross(np.array([0.0, 1.0, 0.0], dtype=np.float32), frente)
+                right /= max(float(np.linalg.norm(right)), 1e-6)
                 relativo = position - ojo
                 relativo /= max(float(np.linalg.norm(relativo)), 1e-6)
                 azimut = float(
-                    np.degrees(np.arcsin(np.clip(float(np.dot(relativo, derecha)), -1.0, 1.0)))
+                    np.degrees(np.arcsin(np.clip(float(np.dot(relativo, right)), -1.0, 1.0)))
                 )
         self.voz.azimut = azimut
         # Se alimenta hasta llenar: si el consumidor va por detrás, `push`

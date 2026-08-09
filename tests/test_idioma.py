@@ -44,6 +44,19 @@ RAIZ = pathlib.Path(__file__).resolve().parent.parent
 
 #: Raíces castellanas que delatan un identificador. No pretende ser el idioma
 #: entero: son las que este proyecto usa de verdad, sacadas de auditar el árbol.
+#:
+#: **X4.** La limitación está declarada en el docstring de este módulo, y el
+#: refutador la cuantificó: roto a propósito, `_masa_nueva = 1` en
+#: `physics/motion.py` **pasaba** la puerta y `_semilla_nueva = 1` fallaba. De
+#: los 35 identificadores castellanos no cazados en 19 ficheros, **15 ficheros
+#: ya estaban en DEUDA** —`particles.py` con 5 entradas, `skinning.py`,
+#: `formato.py`, `grid.py`—, así que el conjunto que la puerta daba por limpio
+#: llevando castellano eran **4 identificadores en 4 ficheros**: `cargado`,
+#: `masa`, `arriba` y `dibujar`. Están añadidos abajo.
+#:
+#: Sigue siendo una lista, y eso no se arregla añadiendo palabras: lo que hace
+#: útil a esta puerta es el trinquete, que sí funciona (la deuda listada no
+#: crece). Lo que se cierra aquí es el agujero medido, no la categoría.
 RAICES = {
     "accion",
     "activo",
@@ -52,20 +65,24 @@ RAICES = {
     "ancho",
     "anillo",
     "azimut",
+    "arriba",
     "bloque",
     "bloques",
     "boton",
     "botones",
     "cambios",
     "campo",
+    "cargado",
     "campos",
     "canal",
     "canales",
     "capacidad",
     "carga",
+    "dibujar",
     "celda",
     "celdas",
     "ciclo",
+    "masa",
     "cocinado",
     "colocar",
     "columna",
@@ -200,7 +217,6 @@ DEUDA: dict[str, list[str]] = {
         "azimut",
         "bloque",
         "bloques_mezclados",
-        "derecha",
         "ganancia",
         "ganancias",
         "indice",
@@ -220,7 +236,6 @@ DEUDA: dict[str, list[str]] = {
         "azimut_de_ganancias",
         "azimut_grados",
         "bloque",
-        "derecha",
         "ganancias",
         "ganancias_lineales",
     ],
@@ -315,7 +330,6 @@ DEUDA: dict[str, list[str]] = {
         "_capacidad",
         "_layout_dibujo",
         "_pipe_dibujo",
-        "derecha",
     ],
     "src/engine/render/post.py": ["salida"],
     "src/engine/render/raymarch/acumulador.py": ["indice", "muestras"],
@@ -323,7 +337,6 @@ DEUDA: dict[str, list[str]] = {
         "alto_px",
         "ancho_px",
         "arriba_mundo",
-        "derecha",
         "distancia",
     ],
     "src/engine/render/skinning.py": ["_pesos", "crudo"],

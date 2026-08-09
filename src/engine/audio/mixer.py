@@ -245,9 +245,9 @@ class Mixer:
                 ganancia *= self.listener.gain_of(voz.world_pos)
                 azimut = self.listener.azimuth_of(voz.world_pos)
             mono = voz.leer(self._bloque) * np.float32(ganancia)
-            izquierda, derecha = self._ley(azimut)
+            izquierda, right = self._ley(azimut)
             self._salida[:, 0] += mono * np.float32(izquierda)
-            self._salida[:, 1] += mono * np.float32(derecha)
+            self._salida[:, 1] += mono * np.float32(right)
         self.bloques_mezclados += 1
         return self._salida
 

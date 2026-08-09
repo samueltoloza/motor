@@ -181,14 +181,14 @@ def correr(ruta: str = "c5-conductual.mw") -> dict:
     # Restaura el mundo Y el contador de frames. El brazo de abajo conserva el
     # camino de antes —`load()` a pelo— para que la mejora siga siendo medible
     # y no solo afirmable.
-    cargado = _motor()
-    cargado.start(scene=lambda w: None)
-    cargado.load_game(ruta)
-    assert checksum(cargado.world) == huella_guardado, "el estado ECS cargado ya difiere"
-    _simular(cargado, FRAMES_DESPUES)
-    sucio = _huella_conductual(cargado.world)
-    checksum_sucio = checksum(cargado.world)
-    cargado.close()
+    loaded = _motor()
+    loaded.start(scene=lambda w: None)
+    loaded.load_game(ruta)
+    assert checksum(loaded.world) == huella_guardado, "el estado ECS cargado ya difiere"
+    _simular(loaded, FRAMES_DESPUES)
+    sucio = _huella_conductual(loaded.world)
+    checksum_sucio = checksum(loaded.world)
+    loaded.close()
 
     # --- brazo SIN RELOJ: el camino de antes, para medir lo que costaba ----
     # `asignar_objetivos` reconstruye la rejilla cada N frames con

@@ -63,6 +63,10 @@ class _Piece:
     array: np.ndarray | None = None
     owner: object | None = None
     attr: str = ""
+    #: Dtype con el que se declaró el atributo (**F4**). `restore` reconstruye
+    #: con este y no con el tipo del valor vivo: el estado presente no puede
+    #: votar sobre el tipo que tenía el dato guardado.
+    dtype: object = None
 
 
 @dataclass(slots=True)
@@ -93,12 +97,34 @@ class ModuleScratch:
         self.pieces[name] = _Piece("array", array=arr)
         return arr
 
+    #: Tipos que `field` admite. **F4.** No los validaba, y un atributo `None` u
+    #: otro objeto cualquiera daba `dtype=object`: `save()` devolvía éxito y
+    #: escribía en la partida la **cola de un puntero del proceso**
+    #: (`...400b7beff97f0000`). Al cargar, el `ValueError` de numpy se
+    #: reetiquetaba en `formato.py` como «fichero W03 truncado en el scratch»,
+    #: con el fichero intacto: el diagnóstico mandaba al sitio equivocado.
+    #:
+    #: `str` **sí** se admite: da `dtype='<U4'` y la ida y vuelta por fichero es
+    #: correcta (medida: 'hola' → 'XXXX' → 'hola'). Una lista ya fallaba
+    #: ruidosamente en `snapshot`.
+    _TIPOS = (bool, int, float, str, np.bool_, np.integer, np.floating, np.str_)
+
     def field(self, name: str, owner: object, attr: str) -> None:
         """Declara un atributo suelto (un contador, una bandera)."""
         self._check(name)
         if not hasattr(owner, attr):
             raise AttributeError(f"{self.module}.{name}: {owner!r} no tiene {attr!r}")
-        self.pieces[name] = _Piece("field", owner=owner, attr=attr)
+        valor = getattr(owner, attr)
+        if not isinstance(valor, self._TIPOS):
+            raise TypeError(
+                f"{self.module}.{name}: {attr!r} vale {valor!r} ({type(valor).__name__}), "
+                f"y el scratch solo guarda escalares "
+                f"({', '.join(x.__name__ for x in (bool, int, float, str))}). "
+                "Un objeto se serializa como dtype `object`, que escribe un puntero "
+                "del proceso en la partida y al cargar se diagnostica como fichero "
+                "truncado"
+            )
+        self.pieces[name] = _Piece("field", owner=owner, attr=attr, dtype=np.asarray(valor).dtype)
 
     def _check(self, name: str) -> None:
         if not name:
@@ -148,8 +174,16 @@ class ModuleScratch:
                 # sistemas escribiendo en el objeto anterior.
                 p.array[...] = valor
             else:
-                actual = getattr(p.owner, p.attr)
-                setattr(p.owner, p.attr, type(actual)(np.asarray(valor).reshape(-1)[0]))
+                # **F4.** Se reconstruye con el **dtype guardado** y no con
+                # `type(actual)`, el tipo del valor VIVO. Con el vivo, un
+                # `float64` de 2,5 restaurado sobre un atributo que ahora es
+                # `int` daba **2** —truncado y sin avisar—, `True` daba 1 y un 3
+                # entero daba 3.0. La partida decide qué tipo tenía el dato; el
+                # estado presente no puede votar sobre su propio pasado.
+                escalar = np.asarray(valor).reshape(-1)[0]
+                if p.dtype is not None:
+                    escalar = np.asarray(escalar).astype(p.dtype, copy=False)[()]
+                setattr(p.owner, p.attr, escalar.item() if hasattr(escalar, "item") else escalar)
 
 
 class ScratchMismatch(RuntimeError):

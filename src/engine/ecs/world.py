@@ -256,8 +256,14 @@ class CommandBuffer:
         for op in self._ops:
             if op[0] == "spawn":
                 index, _ = unpack(op[1])
-                if self._world._entity_table[index] is None:
+                # Se pregunta al registro de reservas y no a `_entity_table`
+                # (**H4**): tras un `clear()` la tabla sigue en `None` pero el
+                # índice ya volvió a la free-list, y liberarlo otra vez lo mete
+                # dos veces — que es el ABA que las generaciones existen para
+                # impedir. El registro sabe lo que la tabla no puede saber.
+                if index in self._world._reserved:
                     self._world._allocator.free(index)
+                    self._world._reserved.discard(index)
                     freed += 1
         self._ops.clear()
         return freed
@@ -277,6 +283,7 @@ class World:
         "_entity_table",
         "_local",
         "_match_cache",
+        "_reserved",
         "_stats_skipped_commands",
         "_tables",
         "_view_classes",
@@ -290,6 +297,11 @@ class World:
         self._entity_row: list[int] = []
         self._tables: dict[frozenset[ComponentId], Table] = {}
         self._archetype_epoch = 0
+        # **H4.** Índices reservados por `CommandBuffer.spawn` y todavía sin
+        # materializar. Hace falta el registro porque una reserva es invisible:
+        # `_entity_table[i]` vale `None`, igual que un índice que nunca se pidió,
+        # así que `clear()` no podía distinguirlos y las dejaba vivas.
+        self._reserved: set[int] = set()
         # Estado POR HILO: bajo el ejecutor paralelo, un guardia global hacía
         # que la excepción de un sistema pusiera a cero la profundidad de otro
         # hilo que seguía iterando — el contador acababa en -1 (truthy) y todo
@@ -350,6 +362,7 @@ class World:
         index, _ = unpack(entity)
         self._ensure_index(index)
         self._entity_table[index] = None
+        self._reserved.add(index)
         return entity
 
     def _column_view(self, meta: ComponentMeta, table: Table, n: int):
@@ -438,6 +451,7 @@ class World:
         index, _ = unpack(entity)
         self._entity_table[index] = table
         self._entity_row[index] = row
+        self._reserved.discard(index)  # ya no es una reserva: es una entidad
 
     def spawn_batch(self, n: int, *carriers: object) -> np.ndarray:
         """Carga masiva vectorizada. Devuelve los Entity (n,) en el orden de
@@ -502,7 +516,22 @@ class World:
         for index in alive_indices:
             self._entity_table[index] = None
             self._entity_row[index] = 0
-        self._allocator.free_block(alive_indices)
+        # **H4.** Las RESERVADAS también. El bucle de arriba busca
+        # `t is not None` y una reserva tiene `None` por construcción, así que
+        # su generación nunca avanzaba: `matches()` seguía diciendo True y un
+        # `apply()` posterior al cambio de escena materializaba un fantasma de la
+        # escena anterior **dentro** de la nueva, sin lanzar. Medido: escena A
+        # reserva el índice 3, `Escena B.load(world)`, `world.apply(cb)` deja
+        # vivas `[1,2,3]` con la 3 llevando `xyz=[9,9,9]` de la escena vieja.
+        #
+        # Y además fugaban: 10/50/200 ciclos perdían 20/100/400 ranuras con la
+        # free-list a cero, porque el índice ni volvía ni se reutilizaba. El
+        # docstring de aquí dice «ninguna entidad viva»; una reservada lo estaba.
+        reservados = sorted(self._reserved)
+        for index in reservados:
+            self._entity_row[index] = 0
+        self._reserved.clear()
+        self._allocator.free_block(alive_indices + reservados)
         for table in self._tables.values():
             table.clear()
         # Sin esto, un query construido antes del `clear()` sigue apuntando a

@@ -33,6 +33,7 @@ import pytest
 
 from engine.assets.formats import AssetError
 from engine.assets.skeleton import (
+    INFLUENCES,
     SkeletonAsset,
     global_poses,
     import_skeleton,
@@ -273,23 +274,31 @@ class TestJerarquia:
         assert error == pytest.approx(3.0, abs=1e-5), f"separación {error}"
 
     def test_un_ciclo_en_la_jerarquia_se_rechaza(self) -> None:
-        """Colgarse sería el otro final posible, y es el peor."""
-        skel = SkeletonAsset(
-            names=("a", "b"),
-            parents=np.array([1, 0], dtype=np.int32),
-            rest_t=np.zeros((2, 3), dtype=np.float32),
-            rest_r=np.tile(T.IDENTITY, (2, 1)),
-            rest_s=np.ones((2, 3), dtype=np.float32),
-            joints=np.array([0], dtype=np.int32),
-            inverse_bind=np.tile(np.eye(4, dtype=np.float32), (1, 1, 1)),
-        )
-        # `global_poses` no puede detectarlo —confía en el invariante— así que
-        # la guarda vive en la importación. Aquí se comprueba el importador.
+        """Colgarse sería el otro final posible, y es el peor.
+
+        **Cambiado por H1.** Antes este test construía el asset con el ciclo
+        dentro y comprobaba solo el importador, porque «`global_poses` no puede
+        detectarlo — confía en el invariante». Desde que los niveles se derivan
+        en `__post_init__`, el orden topológico se comprueba **al construir**: un
+        `SkeletonAsset` con un ciclo ya no existe, y el invariante en el que
+        `global_poses` confía deja de ser una convención.
+        """
+        with pytest.raises(AssetError, match="orden topológico"):
+            SkeletonAsset(
+                names=("a", "b"),
+                parents=np.array([1, 0], dtype=np.int32),
+                rest_t=np.zeros((2, 3), dtype=np.float32),
+                rest_r=np.tile(T.IDENTITY, (2, 1)),
+                rest_s=np.ones((2, 3), dtype=np.float32),
+                joints=np.array([0], dtype=np.int32),
+                inverse_bind=np.tile(np.eye(4, dtype=np.float32), (1, 1, 1)),
+            )
+        # Y el importador sigue teniendo la suya, que es la que da el mensaje
+        # bueno cuando el ciclo viene de un fichero.
         from engine.assets.skeleton import _topological_order
 
         with pytest.raises(AssetError, match="ciclo"):
             _topological_order([1, 0])
-        assert skel.n_nodes == 2
 
     def test_dos_padres_para_un_nodo_se_rechazan(self) -> None:
         glb, _ = make_glb_skinned()
@@ -539,3 +548,314 @@ class TestUnFuenteDosCocinados:
                 server.load("figura.glb", kind="animacion")
         finally:
             server.stop()
+
+
+class TestH1:
+    """**H1.** `levels=()` no componía con el padre y no lo decía.
+
+    `global_poses` hacía `skel.levels or ((0, n),)`: con el default de la
+    dataclass eso compone TODO como un solo nivel, que es exactamente no
+    componer, y devuelve las matrices **locales** en silencio.
+
+    Estaba muerto —los dos constructores del motor pasan `levels`— pero
+    `SkeletonAsset` está en `__all__` y el campo tiene default. Medido sobre una
+    cadena de tres huesos con la raíz girada 90° en Z: con niveles
+    `[[0,0,0], [-0,10,0], [-5,10,0]]`; con `levels=()`,
+    `[[0,0,0], [10,0,0], [0,5,0]]` — desviación **7,071069240570068** y error
+    máximo de matriz **10,0**.
+
+    El arreglo no es que el fallback componga: es que **no haya fallback**. Los
+    niveles se derivan de `parents` en `__post_init__`.
+    """
+
+    def _cadena(self, *, levels=None):
+        """Raíz girada 90° en Z, y dos hijos desplazados en +X."""
+        kw = {} if levels is None else {"levels": levels}
+        return SkeletonAsset(
+            names=("raiz", "medio", "punta"),
+            parents=np.array([-1, 0, 1], dtype=np.int32),
+            rest_t=np.array([[0, 0, 0], [10, 0, 0], [5, 0, 0]], dtype=np.float32),
+            rest_r=np.stack(
+                [
+                    T.from_axis_angle([0.0, 0.0, 1.0], math.pi / 2)[0],
+                    T.IDENTITY,
+                    T.IDENTITY,
+                ]
+            ).astype(np.float32),
+            rest_s=np.ones((3, 3), dtype=np.float32),
+            joints=np.arange(3, dtype=np.int32),
+            inverse_bind=np.tile(np.eye(4, dtype=np.float32), (3, 1, 1)),
+            **kw,
+        )
+
+    def test_un_esqueleto_construido_a_mano_compone_con_el_padre(self) -> None:
+        """Sin pasar `levels`, que es lo que hace quien usa la API pública."""
+        g = global_poses(self._cadena())
+        pos = g[:, 3, :3]
+        # La raíz gira +90° en Z. El hijo a (10,0,0) local acaba en (0,10,0), y
+        # el nieto a (5,0,0) local en (0,15,0): hereda **la misma** rotación
+        # acumulada, porque el medio no aporta ninguna propia. Sin componer, los
+        # tres se quedarían en su local: (0,0,0), (10,0,0) y (5,0,0).
+        assert pos[1] == pytest.approx([0.0, 10.0, 0.0], abs=1e-4)
+        assert pos[2] == pytest.approx([0.0, 15.0, 0.0], abs=1e-4)
+
+    def test_los_niveles_derivados_son_los_del_importador(self) -> None:
+        """Derivar y recibir tienen que dar lo mismo, o hay dos verdades."""
+        from engine.assets.skeleton import _levels_from_parents
+
+        skel = self._cadena()
+        assert skel.levels == _levels_from_parents(skel.parents)
+        assert skel.levels == ((0, 1), (1, 2), (2, 3))
+
+    def test_el_banco_separa_componer_de_no_componer(self) -> None:
+        """El control: con el fallback viejo el resultado sería el LOCAL, y hay
+        que comprobar que el caso elegido los distingue."""
+        skel = self._cadena()
+        locales = np.stack(
+            [
+                np.eye(4, dtype=np.float32),
+                np.eye(4, dtype=np.float32),
+                np.eye(4, dtype=np.float32),
+            ]
+        )
+        locales[:, 3, :3] = skel.rest_t
+        g = global_poses(skel)
+        desvio = float(np.linalg.norm(g[:, 3, :3] - locales[:, 3, :3]))
+        assert desvio > 5.0, f"componer y no componer solo se separan {desvio:.3f}"
+
+    def test_un_esqueleto_de_cero_nodos_no_lanza(self) -> None:
+        """Secundario de H1: `global_poses` de 0 nodos daba `IndexError`.
+
+        Un esqueleto vacío es un dato posible —un glTF sin skin— y reventar con
+        un error de indexación manda a mirar el sitio equivocado.
+        """
+        vacio = SkeletonAsset(
+            names=(),
+            parents=np.zeros(0, dtype=np.int32),
+            rest_t=np.zeros((0, 3), dtype=np.float32),
+            rest_r=np.zeros((0, 4), dtype=np.float32),
+            rest_s=np.zeros((0, 3), dtype=np.float32),
+            joints=np.zeros(0, dtype=np.int32),
+            inverse_bind=np.zeros((0, 4, 4), dtype=np.float32),
+        )
+        assert vacio.levels == ()
+        assert global_poses(vacio).shape == (0, 4, 4)
+
+    def test_el_camino_de_lote_compone_igual(self) -> None:
+        """`global_poses_many` tenía el mismo fallback y el mismo agujero."""
+        from engine.assets.skeleton import global_poses_many
+
+        skel = self._cadena()
+        uno = global_poses(skel)
+        m = global_poses_many(
+            skel,
+            np.tile(skel.rest_t, (2, 1, 1)),
+            np.tile(skel.rest_r, (2, 1, 1)),
+            np.tile(skel.rest_s, (2, 1, 1)),
+        )
+        assert m[0] == pytest.approx(uno, abs=1e-5)
+        assert m[1] == pytest.approx(uno, abs=1e-5)
+
+
+class TestH3:
+    """**H3.** El cocinado tiraba los clips y los pesos.
+
+    `import_skeleton` lee y **valida** los canales de animación y los
+    `JOINTS_0`/`WEIGHTS_0`, y el cocinador los descartaba en la asignación:
+    `esqueleto, _clips, _piel = import_skeleton(...)`. El `.mskel` salía de 616
+    bytes y `read_skeleton` devolvía 8 nodos, **0 clips y 0 pesos**. Un personaje
+    cargado por `AssetServer` se posaba en reposo y no se animaba ni se
+    deformaba.
+
+    Con el logger raíz en DEBUG durante un cocinado completo, **0 líneas**
+    mencionaban clip, anim, peso o descarte: era silencioso al 100 %. Y el
+    mensaje del commit U3 (`0ecf3e7`) decía que el importador «cocina a un
+    `.mskel`» los canales de animación, que era **factualmente falso**.
+    """
+
+    def test_el_mskel_conserva_los_clips(self, tmp_path) -> None:
+        skel, clips, skin = import_skeleton(make_glb_skinned()[0])
+        assert clips, "el glb de banco no trae clips: el test no probaría nada"
+        ruta = tmp_path / "p.mskel"
+        write_skeleton(ruta, skel, clips, skin)
+        leido = read_skeleton(ruta)
+        assert len(leido.clips) == len(clips)
+        assert leido.clips[0].name == clips[0].name
+        assert leido.clips[0].duration == pytest.approx(clips[0].duration)
+
+    def test_los_canales_vuelven_con_su_dato_exacto(self, tmp_path) -> None:
+        """Identidad, no parecido: es lo que C13 pide del importador y lo que
+        hay que exigirle también al cocinado."""
+        skel, clips, skin = import_skeleton(make_glb_skinned()[0])
+        ruta = tmp_path / "p.mskel"
+        write_skeleton(ruta, skel, clips, skin)
+        leido = read_skeleton(ruta)
+        for antes, ahora in zip(clips[0].channels, leido.clips[0].channels, strict=True):
+            assert ahora.node == antes.node
+            assert ahora.path == antes.path
+            assert ahora.interpolation == antes.interpolation
+            assert np.array_equal(ahora.times, antes.times)
+            assert np.array_equal(ahora.values, antes.values)
+
+    def test_el_mskel_conserva_los_pesos(self, tmp_path) -> None:
+        skel, clips, skin = import_skeleton(make_glb_skinned()[0])
+        assert skin is not None
+        ruta = tmp_path / "p.mskel"
+        write_skeleton(ruta, skel, clips, skin)
+        leido = read_skeleton(ruta)
+        assert leido.skin is not None, "el cocinado sigue tirando la piel"
+        assert np.array_equal(leido.skin.joints, skin.joints)
+        assert np.array_equal(leido.skin.weights, skin.weights)
+        # SIN normalizar, igual que el importador: normalizar aquí haría
+        # irreproducible el sabotaje 1 de C14.
+        assert float(leido.skin.weights[1].sum()) == pytest.approx(0.9)
+
+    def test_un_esqueleto_sin_animacion_ni_piel_sigue_cabiendo(self, tmp_path) -> None:
+        """Cero clips y cero pesos es un caso legítimo, no un fichero corto."""
+        skel, _c, _p = import_skeleton(make_glb_skinned(con_animacion=False)[0])
+        ruta = tmp_path / "q.mskel"
+        write_skeleton(ruta, skel, (), None)
+        leido = read_skeleton(ruta)
+        assert leido.clips == ()
+        assert leido.skin is None
+        assert leido.n_nodes == skel.n_nodes
+
+    def test_escribir_lo_leido_es_la_identidad(self, tmp_path) -> None:
+        """Sin esto, `write_skeleton(p, read_skeleton(p))` vaciaría el fichero:
+        los defaults de los parámetros nuevos tienen que salir del asset."""
+        skel, clips, skin = import_skeleton(make_glb_skinned()[0])
+        a, b = tmp_path / "a.mskel", tmp_path / "b.mskel"
+        write_skeleton(a, skel, clips, skin)
+        write_skeleton(b, read_skeleton(a))
+        assert a.read_bytes() == b.read_bytes()
+
+    def test_el_esqueleto_que_publica_el_servidor_se_puede_animar(self, tmp_path) -> None:
+        """El camino que estaba cerrado, y el único que el defecto rompía.
+
+        Los tests de arriba miden el FORMATO; este mide el cocinador, que era
+        quien tiraba el dato en la asignación. Sin él, la mutación
+        `esqueleto, _clips, _piel = ...` pasa el banco entero.
+        """
+        from engine.assets import AssetServer
+
+        (tmp_path / "figura.glb").write_bytes(make_glb_skinned()[0])
+        server = AssetServer(tmp_path)
+        server.start()
+        try:
+            h = server.load("figura.glb", kind="skeleton")
+            TestUnFuenteDosCocinados()._esperar(server, h)
+            assert h.ready, h.state
+            asset = h.get()
+        finally:
+            server.stop()
+        assert asset.clips, "el servidor publica un esqueleto SIN clips: no se puede animar"
+        assert asset.skin is not None, "sin pesos: no se puede deformar"
+        assert asset.skin.joints.shape[1] == INFLUENCES
+        # Y se puede posar de verdad, que es para lo que sirve: muestrear el
+        # clip a la mitad tiene que dar una pose distinta de la de reposo.
+        _tt, rr, _ss = sample_clip(asset.clips[0], asset, asset.clips[0].duration * 0.5)
+        assert not np.allclose(rr, asset.rest_r), "el clip no mueve nada"
+
+    def test_los_bytes_publicados_cuentan_el_dato_nuevo(self, tmp_path) -> None:
+        """`bytes_loaded` del servidor sale de aquí; un asset que no cuenta lo
+        que trae hace que el presupuesto de memoria mienta."""
+        skel, clips, skin = import_skeleton(make_glb_skinned()[0])
+        ruta = tmp_path / "p.mskel"
+        write_skeleton(ruta, skel, clips, skin)
+        completo = read_skeleton(ruta)
+        write_skeleton(ruta, skel, (), None)
+        pelado = read_skeleton(ruta)
+        assert completo.nbytes > pelado.nbytes
+
+
+class TestH2:
+    """**H2.** La relación 1:N no llegaba a `assets.json`.
+
+    `AssetRecord` tenía UN `kind` y UN `cooked` por fuente. Con un `.glb` que
+    produce malla **y** esqueleto, el segundo pisaba al primero en el registro;
+    al arrancar de nuevo, la poda veía huérfano el cocinado del otro tipo y lo
+    borraba, así que se re-importaba en **cada sesión**.
+
+    Medido con 6 sesiones secuenciales sobre un `.glb` que no cambia: escrituras
+    `['mesh','skel']` y luego `['mesh']` **cinco veces** — re-cocinado en 5 de 5
+    arranques posteriores. Control de un solo tipo: sesiones 2-4, **0
+    escrituras**. Coste 1,415 ms por arranque en el glb de banco.
+
+    No hay corrupción: el asset publicado es correcto siempre. Es desperdicio
+    silencioso. El test que lo rozaba sin cogerlo
+    —`test_los_dos_cocinados_son_ficheros_distintos`— mira el directorio DENTRO
+    de la misma sesión, y ahí los dos ficheros están.
+    """
+
+    def _sesion(self, tmp_path):
+        """Un `AssetServer` NUEVO sobre la misma raíz: eso es una sesión.
+
+        Reusar el servidor era el punto ciego del banco: la poda corre en
+        `start()`, así que dentro de una sesión el defecto no existe.
+
+        Devuelve `{sufijo: mtime_ns}`. **Mirar qué ficheros quedan no vale** y
+        eso costó una versión de este test: el cocinado borrado se rehace en la
+        misma sesión que lo borró, así que al final del arranque los dos están
+        ahí y el defecto pasa desapercibido — exactamente igual que en el banco
+        original. Lo que hay que medir es si se **reescribieron**.
+        """
+        from engine.assets import AssetServer
+
+        server = AssetServer(tmp_path)
+        server.start()
+        try:
+            a = server.load("figura.glb")
+            b = server.load("figura.glb", kind="skeleton")
+            TestUnFuenteDosCocinados()._esperar(server, a, b)
+            return {
+                f.suffix: f.stat().st_mtime_ns
+                for f in (tmp_path / ".motor" / "cooked").iterdir()
+                if f.is_file()
+            }
+        finally:
+            server.stop()
+
+    def test_ningun_arranque_posterior_re_cocina(self, tmp_path) -> None:
+        """Cinco sesiones sobre un `.glb` que no cambia: cero reescrituras."""
+        (tmp_path / "figura.glb").write_bytes(make_glb_skinned()[0])
+        primera = self._sesion(tmp_path)
+        assert sorted(primera) == [".mmesh", ".mskel"], sorted(primera)
+        for k in range(2, 6):
+            actual = self._sesion(tmp_path)
+            assert sorted(actual) == [".mmesh", ".mskel"], f"sesión {k}: {sorted(actual)}"
+            rehechos = [s for s, m in actual.items() if m != primera[s]]
+            assert not rehechos, f"sesión {k} re-cocinó {rehechos}: la poda los dio por huérfanos"
+
+    def test_el_registro_recuerda_un_cocinado_por_tipo(self, tmp_path) -> None:
+        """La estructura que faltaba, comprobada donde vive: en `assets.json`."""
+        import json
+
+        (tmp_path / "figura.glb").write_bytes(make_glb_skinned()[0])
+        self._sesion(tmp_path)
+        datos = json.loads((tmp_path / ".motor" / "assets.json").read_text(encoding="utf-8"))
+        registros = datos["assets"] if isinstance(datos, dict) else datos
+        fila = next(r for r in registros if r["source"].endswith("figura.glb"))
+        por_tipo = fila["cooked_by_kind"]
+        assert set(por_tipo) == {"mesh", "skeleton"}, por_tipo
+        assert por_tipo["mesh"].endswith(".mmesh")
+        assert por_tipo["skeleton"].endswith(".mskel")
+
+    def test_una_base_de_datos_vieja_no_pierde_su_cocinado(self, tmp_path) -> None:
+        """La migración: un `assets.json` sin el mapa se siembra con lo que sabe.
+
+        Sin esto, el arreglo de H2 provocaría **él mismo** un re-cocinado en el
+        primer arranque tras el cambio, que es el defecto que viene a cerrar.
+        """
+        from engine.assets.database import AssetRecord
+
+        viejo = {
+            "id": "abc",
+            "source": "figura.glb",
+            "kind": "skeleton",
+            "cooked": ".motor/cooked/abc-v1-deadbeef.mskel",
+            "hash": "deadbeef",
+        }
+        r = AssetRecord.from_json(viejo)
+        assert r.cooked_by_kind == {"skeleton": viejo["cooked"]}
+        # Y uno sin cocinado no inventa una entrada vacía.
+        assert AssetRecord.from_json({**viejo, "cooked": ""}).cooked_by_kind == {}

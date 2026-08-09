@@ -81,8 +81,9 @@ API void raycast_batch(
     int32_t cells_x, int32_t cells_z, int32_t ring,
     const int32_t *start, const int32_t *order,
     float max_distance,
-    /* Salidas, (n,) cada una. `out_cells` es el instrumento que distingue
-     * «acertó» de «acertó recorriendo la rejilla entera». */
+    /* Salidas, (n,) cada una. `out_cells` cuenta CELDAS ABIERTAS —el anillo de
+     * cada paso, no el paso— y es el instrumento que distingue «acerto» de
+     * «acerto recorriendo la rejilla entera». Ver N4 mas abajo. */
     int32_t *out_index, float *out_t, int32_t *out_cells)
 {
     (void)m; /* el rango lo garantiza la rejilla; se recibe para documentarlo */
@@ -174,7 +175,6 @@ API void raycast_batch(
              * de contacto de cualquier impacto mejor cae en una celda que el
              * DDA entra antes, y el centro de ese círculo está en su anillo. */
             if (t_enter > best_t || t_enter > max_distance) break;
-            ++visited;
 
             /* (1) El ANILLO, no la celda suelta. */
             for (int32_t az = cz - ring; az <= cz + ring; ++az) {
@@ -183,6 +183,12 @@ API void raycast_batch(
                 for (int32_t ax = cx - ring; ax <= cx + ring; ++ax) {
                     if (ax < 0 || ax >= cells_x) continue;
                     const int32_t c = row + ax;
+                    /* N4: se cuentan CELDAS ABIERTAS, no pasos del DDA. El paso
+                     * es la unica magnitud que NO depende del radio: con una
+                     * roca de r=40 entre guijarros de r=1 el anillo pasa de 9 a
+                     * 1.681 celdas por paso, el coste sube x21,8 y el contador
+                     * marcaba 12 en los dos casos, con la puerta en 180. */
+                    ++visited;
                     const int32_t from = start[c];
                     const int32_t to = start[c + 1];
                     for (int32_t k = from; k < to; ++k) {

@@ -314,7 +314,13 @@ class AssetServer:
         cooked_dir = self._db.root / COOKED_DIR
         if not cooked_dir.is_dir():
             return 0
+        # **H2.** Vivos son TODOS los cocinados del registro, no solo el del
+        # tipo actual. Con `{r.cooked}` a secas, el `.mskel` de un `.glb` cuyo
+        # último `load` fue de malla quedaba huérfano y esta poda lo borraba en
+        # el arranque siguiente: re-importación en 5 de 5 sesiones.
         vivos = {r.cooked for r in self._db.records() if r.cooked}
+        for r in self._db.records():
+            vivos.update(v for v in r.cooked_by_kind.values() if v)
         borrados = 0
         for path in cooked_dir.iterdir():
             # `relative()` puede lanzar ValueError si el fichero desaparece
@@ -470,8 +476,11 @@ class AssetServer:
                 asset: MeshAsset | TextureAsset | SkeletonAsset = read_mesh(cooked_path)
             elif kind == "skeleton":
                 if not cooked_path.is_file():
-                    esqueleto, _clips, _piel = import_skeleton(source.read_bytes())
-                    write_skeleton(cooked_path, esqueleto)
+                    # **H3.** Aquí ponía `esqueleto, _clips, _piel = ...` y el
+                    # cocinado se quedaba en 616 B con 0 clips y 0 pesos: por el
+                    # servidor no había forma de animar ni deformar un personaje.
+                    esqueleto, clips_, piel = import_skeleton(source.read_bytes())
+                    write_skeleton(cooked_path, esqueleto, clips_, piel)
                 asset = read_skeleton(cooked_path)
             else:
                 if not cooked_path.is_file():
@@ -535,7 +544,14 @@ class AssetServer:
                 # con el UUID y el tipo pegados, que es el síntoma sano de una
                 # clave que se coló donde iba un identificador.
                 record = self._db.get(handle.asset_id)
-                anterior = record.cooked
+                # El cocinado se apunta bajo SU tipo además de en `cooked`, que
+                # sigue siendo «el del último tipo pedido» (**H2**). `anterior`
+                # se toma del mapa por tipo y no de `record.cooked`: con dos
+                # tipos vivos, `record.cooked` puede ser el del otro, y
+                # descartarlo aquí borraría un cocinado en uso.
+                kind_publicado = result.key.rsplit("#", 1)[-1]
+                anterior = record.cooked_by_kind.get(kind_publicado, "")
+                record.cooked_by_kind[kind_publicado] = cooked.cooked_rel
                 record.cooked = cooked.cooked_rel
                 record.content_hash = cooked.content_hash
                 if handle.asset_id in self._watch:

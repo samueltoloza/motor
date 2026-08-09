@@ -468,3 +468,114 @@ class TestC20:
         reloj.restore(777)
         assert reloj.sim_frame == 777
         assert reloj.wall_frame == 10
+
+
+# ── F1: qué garantiza exactamente la pausa ────────────────────────────────
+
+
+@system(
+    queries=[dict(comps=(Cuerpo,), write=(Cuerpo,))],
+    reads=(Cuerpo,),
+    writes=(Cuerpo,),
+    phase=SystemPhase.PRESENTATION,
+)
+def camara_que_escribe(ctx) -> None:
+    """Presentación que ITERA una vista de escritura y no cambia ningún dato.
+
+    Es el rompedor más canónico de C20: los datos quedan idénticos y el checksum
+    no, porque entregar una vista con `write=` incrementa la versión de la tabla
+    y las versiones viajan en el checksum. Exactamente el mecanismo del sabotaje
+    `dt = 0`, esta vez desde un sistema que sí debía correr en pausa.
+    """
+    for vistas in ctx.queries[0]:
+        _ = vistas[0].xyz
+
+
+@system(reads=(), writes=(), phase=SystemPhase.PRESENTATION)
+def presentacion_muda(ctx) -> None:
+    """Declara `write=` vacío y no itera nada. No debe notarse."""
+    return
+
+
+@system(records_commands=True, phase=SystemPhase.PRESENTATION)
+def presentacion_que_graba_nada(ctx) -> None:
+    """Pide un `CommandBuffer` y no graba. Tampoco debe notarse."""
+    _ = ctx.commands
+
+
+@system(records_commands=True, phase=SystemPhase.PRESENTATION)
+def presentacion_con_saldo_cero(ctx) -> None:
+    """Crea y destruye una entidad en el mismo frame: saldo neto **cero**.
+
+    Y aun así se nota, porque las generaciones avanzan y la free-list cambia.
+    Es el caso que rompe la bit-identidad sin cambiar un solo dato visible.
+    """
+    cb = ctx.commands
+    e = cb.spawn(Cuerpo(xyz=(0.0, 0.0, 0.0)))
+    cb.despawn(e)
+
+
+def _pausa(sistema, frames: int = 60):
+    """60 frames de pausa con ese sistema de presentación. Devuelve si cuadra."""
+    world = World()
+    world.spawn_batch(16, Cuerpo(xyz=np.zeros((16, 3), dtype=np.float32)))
+    sched = Schedule()
+    sched.add(mover)
+    sched.add(sistema)
+    sched.build(world)
+    reloj = GameClock()
+    reloj.pause()
+    antes = checksum(world)
+    datos_antes = [np.array(v[0].xyz, copy=True) for v in world.query(Cuerpo)]
+    for _ in range(frames):
+        assert reloj.advance(1 / 60) == 0
+        sched.run(world, 0.0, reloj.sim_frame, phases={SystemPhase.PRESENTATION})
+    datos = [np.array(v[0].xyz, copy=True) for v in world.query(Cuerpo)]
+    mismos_datos = all(np.array_equal(a, b) for a, b in zip(datos_antes, datos, strict=True))
+    return checksum(world) == antes, mismos_datos
+
+
+class TestF1:
+    """**F1.** C20 decía «bit-idéntico» a secas y su banco eligió el caso fácil.
+
+    El defecto es del aparato de medir, no del motor: `systems.py` ya declaraba
+    por escrito que un sistema de presentación que escribe «es correcto que se
+    note». Lo que no tenía condiciones era el **enunciado del criterio**.
+
+    Aquí están los cuatro casos medidos, incluidos los dos que NO cuadran. Que
+    un test afirme un límite en vez de esconderlo es la diferencia entre un
+    criterio y una preferencia.
+
+    Latente al 100 %: **0 apariciones de `SystemPhase.PRESENTATION` y 0 de
+    `records_commands=True`** en `src/`, `games/` y `benchmarks/`.
+    """
+
+    def test_una_presentacion_que_no_toca_el_mundo_deja_la_pausa_intacta(self) -> None:
+        """Los tres casos que sí cuadran, y que es lo que C20 garantiza."""
+        for sistema in (mirar, presentacion_muda, presentacion_que_graba_nada):
+            cuadra, _datos = _pausa(sistema)
+            assert cuadra, f"{sistema.spec.name}: la pausa deja de ser bit-idéntica"
+
+    def test_una_presentacion_que_itera_una_vista_de_escritura_si_se_nota(self) -> None:
+        """El límite, con su mecanismo: **datos idénticos, checksum distinto**.
+
+        Si esto empezara a cuadrar sería mala señal, no buena: significaría que
+        el checksum dejó de ver las versiones de tabla, y con ello el sabotaje
+        `dt = 0` de C20 dejaría de detectarse.
+        """
+        cuadra, mismos_datos = _pausa(camara_que_escribe)
+        assert mismos_datos, "el sistema cambió datos: entonces no es este el caso"
+        assert not cuadra, (
+            "la pausa salió bit-idéntica con una vista de escritura entregada: "
+            "el checksum ya no ve las versiones de tabla, y con eso el sabotaje "
+            "dt=0 de C20 deja de ser detectable"
+        )
+
+    def test_una_presentacion_con_saldo_cero_tambien_se_nota(self) -> None:
+        """Spawn + despawn en el mismo frame: nada vivo cambia y el mundo sí.
+
+        Medido: generaciones 0 → 60 y free-list 0 → 1 en 60 frames de pausa.
+        """
+        cuadra, mismos_datos = _pausa(presentacion_con_saldo_cero)
+        assert mismos_datos
+        assert not cuadra, "60 spawn/despawn en pausa y el checksum no se enteró"

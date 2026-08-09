@@ -645,7 +645,7 @@ class TestPbrEnLaEscena:
         )
 
     @staticmethod
-    def _montar_dos_cubos(*, izquierda: float = 0.10, derecha: float = 0.80, por_material=True):
+    def _montar_dos_cubos(*, izquierda: float = 0.10, right: float = 0.80, por_material=True):
         """Dos cubos simétricos, dos materiales, **una sola llamada de dibujo**.
 
         Mismo albedo blanco, mismo metal, posiciones simétricas respecto del eje
@@ -695,7 +695,7 @@ class TestPbrEnLaEscena:
         slot_der = materiales.add(blanco())
         if por_material:
             materiales.set_pbr(slot_izq, PbrParams(metallic=1.0, roughness=izquierda))
-            materiales.set_pbr(slot_der, PbrParams(metallic=1.0, roughness=derecha))
+            materiales.set_pbr(slot_der, PbrParams(metallic=1.0, roughness=right))
 
         ojo = np.array([0.0, 1.5, 3.0], dtype=np.float32)
         feature = InstancedMeshFeature(
@@ -756,8 +756,8 @@ class TestPbrEnLaEscena:
           lado. Eso descarta cualquier explicación posicional: lo que manda es
           el material, no dónde está el cubo.
         """
-        izq, der, stats = self._dos_materiales(izquierda=0.10, derecha=0.80)
-        izq_sw, der_sw, _ = self._dos_materiales(izquierda=0.80, derecha=0.10)
+        izq, der, stats = self._dos_materiales(izquierda=0.10, right=0.80)
+        izq_sw, der_sw, _ = self._dos_materiales(izquierda=0.80, right=0.10)
         plano_a, plano_b, _ = self._dos_materiales(por_material=False)
 
         # Una tabla y dos instancias: los dos materiales van en la MISMA llamada

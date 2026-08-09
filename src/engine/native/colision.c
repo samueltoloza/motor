@@ -205,6 +205,12 @@ API void colision_resolver(
 
 #include <omp.h>
 
+/* Hilos maximos del kernel multihilo. Es el tamano de los dos arrays de
+ * estadisticas por hilo, que viven en la PILA para no asignar por frame. El
+ * envoltorio de Python valida contra este mismo numero (`MAX_THREADS`), y el
+ * kernel recorta ademas por su cuenta: ver N3 mas abajo. */
+#define MAX_HILOS 64
+
 API void colision_resolver_mt(
     float *px, float *pz, int32_t stride, int32_t n,
     float origin_x, float origin_z, float celda,
@@ -226,6 +232,22 @@ API void colision_resolver_mt(
     out->candidatos = 0;
     out->pasadas = 0;
 
+    /* N3: los dos arrays de estadisticas de abajo son de MAX_HILOS entradas en
+     * la PILA, y `hilos` solo se validaba con `hilos < 1`. Con 65 se escribia
+     * fuera: medido, n=400 y hilos=65 daba `resueltos=-4545820873877094008`
+     * —basura de pila leida como contador—, 80 daba 458384229924211, y 256
+     * reventaba con violacion de acceso. Las POSICIONES salian bit a bit
+     * identicas (max|delta| = 0), asi que el dano se quedaba en los contadores
+     * y no habia forma de verlo mirando la escena.
+     *
+     * Se recorta aqui ademas de validar en el envoltorio: quien llame a este
+     * simbolo por ctypes desde fuera del motor no pasa por esa validacion, y un
+     * kernel que corrompe la pila del llamante no es aceptable con ninguna
+     * entrada. Recortar y no abortar porque `hilos` es una sugerencia de
+     * rendimiento: 64 hilos resuelven lo mismo que 65. */
+    if (hilos > MAX_HILOS) hilos = MAX_HILOS;
+    if (hilos < 1) hilos = 1;
+
     omp_set_num_threads(hilos);
     rejilla(px, pz, stride, n, origin_x, origin_z, inv_celda,
             cells_x, cells_z, cursor, inicio, orden, celda_de);
@@ -238,9 +260,9 @@ API void colision_resolver_mt(
          * OpenMP 2.0, que no admite `reduction(max:)` ni `reduction(|:)`; y aun
          * pudiendo, sumar en el orden en que terminen los hilos haría que el
          * resultado dependiera de la planificación. */
-        Stats por_hilo[64];
+        Stats por_hilo[MAX_HILOS];
         memset(por_hilo, 0, sizeof(por_hilo));
-        int32_t hubo_hilo[64];
+        int32_t hubo_hilo[MAX_HILOS];
         memset(hubo_hilo, 0, sizeof(hubo_hilo));
 
         #pragma omp parallel

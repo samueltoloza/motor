@@ -400,13 +400,13 @@ class TestSliceCompleto:
             ruta = "partida-slice.mw"
             huella = escena.guardar(engine.world, ruta)
 
-            cargado = World()
-            assert completo.Slice.cargar(cargado, ruta) == huella
+            loaded = World()
+            assert completo.Slice.cargar(loaded, ruta) == huella
 
             for _ in range(120):
                 completo.orbitar(engine.world, 1 / 60)
-                completo.orbitar(cargado, 1 / 60)
-            assert checksum(cargado) == checksum(engine.world)
+                completo.orbitar(loaded, 1 / 60)
+            assert checksum(loaded) == checksum(engine.world)
         finally:
             escena.cerrar()
             engine.close()

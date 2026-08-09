@@ -187,9 +187,9 @@ class TestSubcriterios:
 
         ruta = tmp_path / "reordenado.mw"
         save(reordenado, ruta)
-        cargado = World()
-        load(cargado, ruta)
-        assert checksum(cargado) == checksum(directo)
+        loaded = World()
+        load(loaded, ruta)
+        assert checksum(loaded) == checksum(directo)
 
     def test_d_el_comportamiento_no_diverge_en_120_frames(self, tmp_path) -> None:
         """El subcriterio conductual: **un mundo bit-idéntico puede comportarse
@@ -204,12 +204,12 @@ class TestSubcriterios:
         origen = _mundo()
         ruta = tmp_path / "p.mw"
         save(origen, ruta)
-        cargado = World()
-        load(cargado, ruta)
+        loaded = World()
+        load(loaded, ruta)
 
         _simular(origen, FRAMES)
-        _simular(cargado, FRAMES)
-        assert checksum(cargado) == checksum(origen), (
+        _simular(loaded, FRAMES)
+        assert checksum(loaded) == checksum(origen), (
             f"tras {FRAMES} frames los dos mundos ya no coinciden"
         )
 

@@ -31,7 +31,7 @@ from engine.ecs import World
 from engine.render.camera import look_to, orthographic
 from engine.render.feature import RenderFeature
 from engine.render.passes import DeclaredPass, RenderDestination, RenderStage
-from engine.render.vertex import BASE_LAYOUT, InstanceLayout
+from engine.render.vertex import BASE_LAYOUT, InstanceLayout, caster_layout
 from engine.rhi import (
     BindGroupLayoutDesc,
     Binding,
@@ -230,8 +230,8 @@ def light_view_proj(direction, *, center=(0.0, 0.0, 0.0), extent: float = 8.0, d
     d = d / norma
     centro = np.asarray(center, dtype=np.float64)
     ojo = centro - d * (depth * 0.5)
-    arriba = (0.0, 1.0, 0.0) if abs(d[1]) < 0.99 else (0.0, 0.0, 1.0)
-    vista = look_to(ojo.astype(np.float32), d.astype(np.float32), np.asarray(arriba, np.float32))
+    up = (0.0, 1.0, 0.0) if abs(d[1]) < 0.99 else (0.0, 0.0, 1.0)
+    vista = look_to(ojo.astype(np.float32), d.astype(np.float32), np.asarray(up, np.float32))
     proj = orthographic(-extent, extent, -extent, extent, 0.01, depth)
     return (vista @ proj).astype(np.float32)
 
@@ -283,7 +283,7 @@ class ShadowMapFeature(RenderFeature):
         # El layout sale del CASTER, no de una constante: es la geometría que él
         # va a enlazar en `draw_geometry`, y declarar otra aquí sería declarar
         # una sombra de otra escena.
-        layout = getattr(self._caster, "instance_layout", BASE_LAYOUT)
+        layout = caster_layout(self._caster)
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
                 shader_wgsl=wgsl_shadow(layout),

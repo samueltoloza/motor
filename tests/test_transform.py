@@ -18,6 +18,7 @@ resultado con independencia de ambas.
 """
 
 import math
+import typing
 
 import numpy as np
 import pytest
@@ -475,3 +476,228 @@ class TestFotograma:
         menos45, cero, mas45 = brillo(-45.0), brillo(0.0), brillo(45.0)
         assert menos45 > cero > mas45, f"{menos45:.4f} / {cero:.4f} / {mas45:.4f}"
         assert menos45 - mas45 > 0.3
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  T2 y NRM-1 — la inversa traspuesta, ejecutada y no mirada
+# ══════════════════════════════════════════════════════════════════════════
+
+_WGSL_SONDA = (
+    T.WGSL_TRANSFORM
+    + """
+struct Caso {
+    n: vec4f,
+    q: vec4f,
+    s: vec4f,
+}
+
+@group(0) @binding(0) var<storage, read> casos: array<Caso>;
+@group(0) @binding(1) var<storage, read_write> salida: array<vec4f>;
+
+@compute @workgroup_size(1)
+fn cs(@builtin(global_invocation_id) gid: vec3u) {
+    let i = gid.x;
+    if (i >= arrayLength(&casos)) { return; }
+    let c = casos[i];
+    salida[i] = vec4f(instance_normal(c.n.xyz, c.q, c.s.xyz), 0.0);
+}
+"""
+)
+
+
+def _instance_normal_gpu(casos) -> np.ndarray:
+    """Ejecuta `instance_normal` DEL MOTOR, la misma fuente que el vertex.
+
+    Un banco de píxeles no puede arbitrar esto y está medido: con la mutación
+    `n/safe → n*safe` la suite entera pasa (953 tests, 0 fallos), y con el signo
+    roto pasan los 31 de este fichero con `--hardware`, porque el `cull=BACK` de
+    `instanced.py` se come la cara antes de que la normal llegue a importar. Así
+    que se mide la **función**, en compute, y no la imagen.
+    """
+    from engine.core import EngineConfig, GcPolicy, RunMode
+    from engine.platform import WindowConfig
+    from engine.rhi import (
+        BindGroupLayoutDesc,
+        Binding,
+        BindingType,
+        BufferUsage,
+        ComputePipelineDesc,
+        ShaderStage,
+    )
+    from engine.runtime import Engine
+
+    datos = np.zeros((len(casos), 12), dtype=np.float32)
+    for k, (n, q, s) in enumerate(casos):
+        datos[k, 0:3] = n
+        datos[k, 4:8] = q
+        datos[k, 8:11] = s
+
+    engine = Engine(
+        EngineConfig(app_name="nrm-test", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+        window_config=WindowConfig(title="nrm-test", width=64, height=64),
+        headless=False,
+    )
+    try:
+        engine.start(scene=lambda w: None)
+        gfx = engine.gfx
+        layout = BindGroupLayoutDesc(
+            bindings=(
+                Binding(slot=0, type=BindingType.STORAGE_BUFFER_RO, visibility=ShaderStage.COMPUTE),
+                Binding(slot=1, type=BindingType.STORAGE_BUFFER_RW, visibility=ShaderStage.COMPUTE),
+            )
+        )
+        pipe = gfx.create_compute_pipeline(
+            ComputePipelineDesc(shader_wgsl=_WGSL_SONDA, bind_layouts=(layout,), label="nrm")
+        )
+        entrada = gfx.create_buffer(
+            data=datos, usage=BufferUsage.STORAGE | BufferUsage.COPY_DST, label="nrm-in"
+        )
+        salida = gfx.create_buffer(
+            size=len(casos) * 16,
+            usage=BufferUsage.STORAGE | BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
+            label="nrm-out",
+        )
+        grupo = gfx.create_bind_group(layout, (entrada, salida), label="nrm")
+        frame = gfx.begin_frame()
+        cp = frame.compute_pass(label="nrm")
+        cp.set_pipeline(pipe)
+        cp.set_bind_group(0, grupo)
+        cp.dispatch(len(casos))
+        cp.end()
+        frame.finish()
+        crudo = np.frombuffer(gfx.read_buffer(salida), dtype=np.float32).reshape(-1, 4)
+        return np.array(crudo[:, :3], copy=True)
+    finally:
+        engine.close()
+
+
+def _inversa_traspuesta(n, q, s) -> np.ndarray:
+    """El oráculo, y **no comparte una línea** con el WGSL.
+
+    Construye `M = S·R` como matriz 3×3 de verdad, la invierte con
+    `np.linalg.inv`, la traspone y la aplica. Escribir el oráculo como `n/s`
+    seguido de una rotación sería reescribir el código bajo prueba con otra
+    sintaxis: el mismo defecto que tenía el oráculo de C14 (`G1`).
+    """
+    # `to_matrix` devuelve la matriz en convención COLUMNA (`M @ v`) y el motor
+    # multiplica por FILAS, así que aquí va traspuesta. Comprobado ejecutando,
+    # no leyendo: `v @ to_matrix(q).T` coincide con `rotate(q, v)` y `v @
+    # to_matrix(q)` no.
+    r = T.to_matrix(np.asarray(q, dtype=np.float32).reshape(1, 4)).T
+    # El motor usa vectores FILA: `v @ (S·R)`. La matriz de mundo es diag(s)·R
+    # en esa convención, o sea escalar y luego rotar.
+    m = np.diag(np.asarray(s, dtype=np.float64)) @ r.astype(np.float64)
+    correcta = np.asarray(n, dtype=np.float64) @ np.linalg.inv(m).T
+    return (correcta / np.linalg.norm(correcta)).astype(np.float64)
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestInversaTraspuesta:
+    """**T2 y NRM-1.** Lo publicado era medio correcto y nadie podía saberlo.
+
+    T2: la división por la escala no la verificaba NADA. La mutación
+    `n/safe → n*safe` sobrevivía a la suite entera (953 tests, 0 fallos), porque
+    todas las mallas del banco tienen normales alineadas a un eje **y** las
+    escalas son uniformes, y en cualquiera de esos dos casos `n/s` y `n·s`
+    normalizan al mismo vector. Hacían falta las dos condiciones rotas a la vez.
+
+    NRM-1: el `abs()` descartaba el signo. La inversa traspuesta de `diag(s)` es
+    `diag(1/s)`, no `diag(1/|s|)`: con un espejo en X y normal +X la GPU devolvía
+    (1,0,0) donde toca (−1,0,0), **180,00°**; oblicua 73,74°; no uniforme
+    (−2,1,0.5) 21,24°.
+    """
+
+    CASOS: typing.ClassVar = [
+        # (nombre, normal, cuaternión, escala, es_espejo)
+        ("uniforme", (0.0, 1.0, 0.0), (0.0, 0.0, 0.0, 1.0), (2.0, 2.0, 2.0), False),
+        ("eje con escala rara", (0.0, 1.0, 0.0), (0.0, 0.0, 0.0, 1.0), (1.0, 4.0, 1.0), False),
+        # El caso de T2: normal diagonal Y escala no uniforme, las dos a la vez.
+        (
+            "diagonal + no uniforme",
+            (0.7071068, 0.7071068, 0.0),
+            (0.0, 0.0, 0.0, 1.0),
+            (1.0, 4.0, 1.0),
+            False,
+        ),
+        (
+            "diagonal + rotación",
+            (0.7071068, 0.7071068, 0.0),
+            (0.0, 0.3826834, 0.0, 0.9238795),
+            (1.0, 3.0, 0.5),
+            False,
+        ),
+        # Los de NRM-1: escala con signo.
+        ("espejo X", (1.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (-1.0, 1.0, 1.0), True),
+        (
+            "espejo oblicuo",
+            (0.7071068, 0.7071068, 0.0),
+            (0.0, 0.0, 0.0, 1.0),
+            (-1.0, 1.0, 1.0),
+            True,
+        ),
+        (
+            "no uniforme con signo",
+            (0.5773503, 0.5773503, 0.5773503),
+            (0.0, 0.0, 0.0, 1.0),
+            (-2.0, 1.0, 0.5),
+            True,
+        ),
+    ]
+
+    def test_el_wgsl_da_la_inversa_traspuesta(self) -> None:
+        """Los siete casos, en un solo arranque de motor. Se acumulan los fallos
+        y se publican todos: saber que cuatro de siete suspenden dice qué está
+        roto, y saber que suspende el primero no dice nada."""
+        medido = _instance_normal_gpu([(n, q, s) for _, n, q, s, _ in self.CASOS])
+        malos = []
+        for k, (nombre, n, q, s, _) in enumerate(self.CASOS):
+            esperado = _inversa_traspuesta(n, q, s)
+            obtenido = medido[k].astype(np.float64)
+            # El ángulo y no la diferencia por componente: es lo que la
+            # iluminación ve, y da un número que se lee sin traducir.
+            cos = float(np.clip(np.dot(obtenido, esperado), -1.0, 1.0))
+            grados = math.degrees(math.acos(cos))
+            if grados >= 0.5:
+                malos.append(f"{nombre}: {grados:.2f}°")
+        assert not malos, f"{len(malos)} de {len(self.CASOS)} casos mal: {malos}"
+
+    def test_el_banco_discrimina_la_division_de_la_multiplicacion(self) -> None:
+        """El control de T2, con su propio número.
+
+        Sin este assert, el banco de arriba lo aprobaría un WGSL que multiplicara
+        por la escala en los casos donde `n/s` y `n·s` coinciden. Aquí se
+        comprueba que **el caso elegido los separa**: con normal diagonal y
+        escala (1,4,1) la división da (0,970, 0,243, 0) y la multiplicación
+        (0,243, 0,970, 0) — un factor 4 en el coseno con la vertical.
+        """
+        k = [c[0] for c in self.CASOS].index("diagonal + no uniforme")
+        _, n, q, s, _ = self.CASOS[k]
+        bien = _inversa_traspuesta(n, q, s)
+        mal = np.asarray(n, dtype=np.float64) * np.asarray(s, dtype=np.float64)
+        mal /= np.linalg.norm(mal)
+        separacion = math.degrees(math.acos(float(np.clip(np.dot(bien, mal), -1.0, 1.0))))
+        assert separacion > 40.0, f"el caso solo separa {separacion:.1f}°: no discrimina"
+
+    def test_el_banco_discrimina_el_signo(self) -> None:
+        """El control de NRM-1: los casos de espejo tienen que separar `1/s` de
+        `1/|s|`, o el banco aprobaría el `abs()` que se acaba de quitar."""
+        for nombre, n, q, s, espejo in self.CASOS:
+            if not espejo:
+                continue
+            bien = _inversa_traspuesta(n, q, s)
+            conabs = _inversa_traspuesta(n, q, np.abs(s))
+            sep = math.degrees(math.acos(float(np.clip(np.dot(bien, conabs), -1.0, 1.0))))
+            assert sep > 10.0, f"{nombre}: el `abs()` solo desvía {sep:.1f}°"
+
+    def test_una_escala_cero_no_produce_nan(self) -> None:
+        """La guarda `max(abs(s), 1e-6)` sigue viva tras darle el signo: una
+        escala 0 es un dato que llega —una instancia apagada poniendo la escala a
+        cero es idiomático— y un NaN en la normal contamina el `normalize`."""
+        salida = _instance_normal_gpu(
+            [
+                ((0.0, 1.0, 0.0), (0.0, 0.0, 0.0, 1.0), (1.0, 0.0, 1.0)),
+                ((0.0, 1.0, 0.0), (0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0)),
+            ]
+        )
+        assert np.isfinite(salida).all(), f"NaN o infinito en la normal: {salida}"
