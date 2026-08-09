@@ -97,17 +97,24 @@ def _motor() -> Engine:
 
 
 def _limpiar_scratch() -> None:
-    """Reinicia el estado de módulo del gameplay. **Enumerado a mano.**
+    """Reinicia el estado de módulo, **preguntándoselo al módulo**.
 
-    Y esa enumeración a mano ES el hallazgo: no hay forma de preguntarle al
-    módulo qué estado tiene. Cada pieza que se añada al gameplay hay que
-    acordarse de ponerla aquí, y el día que a alguien se le olvide, la partida
-    cargada se comportará distinto sin que nada lo diga.
+    Antes esto era una enumeración a mano —`g._destinos[:] = 0.0`, y así cuatro
+    líneas— y esa enumeración ERA el hallazgo de la Fase 10: no había forma de
+    preguntarle a un módulo qué estado tiene, así que cada pieza nueva había que
+    acordarse de añadirla aquí, lejos de donde se define.
+
+    Desde el subsistema 31 el gameplay lo declara junto a su definición y este
+    banco lo lee del registro. Sigue existiendo porque el brazo de CONTROL de
+    C5(d) lo necesita —el que mide qué pasa al reiniciar el scratch, y que la
+    Fase 10 midió en 216/400—, no porque haya que llamarlo en una partida real.
     """
-    g._destinos[:] = 0.0
-    g._turnos.turn = 0
-    g._turnos._ultimo[:] = 0
-    g.ALMACEN[:] = 0.0
+    for pieza in g.SCRATCH.pieces.values():
+        if pieza.kind == "array":
+            pieza.array[...] = 0
+        else:
+            actual = getattr(pieza.owner, pieza.attr)
+            setattr(pieza.owner, pieza.attr, type(actual)(0))
 
 
 def _huella_conductual(world: World) -> dict:

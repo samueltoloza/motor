@@ -54,6 +54,18 @@ class SliceScheduler:
         # Frame en que cada agente decidió por última vez.
         self._ultimo = np.full(capacity, NUNCA, dtype=np.int64)
 
+    @property
+    def last_seen(self) -> np.ndarray:
+        """En qué frame se atendió a cada agente. **Estado, no telemetría.**
+
+        Es público desde el subsistema 31: el gameplay tiene que poder declarar
+        este array como parte de su scratch para que viaje en la partida, y
+        alcanzarlo por `_ultimo` era romper la frontera motor/juego — lo cazó el
+        auditor de `test_slice`, que es la tercera fase seguida en que encuentra
+        un agujero de API real.
+        """
+        return self._ultimo
+
     def current(self, n: int) -> slice:
         """Los agentes del turno actual, como ``slice`` con salto.
 

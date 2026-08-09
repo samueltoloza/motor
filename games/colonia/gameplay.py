@@ -32,6 +32,7 @@ from engine.ai import (
 )
 from engine.ecs import component, f32, system, u8, u32
 from engine.physics import CollisionWorld
+from engine.serial import ModuleScratch
 from engine.spatial import SpatialGrid
 
 # --- parámetros de la colonia ------------------------------------------------
@@ -287,6 +288,25 @@ OBJETIVOS_POR_CELDA = 4.0
 RINGS = 2
 _RECONSTRUIR_CADA = 8  # amortizado: reconstruir cada frame domina el frame
 _elegidos = np.empty(CAPACITY, dtype=np.int32)
+
+# ── El scratch de este módulo, DECLARADO (subsistema 31 de la Fase 11) ──────
+#
+# Estas variables sobreviven a cualquier `World`, así que guardar el mundo NO
+# guarda la partida: la Fase 10 lo midió en 15 de 400 agentes divergentes con un
+# checksum de mundo IDÉNTICO. Antes se enumeraban a mano en el banco de C5(d), y
+# esa enumeración lejana era el defecto — cada pieza nueva había que acordarse
+# de añadirla allí. Aquí están al lado de su definición.
+#
+# `_features`, `_scratch_u8` y `_scratch_bool` NO se declaran, y es deliberado:
+# son búferes de trabajo que cada sistema reescribe entero antes de leerlo, así
+# que su contenido entre frames no lo observa nadie. Declararlos engordaría la
+# partida sin cambiar una sola decisión del juego.
+SCRATCH = ModuleScratch("games.colonia.gameplay")
+SCRATCH.array("destinos", _destinos)
+SCRATCH.array("elegidos", _elegidos)
+SCRATCH.array("almacen", ALMACEN)
+SCRATCH.field("turno", _turnos, "turn")
+SCRATCH.array("turnos_ultimo", _turnos.last_seen)
 _grid = SpatialGrid(origin=(-120.0, -120.0), extent=(240.0, 240.0), cell_size=12.0)
 
 

@@ -29,6 +29,7 @@ from pathlib import Path
 import numpy as np
 
 from engine.ecs import World
+from engine.serial.scratch import restore_all, snapshot_all
 
 #: Cabecera que se **escribe**. La versión sube cuando el formato deja de ser
 #: legible, no cuando se añade un componente: los componentes viajan por nombre.
@@ -36,10 +37,13 @@ from engine.ecs import World
 #: W02 añade el índice de frame al final del fichero (§ `SaveInfo`). Un W01 se
 #: sigue leyendo —el bloque nuevo es un sufijo— y se monta con frame 0, que es
 #: exactamente lo que esos ficheros significaban cuando se escribieron.
-MAGIC = b"MOTORW02"
+MAGIC = b"MOTORW03"
 
 #: Versiones que este motor sabe montar, de la más vieja a la actual.
-MAGICS_LEGIBLES = (b"MOTORW01", b"MOTORW02")
+#: W03 añade el SCRATCH DE MÓDULO (subsistema 31). Las tres versiones se leen:
+#: una partida vieja simplemente no trae scratch, y eso es exactamente lo que
+#: era antes — no un error, sino el estado que C5(d) medía en 15/400.
+MAGICS_LEGIBLES = (b"MOTORW01", b"MOTORW02", b"MOTORW03")
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +61,10 @@ class SaveInfo:
     """
 
     frame_index: int = 0
+    #: Módulos cuyo scratch traía la partida (subsistema 31). Vacío en W01/W02.
+    #: Se publica porque «la partida no traía scratch» y «el juego no declaró
+    #: ninguno» son estados distintos con el mismo síntoma.
+    scratch_modules: tuple[str, ...] = ()
 
 
 def checksum(world: World) -> str:
@@ -80,8 +88,8 @@ def checksum(world: World) -> str:
     foto = world.snapshot()
     h = hashlib.blake2b(digest_size=8)
     for tabla in foto.tables:
-        for nombre in tabla.signature:
-            h.update(nombre.encode("utf-8"))
+        for name_ in tabla.signature:
+            h.update(name_.encode("utf-8"))
             h.update(b"\x1f")
         h.update(b"\x1e")
         h.update(np.ascontiguousarray(tabla.entities, dtype=np.int64).tobytes())
@@ -139,8 +147,8 @@ def save(world: World, ruta, *, frame_index: int = 0) -> int:
         salida.write(struct.pack("<I", len(foto.tables)))
         for tabla in foto.tables:
             salida.write(struct.pack("<I", len(tabla.signature)))
-            for nombre in tabla.signature:
-                _escribir_texto(salida, nombre)
+            for name_ in tabla.signature:
+                _escribir_texto(salida, name_)
             salida.write(struct.pack("<Q", len(tabla.entities)))
             _escribir_bloque(salida, np.ascontiguousarray(tabla.entities).tobytes())
             salida.write(struct.pack("<I", len(tabla.columns)))
@@ -159,6 +167,21 @@ def save(world: World, ruta, *, frame_index: int = 0) -> int:
         _escribir_bloque(salida, np.ascontiguousarray(foto.free_list).tobytes())
         salida.write(struct.pack("<q", int(foto.retired)))
         salida.write(struct.pack("<q", int(frame_index)))
+        # W03: el estado de módulo declarado. Va al FINAL para que un lector de
+        # W02 que se encuentre un W03 no se descoloque leyendo el mundo.
+        pieces_ = snapshot_all()
+        salida.write(struct.pack("<I", len(pieces_)))
+        for module_, fields in pieces_.items():
+            _escribir_texto(salida, module_)
+            salida.write(struct.pack("<I", len(fields)))
+            for name_, valor in sorted(fields.items()):
+                _escribir_texto(salida, name_)
+                arr = np.ascontiguousarray(valor)
+                _escribir_texto(salida, arr.dtype.str)
+                salida.write(struct.pack("<I", arr.ndim))
+                for d in arr.shape:
+                    salida.write(struct.pack("<Q", int(d)))
+                _escribir_bloque(salida, arr.tobytes())
     return ruta.stat().st_size
 
 
@@ -217,9 +240,37 @@ def load(world: World, ruta) -> SaveInfo:
             raise SaveError(f"{ruta}: fichero W02 truncado, falta el índice de frame")
         else:
             (frame_index,) = struct.unpack("<q", cola)
+        # W03: el scratch de módulo. Un W01/W02 no lo trae, y eso NO es un
+        # error: es exactamente el estado que C5(d) medía en 15 de 400.
+        pieces_: dict[str, dict[str, np.ndarray]] = {}
+        if cabecera == b"MOTORW03":
+            try:
+                (n_modulos,) = struct.unpack("<I", entrada.read(4))
+                for _ in range(n_modulos):
+                    module_ = _leer_texto(entrada)
+                    (n_fields,) = struct.unpack("<I", entrada.read(4))
+                    fields: dict[str, np.ndarray] = {}
+                    for _ in range(n_fields):
+                        name_ = _leer_texto(entrada)
+                        dtype = np.dtype(_leer_texto(entrada))
+                        (ndim,) = struct.unpack("<I", entrada.read(4))
+                        forma = tuple(struct.unpack("<Q", entrada.read(8))[0] for _ in range(ndim))
+                        fields[name_] = np.frombuffer(_leer_bloque(entrada), dtype=dtype).reshape(
+                            forma
+                        )
+                    pieces_[module_] = fields
+            except (struct.error, ValueError) as exc:
+                # Un W03 truncado tiene que decirlo. Sin esto, numpy lanza «buffer
+                # size must be a multiple of element size» —cierto y opaco— y quien
+                # lo lea buscará el fallo en el scratch en vez de en el fichero.
+                raise SaveError(f"{ruta}: fichero W03 truncado en el scratch") from exc
 
     _montar(world, tablas, generaciones, libres, retirados)
-    return SaveInfo(frame_index=frame_index)
+    # DESPUÉS de montar el mundo: si el scratch no casa, el mundo ya está bien y
+    # el error señala al scratch, que es donde está el problema.
+    if pieces_:
+        restore_all(pieces_)
+    return SaveInfo(frame_index=frame_index, scratch_modules=tuple(sorted(pieces_)))
 
 
 def _montar(world: World, tablas, generaciones, libres, retirados) -> None:
@@ -234,11 +285,11 @@ def _montar(world: World, tablas, generaciones, libres, retirados) -> None:
 
     for firma, n_filas, entidades, columnas, versiones in tablas:
         metas = []
-        for nombre in firma:
-            meta = por_nombre.get(nombre)
+        for name_ in firma:
+            meta = por_nombre.get(name_)
             if meta is None:
                 raise SaveError(
-                    f"el fichero trae el componente {nombre!r} y este motor no lo conoce: "
+                    f"el fichero trae el componente {name_!r} y este motor no lo conoce: "
                     f"impórtalo antes de cargar"
                 )
             metas.append(meta)

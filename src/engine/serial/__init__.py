@@ -13,5 +13,25 @@ from engine.serial.formato import (
     load,
     save,
 )
+from engine.serial.scratch import (
+    ModuleScratch,
+    ScratchMismatch,
+    registered,
+    restore_all,
+    snapshot_all,
+)
 
-__all__ = ["MAGIC", "MAGICS_LEGIBLES", "SaveError", "SaveInfo", "checksum", "load", "save"]
+__all__ = [
+    "MAGIC",
+    "MAGICS_LEGIBLES",
+    "ModuleScratch",
+    "SaveError",
+    "SaveInfo",
+    "ScratchMismatch",
+    "checksum",
+    "load",
+    "registered",
+    "restore_all",
+    "save",
+    "snapshot_all",
+]

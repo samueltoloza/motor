@@ -366,7 +366,6 @@ DEUDA: dict[str, list[str]] = {
         "n_filas",
         "n_firma",
         "n_tablas",
-        "nombre",
         "nombre_comp",
         "por_nombre",
         "ruta",
