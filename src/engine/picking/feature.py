@@ -25,7 +25,7 @@ from engine.compute import PickReduction
 from engine.ecs import World
 from engine.render.feature import RenderFeature
 from engine.render.passes import DeclaredPass, RenderDestination, RenderStage
-from engine.render.vertex import LAYOUT_BASE, InstanceLayout
+from engine.render.vertex import BASE_LAYOUT, InstanceLayout
 from engine.rhi import (
     BindGroupLayoutDesc,
     Binding,
@@ -50,7 +50,7 @@ from engine.rhi import (
 VACIO = 0
 
 
-def wgsl_ids(layout: InstanceLayout = LAYOUT_BASE) -> str:
+def wgsl_ids(layout: InstanceLayout = BASE_LAYOUT) -> str:
     """El pase de identificadores, para la variante de instancia de la escena.
 
     El identificador tiene que salir de la geometría **dibujada**: si este pase
@@ -76,7 +76,7 @@ struct VSIn {{
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-{layout.wgsl_campos()}
+{layout.wgsl_fields()}
 }}
 struct VSOut {{
     @builtin(position) clip: vec4f,
@@ -86,7 +86,7 @@ struct VSOut {{
 @vertex
 fn vs(in: VSIn, @builtin(instance_index) inst: u32) -> VSOut {{
     var out: VSOut;
-    let world = instance_world(in.pos, in.ipos, {layout.expr_quat()}, {layout.expr_escala()});
+    let world = instance_world(in.pos, in.ipos, {layout.expr_quat()}, {layout.expr_scale()});
     out.clip = cam.view_proj * vec4f(world, 1.0);
     // +1 porque el 0 significa «nada». `base` desplaza cada grupo a su tramo,
     // así que el identificador es único en toda la escena y no solo dentro del
@@ -177,7 +177,7 @@ class PickingFeature(RenderFeature):
         )
         # Igual que el pase de sombra: la variante la manda el caster, porque es
         # su geometría la que se enlaza en `draw_geometry`.
-        layout = getattr(self._caster, "instance_layout", LAYOUT_BASE)
+        layout = getattr(self._caster, "instance_layout", BASE_LAYOUT)
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
                 shader_wgsl=wgsl_ids(layout),

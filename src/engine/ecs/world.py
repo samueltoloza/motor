@@ -722,7 +722,7 @@ class World:
             # cuando no lo era (hallazgo 12 de la revisión).
             if not tabla.count:
                 continue
-            nombres = tuple(sorted(meta_by_id(cid).qualified_name for cid in tabla.signature))
+            names = tuple(sorted(meta_by_id(cid).qualified_name for cid in tabla.signature))
             columnas = {}
             for cid, campos in tabla.columns.items():
                 qn = meta_by_id(cid).qualified_name
@@ -734,7 +734,7 @@ class World:
             versiones = {meta_by_id(cid): version for cid, version in tabla.versions.items()}
             tablas.append(
                 _TablaSnapshot(
-                    signature=nombres,
+                    signature=names,
                     entities=np.array(tabla.entities[: tabla.count], copy=True),
                     columns=columnas,
                     versions={m.qualified_name: v for m, v in versiones.items()},

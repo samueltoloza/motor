@@ -222,10 +222,10 @@ class SpatialGrid:
 
     def nearest(
         self,
-        consultas_xz: np.ndarray,
-        objetivos_xz: np.ndarray,
+        queries_xz: np.ndarray,
+        targets_xz: np.ndarray,
         *,
-        libre: np.ndarray | None = None,
+        free: np.ndarray | None = None,
         rings: int = 1,
         out: np.ndarray | None = None,
     ) -> np.ndarray:
@@ -238,19 +238,19 @@ class SpatialGrid:
 
         ``rings`` es la **cota de candidatos**: cuántas celdas alrededor se miran.
         """
-        n = len(consultas_xz)
-        salida = out if out is not None else np.empty(n, dtype=np.int32)
-        salida[:] = -1
-        if n == 0 or len(objetivos_xz) == 0:
-            return salida
+        n = len(queries_xz)
+        output = out if out is not None else np.empty(n, dtype=np.int32)
+        output[:] = -1
+        if n == 0 or len(targets_xz) == 0:
+            return output
         # El indice guarda posiciones de OTRO array: si el numero de objetivos
         # cambio desde el ultimo `rebuild`, los indices ya no significan lo
         # mismo. Al menguar lanza un IndexError incomprensible y **al crecer
         # devuelve el objetivo equivocado en silencio**, que es peor.
-        if len(objetivos_xz) != self.n_indexados:
+        if len(targets_xz) != self.n_indexados:
             raise RhiGridDesincronizada(
                 f"la rejilla indexo {self.n_indexados} objetivos y la consulta trae "
-                f"{len(objetivos_xz)}: llama a `rebuild` antes de consultar"
+                f"{len(targets_xz)}: llama a `rebuild` antes de consultar"
             )
 
         # --- Nivel C: el mismo recorrido, sin materializar candidatos -------
@@ -262,14 +262,12 @@ class SpatialGrid:
         # referencia contra la que el criterio C9 compara índice a índice.
         from engine.native import vecino as _vecino
 
-        if _vecino.nearest(
-            self, consultas_xz, objetivos_xz, libre=libre, rings=rings, salida=salida
-        ):
-            return salida
+        if _vecino.nearest(self, queries_xz, targets_xz, free=free, rings=rings, output=output):
+            return output
 
-        mejor = np.full(n, np.inf, dtype=np.float32)
-        cx = ((consultas_xz[:, 0] - self.origin[0]) / self.cell_size).astype(np.int32)
-        cz = ((consultas_xz[:, 1] - self.origin[1]) / self.cell_size).astype(np.int32)
+        best = np.full(n, np.inf, dtype=np.float32)
+        cx = ((queries_xz[:, 0] - self.origin[0]) / self.cell_size).astype(np.int32)
+        cz = ((queries_xz[:, 1] - self.origin[1]) / self.cell_size).astype(np.int32)
         np.clip(cx, 0, self.cells_x - 1, out=cx)
         np.clip(cz, 0, self.cells_z - 1, out=cz)
 
@@ -280,13 +278,13 @@ class SpatialGrid:
             for dx in range(-rings, rings + 1):
                 vx = cx + dx
                 vz = cz + dz
-                dentro = (vx >= 0) & (vx < self.cells_x) & (vz >= 0) & (vz < self.cells_z)
-                if not dentro.any():
+                inside = (vx >= 0) & (vx < self.cells_x) & (vz >= 0) & (vz < self.cells_z)
+                if not inside.any():
                     continue
-                celda = np.where(dentro, vz * self.cells_x + vx, 0)
-                ini = self._inicio[celda]
-                cuantos = np.where(dentro, self._inicio[celda + 1] - ini, 0)
-                total = int(cuantos.sum())
+                cell = np.where(inside, vz * self.cells_x + vx, 0)
+                start_ = self._inicio[cell]
+                how_many = np.where(inside, self._inicio[cell + 1] - start_, 0)
+                total = int(how_many.sum())
                 if total == 0:
                     continue
                 # **Todos los candidatos de esta celda, de golpe.** La versión
@@ -300,35 +298,35 @@ class SpatialGrid:
                 # tenga su celda, y la resta de los inicios acumulados da el
                 # desplazamiento dentro de la celda. Son seis llamadas de numpy
                 # por celda, sean 2 candidatos o 2.000.
-                filas_rep = np.repeat(np.arange(n, dtype=np.int32), cuantos)
-                base = np.cumsum(cuantos) - cuantos
-                desplazamiento = np.arange(total, dtype=np.int32) - np.repeat(base, cuantos)
-                cand = self._orden[np.repeat(ini, cuantos) + desplazamiento]
-                if libre is not None:
-                    vivos = libre[cand]
-                    filas_rep = filas_rep[vivos]
+                rep_rows = np.repeat(np.arange(n, dtype=np.int32), how_many)
+                base = np.cumsum(how_many) - how_many
+                offset_ = np.arange(total, dtype=np.int32) - np.repeat(base, how_many)
+                cand = self._orden[np.repeat(start_, how_many) + offset_]
+                if free is not None:
+                    vivos = free[cand]
+                    rep_rows = rep_rows[vivos]
                     cand = cand[vivos]
                     if not len(cand):
                         continue
-                dxx = objetivos_xz[cand, 0] - consultas_xz[filas_rep, 0]
-                dzz = objetivos_xz[cand, 1] - consultas_xz[filas_rep, 1]
+                dxx = targets_xz[cand, 0] - queries_xz[rep_rows, 0]
+                dzz = targets_xz[cand, 1] - queries_xz[rep_rows, 1]
                 dist = (dxx * dxx + dzz * dzz).astype(np.float32)
                 # El mejor de cada fila **dentro de esta celda**: ordenar por
                 # (fila, distancia) y quedarse con el primero de cada fila.
-                orden = np.lexsort((dist, filas_rep))
-                filas_ord = filas_rep[orden]
+                orden = np.lexsort((dist, rep_rows))
+                filas_ord = rep_rows[orden]
                 primero = np.ones(len(filas_ord), dtype=bool)
                 primero[1:] = filas_ord[1:] != filas_ord[:-1]
                 candidatas = filas_ord[primero]
                 distancias = dist[orden][primero]
                 elegidas = cand[orden][primero]
                 # …y contra lo mejor de las celdas anteriores.
-                mejora = distancias < mejor[candidatas]
+                mejora = distancias < best[candidatas]
                 if mejora.any():
                     destino = candidatas[mejora]
-                    mejor[destino] = distancias[mejora]
-                    salida[destino] = elegidas[mejora]
-        return salida
+                    best[destino] = distancias[mejora]
+                    output[destino] = elegidas[mejora]
+        return output
 
 
 def sin_objetivo(indices: np.ndarray) -> int:

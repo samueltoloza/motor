@@ -1,4 +1,4 @@
-"""Construye la biblioteca nativa del motor (Nivel C, ADR-0002 enmienda 1).
+"""Construye la library nativa del motor (Nivel C, ADR-0002 enmienda 1).
 
 Subsistema 18 de la Fase 11. Tres cosas y ninguna es opcional:
 
@@ -37,7 +37,7 @@ FLAGS = (
     "/O2",  # optimiza
     "/openmp",  # el kernel multihilo (S19b: 1,7× con 4 núcleos)
     "/arch:AVX2",  # deja vectorizar al compilador
-    "/LD",  # biblioteca dinámica
+    "/LD",  # library dinámica
 )
 
 #: Flags del enlazador. `/Brepro` es lo que hace **reproducible** el artefacto:
@@ -133,7 +133,7 @@ def entorno_msvc() -> tuple[dict[str, str] | None, str]:
 
 
 def construir(*, verboso: bool = True, destino: Path | None = None) -> int:
-    """Construye la biblioteca. `destino` permite construir fuera del sitio
+    """Construye la library. `destino` permite construir fuera del sitio
     vivo — lo necesita el test de reproducibilidad, porque Windows bloquea una
     DLL cargada y el proceso que la usa no puede sobrescribirla."""
     salida = Path(destino) if destino is not None else DESTINO

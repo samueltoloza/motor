@@ -331,7 +331,7 @@ class WgpuRenderPass(RenderPass):
         self._frame.instances += instances
 
     def draw_indirect(self, buffer: WgpuBuffer, *, offset: int = 0) -> None:
-        _validar_indirecto(buffer, offset, 16, "draw_indirect")
+        _validate_indirect(buffer, offset, 16, "draw_indirect")
         self._native.draw_indirect(buffer.native, offset)
         self._frame.calls += 1
         # `draws_indirect`, y **`instances` no se toca**. La CPU no sabe cuántas
@@ -341,7 +341,7 @@ class WgpuRenderPass(RenderPass):
         self._frame.draws_indirect += 1
 
     def draw_indexed_indirect(self, buffer: WgpuBuffer, *, offset: int = 0) -> None:
-        _validar_indirecto(buffer, offset, 20, "draw_indexed_indirect")
+        _validate_indirect(buffer, offset, 20, "draw_indexed_indirect")
         self._native.draw_indexed_indirect(buffer.native, offset)
         self._frame.calls += 1
         self._frame.draws_indirect += 1
@@ -351,7 +351,7 @@ class WgpuRenderPass(RenderPass):
         self._frame.calls += 1
 
 
-def _validar_indirecto(buffer: WgpuBuffer, offset: int, bloque: int, quien: str) -> None:
+def _validate_indirect(buffer: WgpuBuffer, offset: int, bloque: int, quien: str) -> None:
     """Las tres cosas que WebGPU no perdona y que fallan de forma distinta.
 
     Sin el flag `INDIRECT` el error viene del validador de wgpu y es legible.
@@ -401,7 +401,7 @@ class WgpuComputePass(ComputePass):
         self._frame.dispatches += 1
 
     def dispatch_indirect(self, buffer: WgpuBuffer, *, offset: int = 0) -> None:
-        _validar_indirecto(buffer, offset, 12, "dispatch_indirect")
+        _validate_indirect(buffer, offset, 12, "dispatch_indirect")
         self._native.dispatch_workgroups_indirect(buffer.native, offset)
         self._frame.calls += 1
         self._frame.dispatches += 1

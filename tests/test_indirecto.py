@@ -247,12 +247,12 @@ class TestDibujoIndirecto:
 @compute @workgroup_size(1)
 fn cs(@builtin(workgroup_id) g: vec3u) { salida[g.x] = g.x + 1u; }
 """
-            salida = gfx.create_buffer(
+            output = gfx.create_buffer(
                 size=16,
                 usage=BufferUsage.STORAGE | BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
                 label="salida",
             )
-            gfx.write_buffer(salida, np.zeros(4, dtype=np.uint32))
+            gfx.write_buffer(output, np.zeros(4, dtype=np.uint32))
             indirecto = gfx.create_buffer(
                 size=12, usage=BufferUsage.INDIRECT | BufferUsage.COPY_DST, label="grupos"
             )
@@ -266,7 +266,7 @@ fn cs(@builtin(workgroup_id) g: vec3u) { salida[g.x] = g.x + 1u; }
                     ),
                 )
             )
-            grupo = gfx.create_bind_group(layout, (salida,), label="salida")
+            grupo = gfx.create_bind_group(layout, (output,), label="salida")
             pipe = gfx.create_compute_pipeline(
                 ComputePipelineDesc(shader_wgsl=wgsl, bind_layouts=(layout,), label="ind")
             )
@@ -278,7 +278,7 @@ fn cs(@builtin(workgroup_id) g: vec3u) { salida[g.x] = g.x + 1u; }
             cp.dispatch_indirect(indirecto)
             cp.end()
             stats = frame.finish()
-            leido = np.frombuffer(gfx.read_buffer(salida, size=16), dtype=np.uint32)
+            leido = np.frombuffer(gfx.read_buffer(output, size=16), dtype=np.uint32)
         finally:
             engine.close()
         # Tres grupos lanzados: las tres primeras ranuras escritas, la cuarta no.

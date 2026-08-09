@@ -21,7 +21,7 @@ import time
 
 import numpy as np
 
-from engine.spatial import SpatialGrid, raycast, raycast_fuerza_bruta
+from engine.spatial import SpatialGrid, raycast, raycast_brute_force
 
 MUNDO = 60.0
 RADIO = 0.5
@@ -53,10 +53,10 @@ def _medir(n: int) -> dict:
     grid, centros = _escena(n, 3)
     rayos = _rayos(RAYOS, 11)
     for o, d in rayos[:20]:  # calentamiento
-        raycast(grid, o, d, radios=RADIO, centros_xz=centros)
-        raycast_fuerza_bruta(o, d, radios=RADIO, centros_xz=centros)
+        raycast(grid, o, d, radii=RADIO, centers_xz=centros)
+        raycast_brute_force(o, d, radii=RADIO, centers_xz=centros)
 
-    rej, bru, celdas = [], [], []
+    rej, bru, cells = [], [], []
     for ronda in range(RONDAS):
         # Inversión de orden dentro del par: sin ella, cualquier calentamiento
         # del proceso se atribuye entero al camino que corre segundo.
@@ -64,14 +64,12 @@ def _medir(n: int) -> dict:
         for cual in orden:
             t0 = time.perf_counter()
             if cual == 0:
-                vis = [
-                    raycast(grid, o, d, radios=RADIO, centros_xz=centros).celdas for o, d in rayos
-                ]
+                vis = [raycast(grid, o, d, radii=RADIO, centers_xz=centros).cells for o, d in rayos]
                 rej.append((time.perf_counter() - t0) * 1e6 / RAYOS)
-                celdas.extend(vis)
+                cells.extend(vis)
             else:
                 for o, d in rayos:
-                    raycast_fuerza_bruta(o, d, radios=RADIO, centros_xz=centros)
+                    raycast_brute_force(o, d, radii=RADIO, centers_xz=centros)
                 bru.append((time.perf_counter() - t0) * 1e6 / RAYOS)
 
     p_rej = statistics.median(rej)
@@ -82,8 +80,8 @@ def _medir(n: int) -> dict:
         "rejilla_us_por_rayo": round(p_rej, 3),
         "fuerza_bruta_us_por_rayo": round(p_bru, 3),
         "cociente_bruta_entre_rejilla": round(p_bru / p_rej, 2),
-        "celdas_visitadas_p50": statistics.median(celdas),
-        "celdas_visitadas_max": max(celdas),
+        "celdas_visitadas_p50": statistics.median(cells),
+        "celdas_visitadas_max": max(cells),
         "celdas_de_la_rejilla": grid.n_cells,
         "dispersion_rejilla_min_max_us": [round(min(rej), 3), round(max(rej), 3)],
         "dispersion_bruta_min_max_us": [round(min(bru), 3), round(max(bru), 3)],
@@ -92,7 +90,7 @@ def _medir(n: int) -> dict:
 
 def main() -> int:
     escalas = [int(x) for x in sys.argv[1:]] or [200, 1_000, 5_000, 20_000]
-    salida = {
+    output = {
         "estado_termico": "no controlado; portatil pasivo",
         "aviso": (
             "La fuerza bruta esta VECTORIZADA en numpy y el recorrido de la "
@@ -102,7 +100,7 @@ def main() -> int:
         ),
         "escalas": [_medir(n) for n in escalas],
     }
-    print(json.dumps(salida, indent=2, ensure_ascii=False))
+    print(json.dumps(output, indent=2, ensure_ascii=False))
     return 0
 
 

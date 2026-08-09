@@ -125,7 +125,7 @@ def bloque() -> dict:
     # empieza donde empezo el 1 y los checksums salian distintos --7 de 7--.
     # Reiniciarlo es lo que hace que «carga identica» sea comprobable y no una
     # afirmacion. Toca un privado a proposito: es el arnes, no el motor.
-    g._turnos = SliceScheduler(slices=g.SLICES, capacity=g.CAPACIDAD)
+    g._turnos = SliceScheduler(slices=g.SLICES, capacity=g.CAPACITY)
     g._pedidos = 0
     g._sin_candidato = 0
     # `_destinos` y compania son scratch de MODULO: sobreviven al mundo. Un

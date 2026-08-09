@@ -7,8 +7,8 @@ recuento a la CPU reproduce el coste del readback y rompe el criterio.
 El banco tiene una tensión que hay que declarar: **para comprobar que el sistema
 simula de verdad hay que mirar el recuento alguna vez**, y mirarlo es
 exactamente lo que el criterio prohíbe hacer por frame. Se resuelve con el mismo
-truco que hace honesto al criterio: `vivas_leyendo_la_gpu()` **suma a
-`bytes_readback`**. El test de C15 corre frames sin llamarla y comprueba que el
+truco que hace honesto al criterio: `alive_reading_gpu()` **suma a
+`readback_bytes`**. El test de C15 corre frames sin llamarla y comprueba que el
 contador vale cero; los tests de comportamiento la llaman y aceptan que el
 contador suba. Un instrumento que se cuenta a sí mismo no puede mentir sobre su
 propio coste.
@@ -17,7 +17,7 @@ propio coste.
 import numpy as np
 import pytest
 
-from engine.render.particles import BYTES_ARGS, WORKGROUP, ParticleFeature
+from engine.render.particles import ARGS_BYTES, WORKGROUP, ParticleFeature
 from engine.rhi import ColorAttachment, TextureFormat
 
 ANCHO, ALTO = 128, 128
@@ -106,13 +106,13 @@ def _frame(engine, f: ParticleFeature, target, *, dt: float = DT):
 @pytest.mark.window
 class TestC15:
     def test_cien_mil_particulas_sin_un_byte_de_readback(self) -> None:
-        """El criterio, tal cual: 100.000, 60 frames, `bytes_readback == 0`."""
+        """El criterio, tal cual: 100.000, 60 frames, `readback_bytes == 0`."""
         engine = _motor()
         try:
-            f, target = _sistema(engine, capacidad=100_000, emision_por_segundo=60_000.0)
+            f, target = _sistema(engine, capacity=100_000, emission_per_second=60_000.0)
             for _ in range(60):
                 stats, img = _frame(engine, f, target)
-            readback = f.bytes_readback
+            readback = f.readback_bytes
             pintados = int((img[:, :, 0] > 0.01).sum())
         finally:
             engine.close()
@@ -130,14 +130,14 @@ class TestC15:
         """
         engine = _motor()
         try:
-            f, target = _sistema(engine, capacidad=4096, emision_por_segundo=60_000.0)
+            f, target = _sistema(engine, capacity=4096, emission_per_second=60_000.0)
             for _ in range(10):
                 _frame(engine, f, target)
-                f.vivas_leyendo_la_gpu()  # ← el sabotaje
-            readback = f.bytes_readback
+                f.alive_reading_gpu()  # ← el sabotaje
+            readback = f.readback_bytes
         finally:
             engine.close()
-        assert readback == 10 * BYTES_ARGS
+        assert readback == 10 * ARGS_BYTES
         assert readback > 0, "el sabotaje tiene que ser detectable por el propio contador"
 
 
@@ -154,12 +154,12 @@ class TestComportamiento:
         """
         engine = _motor()
         try:
-            f, target = _sistema(engine, capacidad=4096, emision_por_segundo=0.0)
+            f, target = _sistema(engine, capacity=4096, emission_per_second=0.0)
             _frame(engine, f, target)
-            primero = f.vivas_leyendo_la_gpu()
+            primero = f.alive_reading_gpu()
             for _ in range(9):
                 _frame(engine, f, target)
-            decimo = f.vivas_leyendo_la_gpu()
+            decimo = f.alive_reading_gpu()
         finally:
             engine.close()
         assert primero == 0, f"{primero} partículas vivas sin emitir ninguna"
@@ -170,13 +170,13 @@ class TestComportamiento:
         try:
             # 600/s a 1/60 = 10 por frame. Vida larga para que no muera ninguna.
             f, target = _sistema(
-                engine, capacidad=4096, emision_por_segundo=600.0, vida_inicial=100.0
+                engine, capacity=4096, emission_per_second=600.0, initial_life=100.0
             )
             _frame(engine, f, target)
-            uno = f.vivas_leyendo_la_gpu()
+            uno = f.alive_reading_gpu()
             for _ in range(4):
                 _frame(engine, f, target)
-            cinco = f.vivas_leyendo_la_gpu()
+            cinco = f.alive_reading_gpu()
         finally:
             engine.close()
         assert uno == 10, f"un frame a 10/frame dio {uno}"
@@ -188,16 +188,16 @@ class TestComportamiento:
         try:
             f, target = _sistema(
                 engine,
-                capacidad=4096,
-                emision_por_segundo=600.0,
-                vida_inicial=5.0 * DT,  # cinco frames exactos
+                capacity=4096,
+                emission_per_second=600.0,
+                initial_life=5.0 * DT,  # cinco frames exactos
             )
             for _ in range(5):
                 _frame(engine, f, target)
-            pico = f.vivas_leyendo_la_gpu()
+            pico = f.alive_reading_gpu()
             for _ in range(10):
                 _frame(engine, f, target)
-            meseta = f.vivas_leyendo_la_gpu()
+            meseta = f.alive_reading_gpu()
         finally:
             engine.close()
         assert pico > 0
@@ -216,15 +216,15 @@ class TestComportamiento:
         try:
             f, target = _sistema(
                 engine,
-                capacidad=4096,
-                emision_por_segundo=600.0,
-                vida_inicial=100.0,
-                velocidad_inicial=0.0,
-                gravedad=-20.0,
+                capacity=4096,
+                emission_per_second=600.0,
+                initial_life=100.0,
+                initial_speed=0.0,
+                gravity=-20.0,
             )
             for _ in range(30):
                 _frame(engine, f, target)
-            con = f.vivas_leyendo_la_gpu()
+            con = f.alive_reading_gpu()
             pos = np.frombuffer(
                 engine.gfx.read_buffer(f._pos, size=4096 * 16), dtype=np.float32
             ).reshape(-1, 4)
@@ -249,13 +249,13 @@ class TestComportamiento:
         engine = _motor()
         try:
             f, target = _sistema(
-                engine, capacidad=cap, emision_por_segundo=60_000.0, vida_inicial=100.0
+                engine, capacity=cap, emission_per_second=60_000.0, initial_life=100.0
             )
             # Emitir MÁS que la capacidad de un frame para que el cursor recorra
             # el pozo entero y llegue a las últimas ranuras.
             for _ in range(10):
                 _frame(engine, f, target)
-            vivas = f.vivas_leyendo_la_gpu()
+            vivas = f.alive_reading_gpu()
         finally:
             engine.close()
         assert vivas == cap, (
@@ -271,6 +271,6 @@ class TestValidacion:
         engine = _motor()
         try:
             with pytest.raises(ValueError, match="al menos"):
-                ParticleFeature(engine.gfx, capacidad=WORKGROUP - 1)
+                ParticleFeature(engine.gfx, capacity=WORKGROUP - 1)
         finally:
             engine.close()

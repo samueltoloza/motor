@@ -149,7 +149,7 @@ def compilar() -> tuple[bool, str]:
     return True, "ok"
 
 
-class ColisionNativa:
+class NativeCollision:
     """Envoltorio de `ctypes`. Sin extensión de CPython y sin ABI que seguir."""
 
     def __init__(self, lib: ctypes.CDLL, *, n: int, cells_x: int, cells_z: int) -> None:
@@ -246,9 +246,9 @@ def _p50(xs):
 
 
 def main() -> int:
-    ok, motivo = compilar()
+    ok, reason = compilar()
     if not ok:
-        print(json.dumps({"compilacion": "FALLA", "motivo": motivo}, indent=2, ensure_ascii=False))
+        print(json.dumps({"compilacion": "FALLA", "reason": reason}, indent=2, ensure_ascii=False))
         return 1
 
     lib = ctypes.CDLL(str(DLL))
@@ -260,7 +260,7 @@ def main() -> int:
     pos_np = _posiciones(rng)
     pos_c = pos_np.copy()
 
-    nativa = ColisionNativa(
+    nativa = NativeCollision(
         lib, n=AGENTES, cells_x=mundo._grid.cells_x, cells_z=mundo._grid.cells_z
     )
     celda = float(mundo._grid.cell_size)

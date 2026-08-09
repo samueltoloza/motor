@@ -19,7 +19,7 @@ ficheros— a ser imposible de construir.
 
 from dataclasses import dataclass
 
-from engine.render.transform import ESCALA_POR_OMISION, WGSL_TRANSFORM
+from engine.render.transform import DEFAULT_SCALE, WGSL_TRANSFORM
 from engine.rhi import VertexAttribute, VertexBufferLayout, VertexFormat
 
 VERTEX_FLOATS = 8
@@ -32,7 +32,7 @@ LOC_ISLOT = 4
 LOC_IQUAT = 5
 LOC_IESCALA = 6
 
-_GEOMETRIA = VertexBufferLayout(
+_GEOMETRY = VertexBufferLayout(
     stride=VERTEX_STRIDE,
     attributes=(
         VertexAttribute(location=0, format=VertexFormat.FLOAT32X3, offset=0),
@@ -63,18 +63,18 @@ class InstanceLayout:
     leer posiciones con stride 40 en vez de 12. Se descartó por eso.
     """
 
-    rotacion: bool = False
-    escala: bool = False
+    rotation: bool = False
+    scale: bool = False
 
     @property
-    def bytes_por_instancia(self) -> int:
+    def bytes_per_instance(self) -> int:
         """12 (pos) + 4 (slot) + 16 (quat) + 12 (escala) según lo declarado."""
-        return 16 + (16 if self.rotacion else 0) + (12 if self.escala else 0)
+        return 16 + (16 if self.rotation else 0) + (12 if self.scale else 0)
 
     def layouts(self) -> tuple[VertexBufferLayout, ...]:
         """Los buffers de vértice, en el orden en que hay que enlazarlos."""
         out = [
-            _GEOMETRIA,
+            _GEOMETRY,
             VertexBufferLayout(
                 stride=12,
                 per_instance=True,
@@ -90,7 +90,7 @@ class InstanceLayout:
                 ),
             ),
         ]
-        if self.rotacion:
+        if self.rotation:
             out.append(
                 VertexBufferLayout(
                     stride=16,
@@ -102,7 +102,7 @@ class InstanceLayout:
                     ),
                 )
             )
-        if self.escala:
+        if self.scale:
             out.append(
                 VertexBufferLayout(
                     stride=12,
@@ -116,25 +116,25 @@ class InstanceLayout:
             )
         return tuple(out)
 
-    def wgsl_campos(self) -> str:
+    def wgsl_fields(self) -> str:
         """Las líneas de `VSIn` para los streams por instancia declarados."""
-        lineas = [
+        lines = [
             f"    @location({LOC_IPOS}) ipos: vec3f,",
             f"    @location({LOC_ISLOT}) islot: u32,",
         ]
-        if self.rotacion:
-            lineas.append(f"    @location({LOC_IQUAT}) iquat: vec4f,")
-        if self.escala:
-            lineas.append(f"    @location({LOC_IESCALA}) iscale: vec3f,")
-        return "\n".join(lineas)
+        if self.rotation:
+            lines.append(f"    @location({LOC_IQUAT}) iquat: vec4f,")
+        if self.scale:
+            lines.append(f"    @location({LOC_IESCALA}) iscale: vec3f,")
+        return "\n".join(lines)
 
-    def expr_quat(self, entrada: str = "in") -> str:
+    def expr_quat(self, entry: str = "in") -> str:
         """La rotación de esta instancia, o la identidad si no hay stream."""
-        return f"{entrada}.iquat" if self.rotacion else "vec4f(0.0, 0.0, 0.0, 1.0)"
+        return f"{entry}.iquat" if self.rotation else "vec4f(0.0, 0.0, 0.0, 1.0)"
 
-    def expr_escala(self, entrada: str = "in") -> str:
+    def expr_scale(self, entry: str = "in") -> str:
         """La escala de esta instancia, o la heredada del WGSL de la Fase 4."""
-        return f"{entrada}.iscale" if self.escala else f"vec3f({ESCALA_POR_OMISION})"
+        return f"{entry}.iscale" if self.scale else f"vec3f({DEFAULT_SCALE})"
 
     def wgsl(self) -> str:
         """La matemática compartida más `instance_world`, con firma **fija**.
@@ -148,9 +148,9 @@ class InstanceLayout:
             WGSL_TRANSFORM
             + """
 fn instance_world(pos: vec3f, ipos: vec3f, iquat: vec4f, iscale: vec3f) -> vec3f {
-    // Escalar, rotar, trasladar. En ese orden: trasladar antes de rotar gira el
+    // Escalar, rotar, trasladar. En ese order: trasladar antes de rotar gira el
     // objeto alrededor del origen del MUNDO en vez de alrededor de sí mismo.
-    return quat_rotar(iquat, pos * iscale) + ipos;
+    return quat_rotate(iquat, pos * iscale) + ipos;
 }
 """
         )
@@ -159,20 +159,20 @@ fn instance_world(pos: vec3f, ipos: vec3f, iquat: vec4f, iscale: vec3f) -> vec3f
 #: La variante sin rotación ni escala: exactamente lo que el motor dibujaba
 #: antes de la Fase 11, hasta el `0.5` incluido. Es el valor por omisión para
 #: que ninguna escena existente cambie un solo píxel al abrir esta fase.
-LAYOUT_BASE = InstanceLayout()
+BASE_LAYOUT = InstanceLayout()
 
 #: Compatibilidad: el layout plano que importaban los tres pipelines. Se
 #: mantiene porque el motor tiene bancos que lo comparan y porque la variante
 #: base sigue siendo la mayoritaria.
-GEOMETRY_LAYOUTS = LAYOUT_BASE.layouts()
+GEOMETRY_LAYOUTS = BASE_LAYOUT.layouts()
 
 #: Ídem para el WGSL. Ya no es una constante escrita a mano sino la emisión de
 #: la variante base: una sola fuente para las dos formas de pedirlo.
-WGSL_INSTANCE_WORLD = LAYOUT_BASE.wgsl()
+WGSL_INSTANCE_WORLD = BASE_LAYOUT.wgsl()
 
 __all__ = [
+    "BASE_LAYOUT",
     "GEOMETRY_LAYOUTS",
-    "LAYOUT_BASE",
     "LOC_IESCALA",
     "LOC_IPOS",
     "LOC_IQUAT",

@@ -62,9 +62,9 @@ class Esc:
 
 VARIANTES = {
     "base": InstanceLayout(),
-    "rotacion": InstanceLayout(rotacion=True),
-    "escala": InstanceLayout(escala=True),
-    "completa": InstanceLayout(rotacion=True, escala=True),
+    "rotation": InstanceLayout(rotation=True),
+    "scale": InstanceLayout(scale=True),
+    "completa": InstanceLayout(rotation=True, scale=True),
 }
 
 
@@ -80,8 +80,8 @@ def _medir(nombre: str, n: int) -> dict:
         engine.gfx,
         cube_mesh(),
         Pos,
-        rotation_component=Rot if layout.rotacion else None,
-        scale_component=Esc if layout.escala else None,
+        rotation_component=Rot if layout.rotation else None,
+        scale_component=Esc if layout.scale else None,
     )
     engine.add_feature(escena)
 
@@ -89,11 +89,11 @@ def _medir(nombre: str, n: int) -> dict:
         rng = np.random.default_rng(5)
         pos = rng.uniform(-MUNDO, MUNDO, (n, 3)).astype(np.float32)
         comps = [Pos(xyz=pos)]
-        if layout.rotacion:
+        if layout.rotation:
             ejes = rng.standard_normal((n, 3)).astype(np.float32)
             ejes[:, 1] += 2.0  # nunca nulo
-            comps.append(Rot(xyzw=T.de_eje_angulo(ejes, rng.random(n).astype(np.float32) * 6.28)))
-        if layout.escala:
+            comps.append(Rot(xyzw=T.from_axis_angle(ejes, rng.random(n).astype(np.float32) * 6.28)))
+        if layout.scale:
             comps.append(Esc(xyz=(rng.random((n, 3)).astype(np.float32) * 0.5 + 0.25)))
         world.spawn_batch(n, *comps)
 
@@ -195,7 +195,7 @@ def _sabotaje_entrelazado(n: int) -> dict:
 
 def main() -> int:
     escalas = [int(x) for x in sys.argv[1:]] or [5_000, 20_000]
-    salida = {
+    output = {
         "estado_termico": "no controlado; portatil pasivo",
         "aviso": (
             "extract_ms NO es CPU limpia: write_buffer toca el driver y la iGPU "
@@ -218,11 +218,11 @@ def main() -> int:
                 }
                 for k, v in absolutos.items()
             },
-            "bytes_por_instancia": {k: L.bytes_por_instancia for k, L in VARIANTES.items()},
+            "bytes_per_instance": {k: L.bytes_per_instance for k, L in VARIANTES.items()},
             "pareado_base_vs_completa": _pareado("base", "completa", n),
             "sabotaje_entrelazado": _sabotaje_entrelazado(n),
         }
-        puerta = salida["puertas_c2"].get(str(n))
+        puerta = output["puertas_c2"].get(str(n))
         if puerta is not None:
             # La puerta es sobre el INCREMENTO, no sobre el absoluto: el diseño
             # v5 la fija «desde lo medido por el panel (+0,032 a +0,052), deja
@@ -232,8 +232,8 @@ def main() -> int:
             inc = fila["pareado_base_vs_completa"]["incremento_p50_ms"]
             fila["cumple_c2"] = bool(inc <= puerta)
             fila["margen_sobre_la_puerta_ms"] = round(puerta - inc, 5)
-        salida["escalas"].append(fila)
-    print(json.dumps(salida, indent=2, ensure_ascii=False))
+        output["escalas"].append(fila)
+    print(json.dumps(output, indent=2, ensure_ascii=False))
     return 0
 
 

@@ -34,12 +34,12 @@ import pytest
 from engine.assets.formats import AssetError
 from engine.assets.skeleton import (
     SkeletonAsset,
+    global_poses,
     import_skeleton,
-    matrices_de_piel,
-    muestrear,
-    normalizar_pesos,
-    poses_globales,
+    normalize_weights,
     read_skeleton,
+    sample_clip,
+    skin_matrices,
     write_skeleton,
 )
 from engine.render import transform as T
@@ -81,7 +81,7 @@ def _global_esperada(nombre: str) -> np.ndarray:
     """Posición global de un nodo en reposo, sumando la cadena a mano.
 
     Con rotaciones a identidad, componer es sumar. Es el oráculo del criterio y
-    **no usa `poses_globales`**: un oráculo que llame a lo que verifica no
+    **no usa `global_poses`**: un oráculo que llame a lo que verifica no
     verifica nada.
     """
     p = np.zeros(3, dtype=np.float64)
@@ -122,11 +122,11 @@ def make_glb_skinned(*, con_animacion: bool = True, interp: str = "LINEAR") -> t
     indices = {n: i for i, n in enumerate(ORDEN_EN_EL_FICHERO)}
     nodes = []
     for nombre in ORDEN_EN_EL_FICHERO:
-        nodo: dict = {"name": nombre, "translation": list(LOCALES[nombre])}
+        node: dict = {"name": nombre, "translation": list(LOCALES[nombre])}
         hijos = HIJOS[nombre]
         if hijos:
-            nodo["children"] = [indices[h] for h in hijos]
-        nodes.append(nodo)
+            node["children"] = [indices[h] for h in hijos]
+        nodes.append(node)
 
     # inverseBindMatrices: la inversa de la global de reposo. Se escriben en
     # COLUMNA-mayor, que es lo que manda glTF.
@@ -184,13 +184,13 @@ def make_glb_skinned(*, con_animacion: bool = True, interp: str = "LINEAR") -> t
     }
 
     if con_animacion:
-        tiempos = np.array([0.0, 0.5, 1.0], dtype=np.float32)
+        times = np.array([0.0, 0.5, 1.0], dtype=np.float32)
         # El brazo gira 0 → 90° → 180° sobre +Y. Con esos valores, el slerp en
         # t=0,25 tiene que dar 45° exactos, que es un número comprobable.
         rot = np.stack(
-            [T.de_eje_angulo([0.0, 1.0, 0.0], a)[0] for a in (0.0, math.pi / 2, math.pi)]
+            [T.from_axis_angle([0.0, 1.0, 0.0], a)[0] for a in (0.0, math.pi / 2, math.pi)]
         ).astype(np.float32)
-        t_acc = _accessor(blob, views, accessors, tiempos.reshape(-1, 1), "SCALAR")
+        t_acc = _accessor(blob, views, accessors, times.reshape(-1, 1), "SCALAR")
         r_acc = _accessor(blob, views, accessors, rot, "VEC4")
         gltf["animations"] = [
             {
@@ -201,7 +201,7 @@ def make_glb_skinned(*, con_animacion: bool = True, interp: str = "LINEAR") -> t
                 ],
             }
         ]
-        verdad["tiempos"] = tiempos
+        verdad["times"] = times
         verdad["rotaciones"] = rot
 
     gltf["buffers"] = [{"byteLength": len(blob)}]
@@ -229,12 +229,12 @@ class TestJerarquia:
         a destiempo», nunca como «el orden está mal».
         """
         skel, _, _ = import_skeleton(make_glb_skinned()[0])
-        for i, p in enumerate(skel.padres):
-            assert p < i, f"nodo {i} ({skel.nombres[i]}) tiene padre {p}"
+        for i, p in enumerate(skel.parents):
+            assert p < i, f"nodo {i} ({skel.names[i]}) tiene padre {p}"
 
     def test_la_jerarquia_es_la_del_fichero(self) -> None:
         skel, _, _ = import_skeleton(make_glb_skinned()[0])
-        por_nombre = {n: i for i, n in enumerate(skel.nombres)}
+        por_nombre = {n: i for i, n in enumerate(skel.names)}
         for nombre, esperado in (
             ("raiz", None),
             ("brazo", "raiz"),
@@ -242,15 +242,15 @@ class TestJerarquia:
             ("mano", "antebrazo"),
             ("cola", "raiz"),
         ):
-            p = int(skel.padres[por_nombre[nombre]])
-            real = None if p < 0 else skel.nombres[p]
+            p = int(skel.parents[por_nombre[nombre]])
+            real = None if p < 0 else skel.names[p]
             assert real == esperado, f"{nombre}: padre {real}, se esperaba {esperado}"
 
     def test_las_poses_globales_componen_con_el_padre(self) -> None:
         """El criterio. Comparado contra la suma de la cadena hecha a mano."""
         skel, _, _ = import_skeleton(make_glb_skinned()[0])
-        g = poses_globales(skel)
-        por_nombre = {n: i for i, n in enumerate(skel.nombres)}
+        g = global_poses(skel)
+        por_nombre = {n: i for i, n in enumerate(skel.names)}
         for nombre in LOCALES:
             medido = g[por_nombre[nombre], 3, :3]
             assert medido == pytest.approx(_global_esperada(nombre), abs=1e-5), nombre
@@ -264,32 +264,32 @@ class TestJerarquia:
         que este banco tenga cuatro.
         """
         skel, _, _ = import_skeleton(make_glb_skinned()[0])
-        bien = poses_globales(skel)
-        por_nombre = {n: i for i, n in enumerate(skel.nombres)}
+        bien = global_poses(skel)
+        por_nombre = {n: i for i, n in enumerate(skel.names)}
         i = por_nombre["mano"]
         # El sabotaje: la global es la local, sin mirar al padre.
-        saboteada = skel.reposo_t[i]
+        saboteada = skel.rest_t[i]
         error = float(np.linalg.norm(bien[i, 3, :3] - saboteada))
         assert error == pytest.approx(3.0, abs=1e-5), f"separación {error}"
 
     def test_un_ciclo_en_la_jerarquia_se_rechaza(self) -> None:
         """Colgarse sería el otro final posible, y es el peor."""
         skel = SkeletonAsset(
-            nombres=("a", "b"),
-            padres=np.array([1, 0], dtype=np.int32),
-            reposo_t=np.zeros((2, 3), dtype=np.float32),
-            reposo_r=np.tile(T.IDENTIDAD, (2, 1)),
-            reposo_s=np.ones((2, 3), dtype=np.float32),
+            names=("a", "b"),
+            parents=np.array([1, 0], dtype=np.int32),
+            rest_t=np.zeros((2, 3), dtype=np.float32),
+            rest_r=np.tile(T.IDENTITY, (2, 1)),
+            rest_s=np.ones((2, 3), dtype=np.float32),
             joints=np.array([0], dtype=np.int32),
             inverse_bind=np.tile(np.eye(4, dtype=np.float32), (1, 1, 1)),
         )
-        # `poses_globales` no puede detectarlo —confía en el invariante— así que
+        # `global_poses` no puede detectarlo —confía en el invariante— así que
         # la guarda vive en la importación. Aquí se comprueba el importador.
-        from engine.assets.skeleton import _orden_topologico
+        from engine.assets.skeleton import _topological_order
 
         with pytest.raises(AssetError, match="ciclo"):
-            _orden_topologico([1, 0])
-        assert skel.n_nodos == 2
+            _topological_order([1, 0])
+        assert skel.n_nodes == 2
 
     def test_dos_padres_para_un_nodo_se_rechazan(self) -> None:
         glb, _ = make_glb_skinned()
@@ -322,8 +322,8 @@ class TestDatosDelFichero:
         es el error clásico y da una matriz que también existe.
         """
         skel, _, _ = import_skeleton(make_glb_skinned()[0])
-        piel = matrices_de_piel(skel, poses_globales(skel))
-        assert piel == pytest.approx(np.tile(np.eye(4), (skel.n_joints, 1, 1)), abs=1e-5)
+        skin = skin_matrices(skel, global_poses(skel))
+        assert skin == pytest.approx(np.tile(np.eye(4), (skel.n_joints, 1, 1)), abs=1e-5)
 
     def test_los_pesos_llegan_sin_normalizar(self) -> None:
         """El importador **no** normaliza, y eso es el contrato.
@@ -333,13 +333,13 @@ class TestDatosDelFichero:
         tapado por el importador en vez de detectado por el criterio.
         """
         glb, verdad = make_glb_skinned()
-        _, _, piel = import_skeleton(glb)
-        assert piel is not None
-        assert piel.weights == pytest.approx(verdad["weights_v"])
-        assert piel.joints.tolist() == verdad["joints_v"].tolist()
-        sumas = piel.weights.sum(axis=1)
+        _, _, skin = import_skeleton(glb)
+        assert skin is not None
+        assert skin.weights == pytest.approx(verdad["weights_v"])
+        assert skin.joints.tolist() == verdad["joints_v"].tolist()
+        sumas = skin.weights.sum(axis=1)
         assert not np.allclose(sumas, 1.0), "el fichero traía 0,9 y llegó normalizado"
-        assert normalizar_pesos(piel.weights).sum(axis=1) == pytest.approx(1.0)
+        assert normalize_weights(skin.weights).sum(axis=1) == pytest.approx(1.0)
 
     def test_un_fichero_sin_skin_se_rechaza(self) -> None:
         from tests.test_assets import make_glb
@@ -352,13 +352,13 @@ class TestClips:
     def test_los_canales_son_los_del_fichero(self) -> None:
         glb, verdad = make_glb_skinned()
         skel, clips, _ = import_skeleton(glb)
-        assert len(clips) == 1 and clips[0].nombre == "saludo"
-        canal = clips[0].canales[0]
-        assert canal.ruta == "rotation"
-        assert skel.nombres[canal.nodo] == "brazo"
-        assert canal.tiempos == pytest.approx(verdad["tiempos"])
-        assert canal.valores == pytest.approx(verdad["rotaciones"])
-        assert clips[0].duracion == pytest.approx(1.0)
+        assert len(clips) == 1 and clips[0].name == "saludo"
+        canal = clips[0].channels[0]
+        assert canal.path == "rotation"
+        assert skel.names[canal.node] == "brazo"
+        assert canal.times == pytest.approx(verdad["times"])
+        assert canal.values == pytest.approx(verdad["rotaciones"])
+        assert clips[0].duration == pytest.approx(1.0)
 
     def test_el_slerp_da_el_angulo_intermedio_exacto(self) -> None:
         """t = 0,25 entre 0° y 90° tiene que dar 45°, no «algo entre medias».
@@ -368,8 +368,8 @@ class TestClips:
         el número para que sustituir slerp por lerp falle.
         """
         skel, clips, _ = import_skeleton(make_glb_skinned()[0])
-        por_nombre = {n: i for i, n in enumerate(skel.nombres)}
-        _, r, _ = muestrear(clips[0], skel, 0.25)
+        por_nombre = {n: i for i, n in enumerate(skel.names)}
+        _, r, _ = sample_clip(clips[0], skel, 0.25)
         q = r[por_nombre["brazo"]]
         assert float(np.linalg.norm(q)) == pytest.approx(1.0, abs=1e-6)
         angulo = 2.0 * math.degrees(math.acos(min(1.0, abs(float(q[3])))))
@@ -377,9 +377,9 @@ class TestClips:
 
     def test_step_no_interpola(self) -> None:
         skel, clips, _ = import_skeleton(make_glb_skinned(interp="STEP")[0])
-        por_nombre = {n: i for i, n in enumerate(skel.nombres)}
-        _, r, _ = muestrear(clips[0], skel, 0.25)
-        assert r[por_nombre["brazo"]] == pytest.approx(T.IDENTIDAD, abs=1e-6)
+        por_nombre = {n: i for i, n in enumerate(skel.names)}
+        _, r, _ = sample_clip(clips[0], skel, 0.25)
+        assert r[por_nombre["brazo"]] == pytest.approx(T.IDENTITY, abs=1e-6)
 
     def test_muestrear_parte_del_reposo_y_no_de_ceros(self) -> None:
         """Un clip que solo rota un brazo no puede mover el resto del cuerpo.
@@ -388,9 +388,9 @@ class TestClips:
         el síntoma —el personaje se dobla sobre sí mismo— no señala al muestreo.
         """
         skel, clips, _ = import_skeleton(make_glb_skinned()[0])
-        t, _, s = muestrear(clips[0], skel, 0.5)
-        assert t == pytest.approx(skel.reposo_t)
-        assert s == pytest.approx(skel.reposo_s)
+        t, _, s = sample_clip(clips[0], skel, 0.5)
+        assert t == pytest.approx(skel.rest_t)
+        assert s == pytest.approx(skel.rest_s)
 
     def test_la_animacion_mueve_de_verdad_al_hueso_hijo(self) -> None:
         """El brazo gira 180° y la mano tiene que acabar al otro lado.
@@ -400,9 +400,9 @@ class TestClips:
         brazo se refleja. Sin composición de padre, la mano no se enteraría.
         """
         skel, clips, _ = import_skeleton(make_glb_skinned()[0])
-        por_nombre = {n: i for i, n in enumerate(skel.nombres)}
-        t, r, s = muestrear(clips[0], skel, 1.0)
-        g = poses_globales(skel, t, r, s)
+        por_nombre = {n: i for i, n in enumerate(skel.names)}
+        t, r, s = sample_clip(clips[0], skel, 1.0)
+        g = global_poses(skel, t, r, s)
         mano = g[por_nombre["mano"], 3, :3]
         # raiz(0) + brazo(1) girado 180° arrastra antebrazo(2) y mano(1,5):
         # 1 − 2 − 1,5 = −2,5 en x.
@@ -421,29 +421,29 @@ class TestClips:
 class TestCocinado:
     def test_el_ciclo_de_escritura_y_lectura_es_exacto(self, tmp_path) -> None:
         skel, _, _ = import_skeleton(make_glb_skinned()[0])
-        ruta = tmp_path / "x.mskel"
-        write_skeleton(ruta, skel)
-        vuelta = read_skeleton(ruta)
-        assert vuelta.nombres == skel.nombres
-        assert vuelta.padres.tolist() == skel.padres.tolist()
+        path = tmp_path / "x.mskel"
+        write_skeleton(path, skel)
+        vuelta = read_skeleton(path)
+        assert vuelta.names == skel.names
+        assert vuelta.parents.tolist() == skel.parents.tolist()
         assert vuelta.joints.tolist() == skel.joints.tolist()
         for a, b in (
-            (vuelta.reposo_t, skel.reposo_t),
-            (vuelta.reposo_r, skel.reposo_r),
-            (vuelta.reposo_s, skel.reposo_s),
+            (vuelta.rest_t, skel.rest_t),
+            (vuelta.rest_r, skel.rest_r),
+            (vuelta.rest_s, skel.rest_s),
             (vuelta.inverse_bind, skel.inverse_bind),
         ):
             assert np.array_equal(a, b), "el cocinado no es bit a bit"
 
     def test_una_version_vieja_se_rechaza_con_instruccion(self, tmp_path) -> None:
         skel, _, _ = import_skeleton(make_glb_skinned()[0])
-        ruta = tmp_path / "x.mskel"
-        write_skeleton(ruta, skel)
-        crudo = bytearray(ruta.read_bytes())
+        path = tmp_path / "x.mskel"
+        write_skeleton(path, skel)
+        crudo = bytearray(path.read_bytes())
         crudo[8:12] = (99).to_bytes(4, "little")
-        ruta.write_bytes(bytes(crudo))
+        path.write_bytes(bytes(crudo))
         with pytest.raises(AssetError, match="re-cocinar"):
-            read_skeleton(ruta)
+            read_skeleton(path)
 
     def test_el_orden_topologico_es_estable(self) -> None:
         """Dos importaciones del mismo fichero dan el mismo orden.
@@ -455,8 +455,8 @@ class TestCocinado:
         glb, _ = make_glb_skinned()
         a, _, _ = import_skeleton(glb)
         b, _, _ = import_skeleton(glb)
-        assert a.nombres == b.nombres
-        assert a.padres.tolist() == b.padres.tolist()
+        assert a.names == b.names
+        assert a.parents.tolist() == b.parents.tolist()
 
 
 class TestUnFuenteDosCocinados:

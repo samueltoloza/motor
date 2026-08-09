@@ -26,7 +26,7 @@ from benchmarks.s19_techo_nativo import (
     DLL,
     PASADAS,
     RADIO,
-    ColisionNativa,
+    NativeCollision,
     Stats,
     _mundo,
     _posiciones,
@@ -37,7 +37,7 @@ HILOS = (1, 2, 4, 8)
 RONDAS = 40
 
 
-class ColisionNativaMt(ColisionNativa):
+class ColisionNativaMt(NativeCollision):
     """El mismo envoltorio, con el pool de acumuladores por hilo."""
 
     def __init__(self, lib, *, n, cells_x, cells_z, hilos_max: int) -> None:
@@ -99,9 +99,9 @@ class ColisionNativaMt(ColisionNativa):
 
 
 def main() -> int:
-    ok, motivo = compilar()
+    ok, reason = compilar()
     if not ok:
-        print(json.dumps({"compilacion": "FALLA", "motivo": motivo}, indent=2, ensure_ascii=False))
+        print(json.dumps({"compilacion": "FALLA", "reason": reason}, indent=2, ensure_ascii=False))
         return 1
 
     lib = ctypes.CDLL(str(DLL))

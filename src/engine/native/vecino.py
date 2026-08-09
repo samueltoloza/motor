@@ -16,7 +16,7 @@ import ctypes
 
 import numpy as np
 
-from engine.native import biblioteca
+from engine.native import library
 
 _fn = None
 _intentado = False
@@ -27,7 +27,7 @@ def _cargar():
     if _intentado:
         return _fn
     _intentado = True
-    lib = biblioteca()
+    lib = library()
     if lib is None:
         return None
     fn = lib.nearest_libre
@@ -56,7 +56,7 @@ def _cargar():
     return _fn
 
 
-def disponible() -> bool:
+def available() -> bool:
     return _cargar() is not None
 
 
@@ -68,20 +68,20 @@ def _strides(a: np.ndarray) -> tuple[int, int] | None:
     """
     if a.dtype != np.float32 or a.ndim != 2 or a.shape[1] != 2:
         return None
-    fila, col = a.strides
-    if fila % 4 or col % 4:
+    row, col = a.strides
+    if row % 4 or col % 4:
         return None
-    return fila // 4, col // 4
+    return row // 4, col // 4
 
 
 def nearest(
     grid,
-    consultas_xz: np.ndarray,
-    objetivos_xz: np.ndarray,
+    queries_xz: np.ndarray,
+    targets_xz: np.ndarray,
     *,
-    libre: np.ndarray | None,
+    free: np.ndarray | None,
     rings: int,
-    salida: np.ndarray,
+    output: np.ndarray,
 ) -> bool:
     """Rellena `salida` por el camino nativo. `False` si no pudo hacerse cargo.
 
@@ -92,34 +92,34 @@ def nearest(
     fn = _cargar()
     if fn is None:
         return False
-    sc = _strides(consultas_xz)
-    so = _strides(objetivos_xz)
+    sc = _strides(queries_xz)
+    so = _strides(targets_xz)
     if sc is None or so is None:
         return False
-    if salida.dtype != np.int32 or not salida.flags["C_CONTIGUOUS"]:
+    if output.dtype != np.int32 or not output.flags["C_CONTIGUOUS"]:
         return False
-    if libre is not None:
-        if libre.dtype != np.bool_ or not libre.flags["C_CONTIGUOUS"]:
+    if free is not None:
+        if free.dtype != np.bool_ or not free.flags["C_CONTIGUOUS"]:
             return False
-        if len(libre) != len(objetivos_xz):
+        if len(free) != len(targets_xz):
             return False
     if grid._inicio.dtype != np.int32 or grid._orden.dtype != np.int32:
         return False
 
     p_libre = (
-        libre.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
-        if libre is not None
+        free.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+        if free is not None
         else ctypes.cast(None, ctypes.POINTER(ctypes.c_uint8))
     )
     fn(
-        consultas_xz.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        queries_xz.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
         ctypes.c_int32(sc[0]),
         ctypes.c_int32(sc[1]),
-        ctypes.c_int32(len(consultas_xz)),
-        objetivos_xz.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        ctypes.c_int32(len(queries_xz)),
+        targets_xz.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
         ctypes.c_int32(so[0]),
         ctypes.c_int32(so[1]),
-        ctypes.c_int32(len(objetivos_xz)),
+        ctypes.c_int32(len(targets_xz)),
         p_libre,
         ctypes.c_float(grid.origin[0]),
         ctypes.c_float(grid.origin[1]),
@@ -129,9 +129,9 @@ def nearest(
         ctypes.c_int32(int(rings)),
         grid._inicio.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
         grid._orden.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-        salida.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        output.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
     )
     return True
 
 
-__all__ = ["disponible", "nearest"]
+__all__ = ["available", "nearest"]

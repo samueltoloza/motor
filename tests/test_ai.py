@@ -212,7 +212,7 @@ class TestConsultaEspacial:
         grid = self._rejilla(objetivos)
         consultas = np.array([[0.5, 0.0]], dtype=np.float32)
         libre = np.array([False, True])
-        assert grid.nearest(consultas, objetivos, libre=libre, rings=1).tolist() == [1]
+        assert grid.nearest(consultas, objetivos, free=libre, rings=1).tolist() == [1]
 
     def test_sin_candidato_devuelve_menos_uno_y_es_contable(self) -> None:
         """**El fallback es explícito.** Un cero se confundiría con el objetivo 0,
@@ -242,7 +242,7 @@ class TestConsultaEspacial:
         libre = rng.random(400) > 0.3
         grid = self._rejilla(objetivos)
         # Anillo generoso para que la rejilla no pueda excusarse en la cota.
-        idx = grid.nearest(consultas, objetivos, libre=libre, rings=10)
+        idx = grid.nearest(consultas, objetivos, free=libre, rings=10)
 
         d = ((objetivos[None, :, 0] - consultas[:, None, 0]) ** 2) + (
             (objetivos[None, :, 1] - consultas[:, None, 1]) ** 2

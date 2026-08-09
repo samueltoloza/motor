@@ -11,7 +11,7 @@ Está partido en tres bloques, y el orden no es casual:
    analítica y contra dos sabotajes.
 
 El bloque 3 tiene una trampa que hay que declarar: comparar la GPU contra
-`transform.aplicar()` sería tautológico si las dos tuvieran el mismo error de
+`transform.apply_trs()` sería tautológico si las dos tuvieran el mismo error de
 orden. Por eso hay además **una cota calculada a mano** —un caso concreto con
 números que no salen de ninguna de las dos implementaciones— que fija el
 resultado con independencia de ambas.
@@ -69,55 +69,55 @@ class TestCuaternion:
         giran, las sombras acompañan— y solo se nota al importar un glTF, que
         aparece girado 180° respecto a como lo exportó el artista.
         """
-        q = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)
-        v = T.rotar(q, np.array([[1.0, 0.0, 0.0]], dtype=np.float32))[0]
+        q = T.from_axis_angle([0.0, 1.0, 0.0], math.pi / 2)
+        v = T.rotate(q, np.array([[1.0, 0.0, 0.0]], dtype=np.float32))[0]
         assert v == pytest.approx([0.0, 0.0, -1.0], abs=1e-6)
 
     def test_la_matriz_y_el_cuaternion_dicen_lo_mismo(self) -> None:
         """Dos caminos independientes al mismo resultado.
 
-        `a_matriz` no se usa en el camino caliente; existe para poder componer
+        `to_matrix` no se usa en el camino caliente; existe para poder componer
         con otras transformaciones. Que coincida con `rotar` es lo que permite
         usar cualquiera de las dos sin preguntarse cuál es la buena.
         """
         rng = np.random.default_rng(7)
         for _ in range(20):
-            q = T.normalizar(rng.standard_normal(4).astype(np.float32))
+            q = T.normalize(rng.standard_normal(4).astype(np.float32))
             v = rng.standard_normal((5, 3)).astype(np.float32)
-            assert T.rotar(q, v) == pytest.approx(v @ T.a_matriz(q).T, abs=2e-6)
+            assert T.rotate(q, v) == pytest.approx(v @ T.to_matrix(q).T, abs=2e-6)
 
     def test_la_rotacion_conserva_la_longitud(self) -> None:
         rng = np.random.default_rng(11)
-        q = T.normalizar(rng.standard_normal(4).astype(np.float32))
+        q = T.normalize(rng.standard_normal(4).astype(np.float32))
         v = rng.standard_normal((64, 3)).astype(np.float32)
-        assert np.linalg.norm(T.rotar(q, v), axis=1) == pytest.approx(
+        assert np.linalg.norm(T.rotate(q, v), axis=1) == pytest.approx(
             np.linalg.norm(v, axis=1), rel=1e-5
         )
 
     def test_la_composicion_aplica_el_segundo_primero(self) -> None:
-        """`multiplicar(a, b)` = «b y luego a». Invertirlo no lanza: gira mal."""
-        a = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)
-        b = T.de_eje_angulo([1.0, 0.0, 0.0], math.pi / 2)
+        """`multiply(a, b)` = «b y luego a». Invertirlo no lanza: gira mal."""
+        a = T.from_axis_angle([0.0, 1.0, 0.0], math.pi / 2)
+        b = T.from_axis_angle([1.0, 0.0, 0.0], math.pi / 2)
         v = np.array([[0.0, 0.0, 1.0]], dtype=np.float32)
-        esperado = T.rotar(a, T.rotar(b, v))
-        assert T.rotar(T.multiplicar(a, b), v) == pytest.approx(esperado, abs=2e-6)
+        esperado = T.rotate(a, T.rotate(b, v))
+        assert T.rotate(T.multiply(a, b), v) == pytest.approx(esperado, abs=2e-6)
         # Y la prueba de que el orden importa: al revés da OTRA cosa.
-        assert T.rotar(T.multiplicar(b, a), v) != pytest.approx(esperado, abs=1e-3)
+        assert T.rotate(T.multiply(b, a), v) != pytest.approx(esperado, abs=1e-3)
 
     def test_la_identidad_no_mueve_nada(self) -> None:
         v = np.array([[1.0, 2.0, 3.0]], dtype=np.float32)
-        assert T.rotar(T.IDENTIDAD, v) == pytest.approx(v)
-        assert T.rotar(np.zeros(4, dtype=np.float32), v) == pytest.approx(v)
+        assert T.rotate(T.IDENTITY, v) == pytest.approx(v)
+        assert T.rotate(np.zeros(4, dtype=np.float32), v) == pytest.approx(v)
 
     def test_el_eje_nulo_se_rechaza(self) -> None:
         """Con eje nulo la rotación no está definida; devolver algo sería peor."""
         with pytest.raises(ValueError, match="nulo"):
-            T.de_eje_angulo([0.0, 0.0, 0.0], 1.0)
+            T.from_axis_angle([0.0, 0.0, 0.0], 1.0)
 
     def test_el_eje_se_normaliza(self) -> None:
         """Pasarlo sin normalizar es el error común, y no debe escalar nada."""
-        a = T.de_eje_angulo([0.0, 3.0, 0.0], 0.7)
-        b = T.de_eje_angulo([0.0, 1.0, 0.0], 0.7)
+        a = T.from_axis_angle([0.0, 3.0, 0.0], 0.7)
+        b = T.from_axis_angle([0.0, 1.0, 0.0], 0.7)
         assert a == pytest.approx(b, abs=1e-6)
 
     def test_aplicar_escala_rota_y_traslada_en_ese_orden(self) -> None:
@@ -132,8 +132,8 @@ class TestCuaternion:
         Los tres son «una transformación»; solo uno es el contrato.
         """
         v = np.array([[1.0, 0.0, 0.0]], dtype=np.float32)
-        q = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)
-        out = T.aplicar(v, q, np.array([2.0, 1.0, 1.0]), np.array([10.0, 0.0, 0.0]))
+        q = T.from_axis_angle([0.0, 1.0, 0.0], math.pi / 2)
+        out = T.apply_trs(v, q, np.array([2.0, 1.0, 1.0]), np.array([10.0, 0.0, 0.0]))
         assert out[0] == pytest.approx([10.0, 0.0, -2.0], abs=1e-5)
 
 
@@ -144,9 +144,9 @@ class TestCuaternion:
 
 VARIANTES = [
     InstanceLayout(),
-    InstanceLayout(rotacion=True),
-    InstanceLayout(escala=True),
-    InstanceLayout(rotacion=True, escala=True),
+    InstanceLayout(rotation=True),
+    InstanceLayout(scale=True),
+    InstanceLayout(rotation=True, scale=True),
 ]
 
 
@@ -160,12 +160,12 @@ class TestLayout:
         fórmula de rotación **es la identidad**, así que el objeto se dibuja sin
         girar y nadie ve un error.
         """
-        campos = layout.wgsl_campos()
+        campos = layout.wgsl_fields()
         locs = {int(t.split(")")[0]) for t in campos.split("@location(")[1:]}
         del_layout = {a.location for b in layout.layouts() if b.per_instance for a in b.attributes}
         assert locs == del_layout
-        assert (LOC_IQUAT in locs) is layout.rotacion
-        assert (LOC_IESCALA in locs) is layout.escala
+        assert (LOC_IQUAT in locs) is layout.rotation
+        assert (LOC_IESCALA in locs) is layout.scale
 
     @pytest.mark.parametrize("layout", VARIANTES)
     def test_los_tres_pases_generan_el_mismo_layout(self, layout) -> None:
@@ -179,7 +179,7 @@ class TestLayout:
         from engine.render.instanced import _shader
         from engine.render.shadow import wgsl_shadow
 
-        campos = layout.wgsl_campos()
+        campos = layout.wgsl_fields()
         for wgsl in (_shader(layout), wgsl_shadow(layout), wgsl_ids(layout)):
             assert campos in wgsl, "un pase declara otros streams que el layout"
             assert "fn instance_world(pos: vec3f, ipos: vec3f, iquat: vec4f" in wgsl
@@ -187,7 +187,7 @@ class TestLayout:
     @pytest.mark.parametrize("layout", VARIANTES)
     def test_el_ancho_por_instancia_es_el_que_se_publica(self, layout) -> None:
         suma = sum(b.stride for b in layout.layouts() if b.per_instance)
-        assert suma == layout.bytes_por_instancia
+        assert suma == layout.bytes_per_instance
 
     def test_las_tres_variantes_completas_ocupan_40_bytes(self) -> None:
         """El número del diseño: 12 + 4 + 16 + 12 = 44 B... 40 sin el material.
@@ -196,15 +196,15 @@ class TestLayout:
         diseño v5 (781,2 KB/frame a 20.000 instancias) y un cambio silencioso de
         layout invalidaría ese presupuesto sin romper nada visible.
         """
-        completo = InstanceLayout(rotacion=True, escala=True)
-        assert completo.bytes_por_instancia == 44
-        assert InstanceLayout().bytes_por_instancia == 16
+        completo = InstanceLayout(rotation=True, scale=True)
+        assert completo.bytes_per_instance == 44
+        assert InstanceLayout().bytes_per_instance == 16
 
     def test_sin_streams_el_shader_usa_identidad_y_la_escala_heredada(self) -> None:
         """La variante base tiene que dibujar lo de siempre, hasta el 0,5."""
         base = InstanceLayout()
         assert base.expr_quat() == "vec4f(0.0, 0.0, 0.0, 1.0)"
-        assert base.expr_escala() == f"vec3f({T.ESCALA_POR_OMISION})"
+        assert base.expr_scale() == f"vec3f({T.DEFAULT_SCALE})"
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -234,7 +234,7 @@ def _vista_proyeccion() -> np.ndarray:
     return (view @ proj).astype(np.float32)
 
 
-def _motor(*, quat, escala, pos):
+def _motor(*, quat, scale, pos):
     from engine.core import EngineConfig, GcPolicy, RunMode
     from engine.platform import WindowConfig
     from engine.render import TonemapFeature
@@ -265,7 +265,7 @@ def _motor(*, quat, escala, pos):
     engine.add_feature(TonemapFeature(engine.gfx, engine.scene_target))
 
     def poblar(world: World) -> None:
-        world.spawn(Pos(xyz=tuple(pos)), Rot(xyzw=tuple(quat)), Esc(xyz=tuple(escala)))
+        world.spawn(Pos(xyz=tuple(pos)), Rot(xyzw=tuple(quat)), Esc(xyz=tuple(scale)))
 
     engine.start(scene=poblar)
     return engine
@@ -287,10 +287,10 @@ def _silueta(engine) -> tuple[float, float, float, float]:
     return float(cols[0]), float(cols[-1] + 1), float(filas[0]), float(filas[-1] + 1)
 
 
-def _prediccion(quat, escala, pos) -> tuple[float, float, float, float]:
+def _prediccion(quat, scale, pos) -> tuple[float, float, float, float]:
     """La misma caja, calculada en CPU y proyectada con la misma matriz."""
     v = cube_mesh().vertices[:, :3].astype(np.float32)
-    mundo = T.aplicar(v, np.asarray(quat, dtype=np.float32), np.asarray(escala), np.asarray(pos))
+    mundo = T.apply_trs(v, np.asarray(quat, dtype=np.float32), np.asarray(scale), np.asarray(pos))
     clip = np.column_stack([mundo, np.ones(len(mundo), dtype=np.float32)]) @ _vista_proyeccion()
     ndc = clip[:, :3] / clip[:, 3:4]
     px = (ndc[:, 0] * 0.5 + 0.5) * ANCHO
@@ -305,18 +305,18 @@ class TestFotograma:
 
     @pytest.mark.parametrize("grados", [0.0, 30.0, 45.0, 90.0, 137.0])
     def test_la_silueta_cae_donde_la_predice_la_geometria(self, grados) -> None:
-        quat = T.de_eje_angulo([0.0, 1.0, 0.0], math.radians(grados))[0]
-        escala, pos = (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)
-        engine = _motor(quat=quat, escala=escala, pos=pos)
+        quat = T.from_axis_angle([0.0, 1.0, 0.0], math.radians(grados))[0]
+        scale, pos = (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)
+        engine = _motor(quat=quat, scale=scale, pos=pos)
         try:
             medido = _silueta(engine)
         finally:
             engine.close()
-        esperado = _prediccion(quat, escala, pos)
+        esperado = _prediccion(quat, scale, pos)
         assert medido == pytest.approx(esperado, abs=1.0)
 
     def test_la_cota_calculada_a_mano_a_90_grados(self) -> None:
-        """El ancla que **no** sale de `transform.aplicar()`.
+        """El ancla que **no** sale de `transform.apply_trs()`.
 
         Cubo unitario (±1) con escala (2, 1, 0,5) y +90° sobre +Y. Antes de
         girar mide 4 en x y 1 en z; después, la rotación intercambia los ejes,
@@ -325,11 +325,11 @@ class TestFotograma:
         ejecutar nada de este repositorio.
 
         Existe porque comparar la GPU contra la CPU es tautológico si las dos
-        comparten el error: un orden de operaciones equivocado en `aplicar()`
+        comparten el error: un orden de operaciones equivocado en `apply_trs()`
         haría pasar el test anterior con la GPU igual de equivocada.
         """
-        quat = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)[0]
-        engine = _motor(quat=quat, escala=(2.0, 1.0, 0.5), pos=(0.0, 0.0, 0.0))
+        quat = T.from_axis_angle([0.0, 1.0, 0.0], math.pi / 2)[0]
+        engine = _motor(quat=quat, scale=(2.0, 1.0, 0.5), pos=(0.0, 0.0, 0.0))
         try:
             x0, x1, y0, y1 = _silueta(engine)
         finally:
@@ -348,8 +348,8 @@ class TestFotograma:
         monkeypatch.setattr(
             InstanceLayout, "expr_quat", lambda self, entrada="in": "vec4f(0.0, 0.0, 0.0, 1.0)"
         )
-        quat = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)[0]
-        engine = _motor(quat=quat, escala=(2.0, 1.0, 0.5), pos=(0.0, 0.0, 0.0))
+        quat = T.from_axis_angle([0.0, 1.0, 0.0], math.pi / 2)[0]
+        engine = _motor(quat=quat, scale=(2.0, 1.0, 0.5), pos=(0.0, 0.0, 0.0))
         try:
             x0, x1, _, _ = _silueta(engine)
         finally:
@@ -372,14 +372,14 @@ class TestFotograma:
             InstanceLayout,
             "wgsl",
             lambda self: original(self).replace(
-                "return quat_rotar(iquat, pos * iscale) + ipos;",
-                "return quat_rotar(iquat, pos * iscale + ipos);",
+                "return quat_rotate(iquat, pos * iscale) + ipos;",
+                "return quat_rotate(iquat, pos * iscale + ipos);",
             ),
         )
         assert V is not None
-        quat = T.de_eje_angulo([0.0, 1.0, 0.0], math.pi / 2)[0]
+        quat = T.from_axis_angle([0.0, 1.0, 0.0], math.pi / 2)[0]
         pos = (2.0, 0.0, 0.0)
-        engine = _motor(quat=quat, escala=(0.5, 1.0, 0.5), pos=pos)
+        engine = _motor(quat=quat, scale=(0.5, 1.0, 0.5), pos=pos)
         try:
             x0, x1, y0, y1 = _silueta(engine)
         finally:
@@ -415,7 +415,7 @@ class TestFotograma:
         from engine.runtime import Engine
 
         def brillo(grados: float) -> float:
-            quat = T.de_eje_angulo([0.0, 0.0, 1.0], math.radians(grados))[0]
+            quat = T.from_axis_angle([0.0, 0.0, 1.0], math.radians(grados))[0]
             engine = Engine(
                 EngineConfig(app_name="normal-test", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
                 window_config=WindowConfig(title="normal-test", width=ANCHO, height=ALTO),

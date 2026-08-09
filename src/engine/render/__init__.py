@@ -64,31 +64,31 @@ from engine.render.shadow import (
     light_view_proj,
     shadow_wgsl,
 )
-from engine.render.skinning import SkinningCompute, SkinningFeature, piel_cpu
+from engine.render.skinning import SkinningCompute, SkinningFeature, skin_cpu
 from engine.render.texto import TextOverlayFeature
-from engine.render.transform import ESCALA_POR_OMISION, IDENTIDAD
+from engine.render.transform import DEFAULT_SCALE, IDENTITY
 from engine.render.vertex import (
+    BASE_LAYOUT,
     GEOMETRY_LAYOUTS,
-    LAYOUT_BASE,
     VERTEX_FLOATS,
     VERTEX_STRIDE,
     InstanceLayout,
 )
 
 __all__ = [
+    "BASE_LAYOUT",
     "CURVAS",
     "CURVA_ACES",
     "CURVA_REINHARD",
     "DEFAULT_DEPTH_BIAS",
     "DEFAULT_EXPOSURE",
     "DEFAULT_NORMAL_BIAS",
+    "DEFAULT_SCALE",
     "DEFAULT_SHADOW_SIZE",
     "DEFAULT_WHITE",
-    "ESCALA_POR_OMISION",
     "GEOMETRY_LAYOUTS",
     "HDR_FORMATS",
-    "IDENTIDAD",
-    "LAYOUT_BASE",
+    "IDENTITY",
     "LINEAR_8BIT_FORMATS",
     "LUT_SAMPLES",
     "LUT_SIZE",
@@ -133,9 +133,9 @@ __all__ = [
     "needs_manual_encode",
     "orthographic",
     "perspective",
-    "piel_cpu",
     "reference_for",
     "shadow_wgsl",
+    "skin_cpu",
     "srgb_encode",
     "tonemap_reference",
     "tonemap_wgsl",

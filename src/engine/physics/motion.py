@@ -56,21 +56,21 @@ import numpy as np
 #: Gravedad terrestre, en unidades de mundo por segundo al cuadrado. El motor no
 #: tiene escala física declarada; esto es un valor por omisión, no una constante
 #: de la naturaleza. Un juego con otra escala pasa la suya.
-GRAVEDAD = 9.80665
+GRAVITY = 9.80665
 
 #: El paso que fija el criterio C12. No es «el paso del motor»: es el paso con
 #: el que el criterio está calibrado, y medir con otro cambia lo que el criterio
 #: significa (a 1/240 el integrador equivocado también aprueba).
-DT_CRITERIO = 1.0 / 60.0
+CRITERION_DT = 1.0 / 60.0
 
 
-def integrar(
+def integrate(
     pos: np.ndarray,
     vel: np.ndarray,
     *,
     dt: float,
-    gravedad: np.ndarray | tuple | None = None,
-    inv_masa: np.ndarray | None = None,
+    gravity: np.ndarray | tuple | None = None,
+    inv_mass: np.ndarray | None = None,
 ) -> None:
     """Un paso de Verlet de velocidad, **in-place** sobre `pos` y `vel`.
 
@@ -78,7 +78,7 @@ def integrar(
     copiarlos de vuelta y asignaría por frame, que es lo que la Constitución §5
     prohíbe en régimen permanente.
 
-    `gravedad` es un vector `(3,)`; sin él no se aplica ninguna. `inv_masa` es
+    `gravedad` es un vector `(3,)`; sin él no se aplica ninguna. `inv_mass` es
     `(n,)`: los cuerpos con `w = 0` **no aceleran** —son inmóviles o cinemáticos—
     pero sí conservan la velocidad que ya llevaran, porque un cuerpo cinemático
     es uno que se mueve por guion y al que la gravedad no afecta.
@@ -88,32 +88,32 @@ def integrar(
     if pos.dtype != np.float32 or vel.dtype != np.float32:
         raise ValueError("pos y vel deben ser float32: son columnas del ECS")
     dt32 = np.float32(dt)
-    if gravedad is None:
+    if gravity is None:
         pos += vel * dt32
         return
-    g = np.asarray(gravedad, dtype=np.float32)
-    if inv_masa is None:
-        acel = g
+    g = np.asarray(gravity, dtype=np.float32)
+    if inv_mass is None:
+        accel = g
     else:
         # `w > 0` y no `w != 0`: una masa inversa negativa es un dato corrupto, y
         # acelerar hacia arriba por él sería un fallo que se diagnostica mirando
         # la gravedad, que es el sitio equivocado.
-        acel = np.where((inv_masa > 0.0)[:, None], g, np.float32(0.0)).astype(np.float32)
+        accel = np.where((inv_mass > 0.0)[:, None], g, np.float32(0.0)).astype(np.float32)
     # El orden importa y es el de Verlet: la posición usa la velocidad VIEJA más
     # el término `½·a·dt²`, y la velocidad se actualiza después. Mover con la
     # velocidad ya actualizada y sin ese término es el semi-implícito, que a
     # dt = 1/60 sobreestima la caída un 1,667 % — lo mismo que el explícito
     # subestima. Ver la tabla del docstring del módulo.
-    pos += vel * dt32 + acel * np.float32(0.5 * dt * dt)
-    vel += acel * dt32
+    pos += vel * dt32 + accel * np.float32(0.5 * dt * dt)
+    vel += accel * dt32
 
 
-def aplicar_impulso(vel: np.ndarray, impulso: np.ndarray, inv_masa: np.ndarray) -> None:
+def apply_impulse(vel: np.ndarray, impulso: np.ndarray, inv_mass: np.ndarray) -> None:
     """`v += J·w`, in-place. Un cuerpo con `w = 0` no se inmuta, como debe."""
-    vel += np.asarray(impulso, dtype=np.float32) * inv_masa[:, None]
+    vel += np.asarray(impulso, dtype=np.float32) * inv_mass[:, None]
 
 
-def masas_a_inversas(masa: np.ndarray) -> np.ndarray:
+def masses_to_inverse(masa: np.ndarray) -> np.ndarray:
     """`(n,)` de masas → masas inversas. Masa ≤ 0 significa **inmóvil**.
 
     Se acepta 0 y negativo en vez de rechazarlos porque «masa 0» es la forma
@@ -124,7 +124,7 @@ def masas_a_inversas(masa: np.ndarray) -> np.ndarray:
     return np.where(masa > 0.0, 1.0 / np.where(masa > 0.0, masa, 1.0), 0.0).astype(np.float32)
 
 
-def caida_analitica(t: float, g: float = GRAVEDAD) -> float:
+def analytic_fall(t: float, g: float = GRAVITY) -> float:
     """`½·g·t²`. El oráculo de C12, escrito una vez y en el motor.
 
     Vive aquí y no en el test porque el criterio compara contra **la física**, y
@@ -135,10 +135,10 @@ def caida_analitica(t: float, g: float = GRAVEDAD) -> float:
 
 
 __all__ = [
-    "DT_CRITERIO",
-    "GRAVEDAD",
-    "aplicar_impulso",
-    "caida_analitica",
-    "integrar",
-    "masas_a_inversas",
+    "CRITERION_DT",
+    "GRAVITY",
+    "analytic_fall",
+    "apply_impulse",
+    "integrate",
+    "masses_to_inverse",
 ]

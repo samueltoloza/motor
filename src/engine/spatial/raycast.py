@@ -7,7 +7,7 @@ contra todas las entidades, sobre 1.000 rayos aleatorios.
 
 ## Las dos trampas que hacen que esto no sea un DDA cualquiera
 
-**1. Un círculo no cabe en su celda.** El DDA visita las celdas que cruza la
+**1. Un círculo no cabe en su cell.** El DDA visita las celdas que cruza la
 *línea* del rayo, pero un círculo cuyo centro está en la celda de al lado asoma
 dentro y el rayo lo toca:
 
@@ -21,16 +21,16 @@ dentro y el rayo lo toca:
 ```
 
 Medido: **34 de 1.000 rayos** devolvían un impacto distinto al de la fuerza
-bruta por esto. Por eso cada paso del DDA mira el **anillo** de
-`ceil(r_max/celda)` celdas alrededor, no la celda suelta. Con el anillo puesto,
-parar cuando `t_entrada > mejor_t` es correcto: el punto de contacto de
+bruta por esto. Por eso cada paso del DDA mira el **ring** de
+`ceil(r_max/cell)` celdas alrededor, no la celda suelta. Con el anillo puesto,
+parar cuando `t_enter > mejor_t` es correcto: el punto de contacto de
 cualquier impacto mejor cae en una celda que el DDA entra antes, y el centro de
-ese círculo está dentro de su anillo.
+ese círculo está dentro de su ring.
 
 **2. El rayo puede nacer fuera de la rejilla.** Recortar su celda al borde hace
 creer al DDA que entra en ella a distancia 0 cuando entra mucho después, y la
 cota de parada corta antes de tiempo. Se recorta el rayo contra la caja (test de
-losas) y el recorrido empieza en el punto de entrada.
+losas) y el recorrido empieza en el punto de entry.
 
 Las dos son la diferencia entre un raycast que acierta el 96 % de las veces y
 uno que acierta siempre, y el 4 % restante son los casos rasantes — los que un
@@ -50,26 +50,26 @@ from dataclasses import dataclass
 import numpy as np
 
 #: Devuelto cuando el rayo no toca nada.
-SIN_IMPACTO = -1
+NO_HIT = -1
 
 
 @dataclass(frozen=True, slots=True)
-class Impacto:
-    """Qué se tocó y a qué distancia. `indice = SIN_IMPACTO` si nada."""
+class Hit:
+    """Qué se tocó y a qué distancia. `indice = NO_HIT` si nada."""
 
-    indice: int = SIN_IMPACTO
+    index: int = NO_HIT
     t: float = math.inf
-    #: Celdas visitadas. Es el instrumento que distingue «acertó» de «acertó
+    #: Celdas visited. Es el instrumento que distingue «acertó» de «acertó
     #: recorriendo la rejilla entera», que es lo que hace un DDA roto que se
     #: salva por la fuerza bruta de mirarlo todo.
-    celdas: int = 0
+    cells: int = 0
 
     @property
-    def hubo(self) -> bool:
-        return self.indice != SIN_IMPACTO
+    def hit(self) -> bool:
+        return self.index != NO_HIT
 
 
-def _circulo(ox: float, oz: float, dx: float, dz: float, cx: float, cz: float, r: float) -> float:
+def _circle(ox: float, oz: float, dx: float, dz: float, cx: float, cz: float, r: float) -> float:
     """Menor `t ≥ 0` en que el rayo toca el círculo, o `inf`.
 
     La dirección se asume **normalizada**, así que `t` es distancia. Se resuelve
@@ -83,209 +83,205 @@ def _circulo(ox: float, oz: float, dx: float, dz: float, cx: float, cz: float, r
     disc = b * b - c
     if disc < 0.0:
         return math.inf
-    raiz = math.sqrt(disc)
-    t = -b - raiz
+    root = math.sqrt(disc)
+    t = -b - root
     if t >= 0.0:
         return t
-    t = -b + raiz
+    t = -b + root
     return t if t >= 0.0 else math.inf
 
 
 def raycast(
     grid,
-    origen: tuple[float, float],
-    direccion: tuple[float, float],
+    origin: tuple[float, float],
+    direction: tuple[float, float],
     *,
-    radios: np.ndarray | float,
-    centros_xz: np.ndarray,
-    distancia_max: float = math.inf,
-) -> Impacto:
+    radii: np.ndarray | float,
+    centers_xz: np.ndarray,
+    max_distance: float = math.inf,
+) -> Hit:
     """Primer impacto del rayo contra los círculos indexados en `grid`.
 
-    `centros_xz` es `(n, 2)` y **tiene que ser el mismo array con el que se
+    `centers_xz` es `(n, 2)` y **tiene que ser el mismo array con el que se
     reconstruyó la rejilla**: `grid.orden` indexa sobre él. Pasar otro devuelve
     impactos contra posiciones que ya no existen, y no lanza nada.
     """
-    centros = np.asarray(centros_xz, dtype=np.float32)
+    centros = np.asarray(centers_xz, dtype=np.float32)
     if centros.ndim != 2 or centros.shape[1] != 2:
-        raise ValueError(f"centros_xz con forma {centros.shape}, se esperaba (n, 2)")
+        raise ValueError(f"centers_xz con forma {centros.shape}, se esperaba (n, 2)")
     if len(centros) != grid.n_indexados:
         raise ValueError(
             f"{len(centros)} centros contra {grid.n_indexados} indexados: "
             "la rejilla y las posiciones no son del mismo instante"
         )
-    r_arr = None if np.isscalar(radios) else np.asarray(radios, dtype=np.float32)
-    r_max = float(radios) if r_arr is None else (float(r_arr.max()) if len(r_arr) else 0.0)
+    r_arr = None if np.isscalar(radii) else np.asarray(radii, dtype=np.float32)
+    r_max = float(radii) if r_arr is None else (float(r_arr.max()) if len(r_arr) else 0.0)
     # Cuántas celdas hacia los lados hay que mirar para que ningún círculo se
     # escape. Es el radio MÁXIMO de la escena, no el del círculo que se mira: la
     # decisión de mirar una celda se toma antes de saber qué hay dentro.
-    anillo = math.ceil(r_max / grid.cell_size)
+    ring = math.ceil(r_max / grid.cell_size)
 
-    dx, dz = float(direccion[0]), float(direccion[1])
-    norma = math.hypot(dx, dz)
-    if norma < 1e-12:
+    dx, dz = float(direction[0]), float(direction[1])
+    norm = math.hypot(dx, dz)
+    if norm < 1e-12:
         raise ValueError("dirección nula: el rayo no está definido")
-    dx, dz = dx / norma, dz / norma
-    ox, oz = float(origen[0]), float(origen[1])
+    dx, dz = dx / norm, dz / norm
+    ox, oz = float(origin[0]), float(origin[1])
 
-    celda = grid.cell_size
+    cell = grid.cell_size
     o_x, o_z = grid.origin
     nx, nz = grid.cells_x, grid.cells_z
-    inicio, orden = grid.inicio, grid.orden
+    start, order = grid.inicio, grid.orden
 
     # El rayo puede NACER FUERA de la rejilla, y entonces no vale con recortar
-    # su celda: el DDA arrancaría en una celda del borde creyendo que entra en
+    # su cell: el DDA arrancaría en una celda del borde creyendo que entra en
     # ella a distancia 0, cuando entra mucho después. Con eso, la cota de parada
     # —que se mide contra esa distancia— corta antes de tiempo y devuelve un
     # impacto más lejano que el bueno. Medido: **33 de 1.000 rayos** discrepaban
     # de la fuerza bruta, todos con el origen fuera del mundo.
     #
     # La solución es la del libro: recortar el rayo contra la caja de la rejilla
-    # (test de losas) y empezar el recorrido en el punto de entrada.
-    fin_x, fin_z = o_x + nx * celda, o_z + nz * celda
-    t_dentro, t_fuera = 0.0, distancia_max
-    for o, d, lo, hi in ((ox, dx, o_x, fin_x), (oz, dz, o_z, fin_z)):
+    # (test de losas) y empezar el recorrido en el punto de entry.
+    end_x, end_z = o_x + nx * cell, o_z + nz * cell
+    t_in, t_out = 0.0, max_distance
+    for o, d, lo, hi in ((ox, dx, o_x, end_x), (oz, dz, o_z, end_z)):
         if abs(d) < 1e-12:
             if o < lo or o > hi:
-                return Impacto()  # paralelo y fuera: no entra nunca
+                return Hit()  # paralelo y fuera: no entra nunca
             continue
         t1, t2 = (lo - o) / d, (hi - o) / d
         if t1 > t2:
             t1, t2 = t2, t1
-        t_dentro = max(t_dentro, t1)
-        t_fuera = min(t_fuera, t2)
-    if t_dentro > t_fuera:
-        return Impacto()
+        t_in = max(t_in, t1)
+        t_out = min(t_out, t2)
+    if t_in > t_out:
+        return Hit()
 
     # El punto donde el rayo entra en la caja. Se retrocede un pelo hacia dentro
     # para que el redondeo no deje la celda calculada justo fuera.
-    ex = ox + dx * t_dentro
-    ez = oz + dz * t_dentro
-    cx = int((ex - o_x) / celda)
-    cz = int((ez - o_z) / celda)
+    ex = ox + dx * t_in
+    ez = oz + dz * t_in
+    cx = int((ex - o_x) / cell)
+    cz = int((ez - o_z) / cell)
     cx = 0 if cx < 0 else (nx - 1 if cx >= nx else cx)
     cz = 0 if cz < 0 else (nz - 1 if cz >= nz else cz)
 
-    paso_x = 1 if dx > 0.0 else (-1 if dx < 0.0 else 0)
-    paso_z = 1 if dz > 0.0 else (-1 if dz < 0.0 else 0)
+    step_x = 1 if dx > 0.0 else (-1 if dx < 0.0 else 0)
+    step_z = 1 if dz > 0.0 else (-1 if dz < 0.0 else 0)
 
-    def _primer_cruce(o: float, base: float, c: int, d: float, paso: int) -> tuple[float, float]:
-        """(t hasta el primer borde, t por celda) en un eje. `inf` si d = 0."""
+    def _first_crossing(o: float, base: float, c: int, d: float, paso: int) -> tuple[float, float]:
+        """(t hasta el primer borde, t por cell) en un axis. `inf` si d = 0."""
         if paso == 0:
             return math.inf, math.inf
-        borde = base + (c + (1 if paso > 0 else 0)) * celda
-        return (borde - o) / d, celda / abs(d)
+        borde = base + (c + (1 if paso > 0 else 0)) * cell
+        return (borde - o) / d, cell / abs(d)
 
-    t_max_x, t_delta_x = _primer_cruce(ox, o_x, cx, dx, paso_x)
-    t_max_z, t_delta_z = _primer_cruce(oz, o_z, cz, dz, paso_z)
+    t_max_x, t_delta_x = _first_crossing(ox, o_x, cx, dx, step_x)
+    t_max_z, t_delta_z = _first_crossing(oz, o_z, cz, dz, step_z)
 
-    mejor_t = math.inf
-    mejor_i = SIN_IMPACTO
-    visitadas = 0
+    best_t = math.inf
+    best_i = NO_HIT
+    visited = 0
     # Distancia a la que se ENTRA en la celda actual. Es `t_dentro`, no 0: con 0
     # la cota de parada creería que la primera celda está bajo los pies del rayo
     # cuando puede estar a medio mundo.
-    t_entrada = t_dentro
+    t_enter = t_in
 
     while True:
         # La cota, y con el anillo puesto ya no necesita margen por el radio.
         # Un impacto en `t ≤ mejor_t` tiene el punto de contacto dentro de una
         # celda que el DDA entra en `T ≤ t`, y el centro de ese círculo está a
-        # menos de `r_max` — o sea, dentro del anillo de esa celda. Todo lo que
+        # menos de `r_max` — o sea, dentro del anillo de esa cell. Todo lo que
         # pueda mejorar lo encontrado ya se ha mirado.
-        if t_entrada > mejor_t or t_entrada > distancia_max:
+        if t_enter > best_t or t_enter > max_distance:
             break
 
-        visitadas += 1
-        # El anillo, no la celda suelta. Un círculo cuyo CENTRO está en la celda
+        visited += 1
+        # El ring, no la celda suelta. Un círculo cuyo CENTRO está en la celda
         # de al lado asoma dentro de esta y el rayo lo toca sin que el DDA entre
-        # nunca en su celda. Medido: 34 de 1.000 rayos discrepaban de la fuerza
+        # nunca en su cell. Medido: 34 de 1.000 rayos discrepaban de la fuerza
         # bruta por esto, y todos con el impacto en la fila contigua a la que el
         # rayo cruza.
-        for az in range(cz - anillo, cz + anillo + 1):
+        for az in range(cz - ring, cz + ring + 1):
             if az < 0 or az >= nz:
                 continue
-            fila = az * nx
-            for ax in range(cx - anillo, cx + anillo + 1):
+            row = az * nx
+            for ax in range(cx - ring, cx + ring + 1):
                 if ax < 0 or ax >= nx:
                     continue
-                c = fila + ax
-                for k in range(int(inicio[c]), int(inicio[c + 1])):
-                    j = int(orden[k])
+                c = row + ax
+                for k in range(int(start[c]), int(start[c + 1])):
+                    j = int(order[k])
                     r = r_max if r_arr is None else float(r_arr[j])
-                    t = _circulo(ox, oz, dx, dz, float(centros[j, 0]), float(centros[j, 1]), r)
-                    if t > distancia_max:
+                    t = _circle(ox, oz, dx, dz, float(centros[j, 0]), float(centros[j, 1]), r)
+                    if t > max_distance:
                         continue
                     # El empate lo gana el **índice menor**, no el primero
                     # visitado. La rejilla recorre por celda y la fuerza bruta
                     # por índice, así que «el primero que encuentro» daría
                     # resultados distintos en los dos caminos — y C11 exige que
                     # coincidan *exactamente*, no casi.
-                    if t < mejor_t or (t == mejor_t and j < mejor_i):
-                        mejor_t = t
-                        mejor_i = j
+                    if t < best_t or (t == best_t and j < best_i):
+                        best_t = t
+                        best_i = j
 
         # Avance DDA: se cruza SIEMPRE el borde más cercano.
         if t_max_x < t_max_z:
-            cx += paso_x
+            cx += step_x
             if cx < 0 or cx >= nx:
                 break
-            t_entrada = t_max_x
+            t_enter = t_max_x
             t_max_x += t_delta_x
         else:
-            cz += paso_z
+            cz += step_z
             if cz < 0 or cz >= nz:
                 break
-            t_entrada = t_max_z
+            t_enter = t_max_z
             t_max_z += t_delta_z
 
-    if mejor_i == SIN_IMPACTO:
-        return Impacto(celdas=visitadas)
-    return Impacto(indice=mejor_i, t=mejor_t, celdas=visitadas)
+    if best_i == NO_HIT:
+        return Hit(cells=visited)
+    return Hit(index=best_i, t=best_t, cells=visited)
 
 
-def raycast_fuerza_bruta(
-    origen: tuple[float, float],
-    direccion: tuple[float, float],
+def raycast_brute_force(
+    origin: tuple[float, float],
+    direction: tuple[float, float],
     *,
-    radios: np.ndarray | float,
-    centros_xz: np.ndarray,
-    distancia_max: float = math.inf,
-) -> Impacto:
+    radii: np.ndarray | float,
+    centers_xz: np.ndarray,
+    max_distance: float = math.inf,
+) -> Hit:
     """El oráculo de C11: comprueba contra **todos** los círculos, vectorizado.
 
     No es «la versión lenta»: es la definición del resultado correcto. Vive en
     el motor y no en el test porque un oráculo que solo existe dentro de su
     propio test es un oráculo que nadie puede contradecir — la misma razón por
-    la que `caida_analitica` vive en `physics.motion`.
+    la que `analytic_fall` vive en `physics.motion`.
     """
-    c = np.asarray(centros_xz, dtype=np.float64)
-    dx, dz = float(direccion[0]), float(direccion[1])
-    norma = math.hypot(dx, dz)
-    if norma < 1e-12:
+    c = np.asarray(centers_xz, dtype=np.float64)
+    dx, dz = float(direction[0]), float(direction[1])
+    norm = math.hypot(dx, dz)
+    if norm < 1e-12:
         raise ValueError("dirección nula: el rayo no está definido")
-    dx, dz = dx / norma, dz / norma
-    r = (
-        np.full(len(c), float(radios))
-        if np.isscalar(radios)
-        else np.asarray(radios, dtype=np.float64)
-    )
-    mx = c[:, 0] - origen[0]
-    mz = c[:, 1] - origen[1]
+    dx, dz = dx / norm, dz / norm
+    r = np.full(len(c), float(radii)) if np.isscalar(radii) else np.asarray(radii, dtype=np.float64)
+    mx = c[:, 0] - origin[0]
+    mz = c[:, 1] - origin[1]
     b = mx * dx + mz * dz
     disc = b * b - (mx * mx + mz * mz - r * r)
     ok = disc >= 0.0
-    raiz = np.sqrt(np.where(ok, disc, 0.0))
-    t1 = b - raiz
-    t2 = b + raiz
+    root = np.sqrt(np.where(ok, disc, 0.0))
+    t1 = b - root
+    t2 = b + root
     t = np.where(t1 >= 0.0, t1, t2)
-    t = np.where(ok & (t >= 0.0) & (t <= distancia_max), t, np.inf)
+    t = np.where(ok & (t >= 0.0) & (t <= max_distance), t, np.inf)
     if not np.isfinite(t).any():
-        return Impacto()
+        return Hit()
     # `argmin` devuelve el PRIMER mínimo, que es el índice menor: el mismo
     # desempate que el camino de la rejilla.
     i = int(np.argmin(t))
-    return Impacto(indice=i, t=float(t[i]), celdas=0)
+    return Hit(index=i, t=float(t[i]), cells=0)
 
 
-__all__ = ["SIN_IMPACTO", "Impacto", "raycast", "raycast_fuerza_bruta"]
+__all__ = ["NO_HIT", "Hit", "raycast", "raycast_brute_force"]

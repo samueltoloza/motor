@@ -9,7 +9,7 @@ exactamente eso, una vez por frame, para siempre.
 
 ## Cómo se evita preguntar
 
-El recuento de vivas **nunca sale de la GPU**. Cada frame:
+El recuento de alive **nunca sale de la GPU**. Cada frame:
 
 ```
 compute «reiniciar»  (1 hilo)   → pone a cero el contador de instancias
@@ -22,9 +22,9 @@ render  «dibujar»               → draw_indirect lee el contador como
 
 El contador vive en el buffer de argumentos indirectos. La CPU lo escribe cero
 veces y lo lee cero veces; lo único que sube por frame son 48 B de uniformes
-—`dt`, cuántas emitir, la cámara— que es tráfico CPU→GPU y no readback.
+—`dt`, cuántas to_emit, la cámara— que es tráfico CPU→GPU y no readback.
 
-Los dos dispatches van en el mismo pase y en ese orden **a propósito**: WebGPU
+Los dos dispatches van en el mismo pase y en ese order **a propósito**: WebGPU
 garantiza que un dispatch termina antes de que empiece el siguiente dentro de un
 pase, y eso es lo que hace que el reinicio no compita con el `atomicAdd`. Con un
 solo dispatch que reiniciara «desde el hilo 0» habría carrera, y una carrera
@@ -34,7 +34,7 @@ aquí no revienta: pierde partículas de forma intermitente.
 
 Se emite con un **cursor circular** sobre el pozo: la partícula `cursor+i` se
 revive tenga la vida que tenga. Es una decisión con coste declarado — emitir por
-encima de la capacidad **pisa partículas vivas** en vez de fallar — y se toma
+encima de la capacidad **pisa partículas alive** en vez de fallar — y se toma
 así porque una lista de libres en GPU necesita un `atomicSub` con guarda de
 vaciado, y esa guarda es un punto de fallo que solo se ejerce bajo saturación,
 que es justo cuando nadie está mirando. El cursor no tiene estados: siempre
@@ -42,7 +42,7 @@ funciona igual, y su modo de fallo (partículas cortadas) es **visible**.
 
 ## Qué NO hace, dicho aquí y no en una nota al pie
 
-- **No hay ordenación por profundidad.** Las partículas se dibujan en el orden
+- **No hay ordenación por depth.** Las partículas se dibujan en el orden
   en que el `atomicAdd` las apuntó, que no es determinista entre frames. Con
   mezcla aditiva eso da igual —la suma es conmutativa— y con mezcla alfa daría
   artefactos. Por eso el material por omisión es **aditivo**, y una partícula
@@ -83,13 +83,13 @@ WORKGROUP = 64
 
 #: Bloque de `draw_indirect` **no indexado**: cuatro `u32`. El indexado son
 #: cinco, y escribir uno donde se espera el otro no lanza — son bytes.
-BYTES_ARGS = 16
+ARGS_BYTES = 16
 
 #: Capacidad por omisión. Es la escala que fija C15.
-CAPACIDAD = 100_000
+CAPACITY = 100_000
 
 
-def _wgsl_simulacion() -> str:
+def _wgsl_simulation() -> str:
     """Los dos kernels. Se generan para que `WORKGROUP` exista una sola vez.
 
     Escrito a mano en dos sitios, el día que alguien cambie el tamaño de grupo
@@ -106,20 +106,20 @@ struct Args {{
 
 struct Sim {{
     dt: f32,
-    gravedad: f32,
+    gravity: f32,
     a_emitir: u32,
     cursor: u32,
-    origen: vec4f,
-    vida_inicial: f32,
+    origin: vec4f,
+    initial_life: f32,
     velocidad: f32,
-    capacidad: u32,
-    semilla: u32,
+    capacity: u32,
+    seed: u32,
 }}
 
 @group(0) @binding(0) var<storage, read_write> args: Args;
 @group(0) @binding(1) var<storage, read_write> pos: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> vel: array<vec4f>;
-@group(0) @binding(3) var<storage, read_write> vivas: array<u32>;
+@group(0) @binding(3) var<storage, read_write> alive: array<u32>;
 @group(0) @binding(4) var<uniform> sim: Sim;
 
 // Hash entero. No es un generador de calidad y no hace falta que lo sea: lo
@@ -150,18 +150,18 @@ fn reiniciar() {{
 }}
 
 @compute @workgroup_size({WORKGROUP})
-fn simular(@builtin(global_invocation_id) gid: vec3u) {{
+fn simulate(@builtin(global_invocation_id) gid: vec3u) {{
     let i = gid.x;
-    if (i >= sim.capacidad) {{ return; }}
+    if (i >= sim.capacity) {{ return; }}
 
     var p = pos[i];
     var v = vel[i];
 
     // ¿A esta le toca nacer? El cursor es circular sobre el pozo; la resta
     // modular evita la rama de «el rango da la vuelta».
-    let desde_cursor = (i + sim.capacidad - sim.cursor) % sim.capacidad;
-    if (desde_cursor < sim.a_emitir) {{
-        let s = sim.semilla + i * 747796405u;
+    let from_cursor = (i + sim.capacity - sim.cursor) % sim.capacity;
+    if (from_cursor < sim.a_emitir) {{
+        let s = sim.seed + i * 747796405u;
         let theta = aleatorio(s) * 6.2831853;
         let alto = aleatorio(s + 1u) * 2.0 - 1.0;
         let r = sqrt(max(0.0, 1.0 - alto * alto));
@@ -171,7 +171,7 @@ fn simular(@builtin(global_invocation_id) gid: vec3u) {{
             sin(theta) * r * sim.velocidad,
             0.0
         );
-        p = vec4f(sim.origen.xyz, sim.vida_inicial);
+        p = vec4f(sim.origin.xyz, sim.initial_life);
     }}
 
     if (p.w <= 0.0) {{ return; }}  // muerta y no le tocaba nacer
@@ -179,7 +179,7 @@ fn simular(@builtin(global_invocation_id) gid: vec3u) {{
     // Verlet de velocidad, el MISMO integrador que engine.physics.motion: para
     // aceleracion constante es exacto, y tener dos integradores distintos en el
     // motor seria tener dos fisicas.
-    let a = vec3f(0.0, sim.gravedad, 0.0);
+    let a = vec3f(0.0, sim.gravity, 0.0);
     p = vec4f(
         p.xyz + v.xyz * sim.dt + a * (0.5 * sim.dt * sim.dt),
         p.w - sim.dt
@@ -192,14 +192,14 @@ fn simular(@builtin(global_invocation_id) gid: vec3u) {{
         // Aqui es donde el recuento se decide SIN la CPU: el indice que
         // devuelve el atomicAdd es la ranura de esta particula en la lista de
         // dibujo, y el valor final del contador es `instance_count`.
-        let ranura = atomicAdd(&args.instance_count, 1u);
-        vivas[ranura] = i;
+        let slot = atomicAdd(&args.instance_count, 1u);
+        alive[slot] = i;
     }}
 }}
 """
 
 
-def _wgsl_dibujo() -> str:
+def _wgsl_draw() -> str:
     """Quad billboard por partícula. Seis vértices, sin buffer de vértices.
 
     El quad se genera del `vertex_index` en vez de leerse de un buffer porque
@@ -215,8 +215,8 @@ struct Camera {
 }
 @group(0) @binding(0) var<uniform> cam: Camera;
 @group(0) @binding(1) var<storage, read> pos: array<vec4f>;
-@group(0) @binding(2) var<storage, read> vivas: array<u32>;
-@group(0) @binding(3) var<uniform> estilo: vec4f;  // tamaño, r, g, b
+@group(0) @binding(2) var<storage, read> alive: array<u32>;
+@group(0) @binding(3) var<uniform> style: vec4f;  // tamaño, r, g, b
 
 struct VSOut {
     @builtin(position) clip: vec4f,
@@ -231,11 +231,11 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut
         vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0)
     );
     let e = esquinas[vi];
-    let p = pos[vivas[ii]];
+    let p = pos[alive[ii]];
     // Billboard con los ejes de la CAMARA, no con la matriz completa: rotar el
     // quad en espacio de mundo lo dejaria de canto cuando la camara mira desde
     // arriba, que es justo la vista con la que este motor mide todo lo demas.
-    let mundo = p.xyz + (cam.derecha.xyz * e.x + cam.arriba.xyz * e.y) * estilo.x;
+    let mundo = p.xyz + (cam.derecha.xyz * e.x + cam.arriba.xyz * e.y) * style.x;
     var out: VSOut;
     out.clip = cam.view_proj * vec4f(mundo, 1.0);
     out.uv = e;
@@ -250,7 +250,7 @@ fn fs(in: VSOut) -> @location(0) vec4f {
     // Caida suave hacia el borde y con la vida. Sin esto, una particula es un
     // cuadrado duro y el sistema parece roto aunque este bien.
     let alfa = (1.0 - d) * clamp(in.vida, 0.0, 1.0);
-    return vec4f(estilo.yzw * alfa, alfa);
+    return vec4f(style.yzw * alfa, alfa);
 }
 """
 
@@ -258,7 +258,7 @@ fn fs(in: VSOut) -> @location(0) vec4f {
 class ParticleFeature(RenderFeature):
     """Sistema de partículas GPU-driven. Etapa SCENE, mezcla aditiva.
 
-    Publica `bytes_readback`, que es el estadístico de C15 y **tiene que valer
+    Publica `readback_bytes`, que es el estadístico de C15 y **tiene que valer
     cero**. Existe como contador y no como comentario porque el sabotaje del
     criterio es precisamente traerse el recuento: si algún día alguien lo hace,
     el número lo dice sin que nadie tenga que acordarse de mirar el código.
@@ -284,47 +284,47 @@ class ParticleFeature(RenderFeature):
         "_uniformes",
         "_vel",
         "_vivas",
-        "bytes_readback",
         "cursor",
         "dt",
-        "emision_por_segundo",
-        "gravedad",
-        "origen",
-        "velocidad_inicial",
-        "vida_inicial",
+        "emission_per_second",
+        "gravity",
+        "initial_life",
+        "initial_speed",
+        "origin",
+        "readback_bytes",
     )
 
     def __init__(
         self,
         gfx,
         *,
-        capacidad: int = CAPACIDAD,
-        emision_por_segundo: float = 20_000.0,
-        vida_inicial: float = 2.0,
-        velocidad_inicial: float = 4.0,
-        gravedad: float = -9.80665,
-        origen: tuple[float, float, float] = (0.0, 0.0, 0.0),
-        tamano: float = 0.05,
+        capacity: int = CAPACITY,
+        emission_per_second: float = 20_000.0,
+        initial_life: float = 2.0,
+        initial_speed: float = 4.0,
+        gravity: float = -9.80665,
+        origin: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        size: float = 0.05,
         color: tuple[float, float, float] = (1.0, 0.6, 0.2),
     ) -> None:
-        if capacidad < WORKGROUP:
-            raise ValueError(f"capacidad={capacidad}: al menos {WORKGROUP}")
+        if capacity < WORKGROUP:
+            raise ValueError(f"capacity={capacity}: al menos {WORKGROUP}")
         self._gfx = gfx
-        self._capacidad = int(capacidad)
-        self.emision_por_segundo = float(emision_por_segundo)
-        self.vida_inicial = float(vida_inicial)
-        self.velocidad_inicial = float(velocidad_inicial)
-        self.gravedad = float(gravedad)
-        self.origen = origen
+        self._capacidad = int(capacity)
+        self.emission_per_second = float(emission_per_second)
+        self.initial_life = float(initial_life)
+        self.initial_speed = float(initial_speed)
+        self.gravity = float(gravity)
+        self.origin = origin
         self.cursor = 0
         #: Paso de simulación del frame. Lo pone el juego antes de `step`.
         self.dt = 1.0 / 60.0
         #: El estadístico de C15. Cero, y publicado para que deje de serlo si
         #: alguien mete un readback.
-        self.bytes_readback = 0
-        self._estilo = np.array([tamano, color[0], color[1], color[2]], dtype=np.float32)
+        self.readback_bytes = 0
+        self._estilo = np.array([size, color[0], color[1], color[2]], dtype=np.float32)
         # 12 floats: dt, gravedad, a_emitir(u32 vista como f32), cursor,
-        # origen(4), vida, velocidad, capacidad, semilla. Se arma como bytes
+        # origin(4), vida, velocidad, capacidad, seed. Se arma como bytes
         # porque mezcla f32 y u32 en el mismo bloque.
         self._uniformes = np.zeros(12, dtype=np.uint32)
         self._camara = np.zeros(28, dtype=np.float32)
@@ -343,7 +343,7 @@ class ParticleFeature(RenderFeature):
         self._pipe_dibujo = None
 
     @property
-    def capacidad(self) -> int:
+    def capacity(self) -> int:
         return self._capacidad
 
     def set_camera(self, view_proj: np.ndarray, eye, derecha, arriba) -> None:
@@ -363,12 +363,12 @@ class ParticleFeature(RenderFeature):
         gfx = self._gfx
         n = self._capacidad
         self._args = gfx.create_buffer(
-            size=BYTES_ARGS,
+            size=ARGS_BYTES,
             # Los tres usos a la vez, y los tres hacen falta: INDIRECT para que
             # `draw_indirect` lo acepte, STORAGE para que el compute lo escriba,
             # COPY_DST para poder dejarlo en un estado conocido al construir.
             # Cuatro usos. COPY_SRC no es para el camino de frame —que no lee
-            # nada— sino para que `vivas_leyendo_la_gpu()` pueda existir: el
+            # nada— sino para que `alive_reading_gpu()` pueda existir: el
             # sabotaje de C15 tiene que ser *ejecutable* para ser verificable.
             usage=(
                 BufferUsage.INDIRECT
@@ -419,7 +419,7 @@ class ParticleFeature(RenderFeature):
             (self._args, self._pos, self._vel, self._vivas, self._sim_ub),
             label="particulas-sim",
         )
-        wgsl = _wgsl_simulacion()
+        wgsl = _wgsl_simulation()
         self._pipe_reiniciar = gfx.create_compute_pipeline(
             ComputePipelineDesc(
                 shader_wgsl=wgsl,
@@ -432,7 +432,7 @@ class ParticleFeature(RenderFeature):
             ComputePipelineDesc(
                 shader_wgsl=wgsl,
                 bind_layouts=(self._layout_sim,),
-                entry="simular",
+                entry="simulate",
                 label="particulas-simular",
             )
         )
@@ -461,7 +461,7 @@ class ParticleFeature(RenderFeature):
         self._camara_ub = cam_ub
         self._pipe_dibujo = gfx.create_pipeline(
             PipelineDesc(
-                shader_wgsl=_wgsl_dibujo(),
+                shader_wgsl=_wgsl_draw(),
                 vertex_layouts=(),
                 bind_layouts=(self._layout_dibujo,),
                 color_formats=destination.color_formats,
@@ -475,14 +475,14 @@ class ParticleFeature(RenderFeature):
             )
         )
 
-    def simular(self, compute_pass, dt: float) -> None:
-        """Los dos dispatches, en orden. Lo llama quien orqueste el pase.
+    def simulate(self, compute_pass, dt: float) -> None:
+        """Los dos dispatches, en order. Lo llama quien orqueste el pase.
 
         No lo hace `extract` porque un pase de compute no es un pase de render y
         el contrato de `RenderFeature` solo abre el segundo. Quien componga la
         escena decide dónde va este compute — antes de la escena, siempre.
         """
-        emitir = self._preparar(dt)
+        to_emit = self._prepare(dt)
         compute_pass.set_pipeline(self._pipe_reiniciar)
         compute_pass.set_bind_group(0, self._bind_sim)
         compute_pass.dispatch(1)
@@ -492,18 +492,18 @@ class ParticleFeature(RenderFeature):
         # es el sabotaje declarado del subsistema 1 y aquí se traduce en un
         # puñado de partículas congeladas en el aire.
         compute_pass.dispatch(math.ceil(self._capacidad / WORKGROUP))
-        self.cursor = (self.cursor + emitir) % self._capacidad
+        self.cursor = (self.cursor + to_emit) % self._capacidad
 
-    def _preparar(self, dt: float) -> int:
+    def _prepare(self, dt: float) -> int:
         """Escribe el uniforme de simulación. Devuelve cuántas se emiten."""
-        emitir = min(int(self.emision_por_segundo * dt), self._capacidad)
+        to_emit = min(int(self.emission_per_second * dt), self._capacidad)
         u = self._uniformes
-        u[0:2] = np.array([dt, self.gravedad], dtype=np.float32).view(np.uint32)
-        u[2] = emitir
+        u[0:2] = np.array([dt, self.gravity], dtype=np.float32).view(np.uint32)
+        u[2] = to_emit
         u[3] = self.cursor
-        u[4:7] = np.asarray(self.origen, dtype=np.float32).view(np.uint32)
+        u[4:7] = np.asarray(self.origin, dtype=np.float32).view(np.uint32)
         u[7] = 0
-        u[8:10] = np.array([self.vida_inicial, self.velocidad_inicial], dtype=np.float32).view(
+        u[8:10] = np.array([self.initial_life, self.initial_speed], dtype=np.float32).view(
             np.uint32
         )
         u[10] = self._capacidad
@@ -512,7 +512,7 @@ class ParticleFeature(RenderFeature):
         # ser reproducible por culpa de un adorno.
         u[11] = (self.cursor * 2654435761) & 0xFFFFFFFF
         self._gfx.write_buffer(self._sim_ub, u)
-        return emitir
+        return to_emit
 
     def extract(self, frame: Frame) -> int:
         """Sube la cámara **y corre la simulación**, en su propio pase.
@@ -525,7 +525,7 @@ class ParticleFeature(RenderFeature):
         """
         self._gfx.write_buffer(self._camara_ub, self._camara)
         cp = frame.compute_pass(label="particulas-sim")
-        self.simular(cp, self.dt)
+        self.simulate(cp, self.dt)
         cp.end()
         return int(self._camara.nbytes)
 
@@ -535,17 +535,17 @@ class ParticleFeature(RenderFeature):
         render_pass.set_bind_group(0, self._bind_dibujo)
         render_pass.draw_indirect(self._args)
 
-    def vivas_leyendo_la_gpu(self) -> int:
+    def alive_reading_gpu(self) -> int:
         """**Solo para tests y bancos.** Lee el contador. NO llamar por frame.
 
         Existe porque C15 necesita comprobar que el sistema simula de verdad, y
         eso no se puede verificar sin mirar el número alguna vez. Suma a
-        `bytes_readback` a propósito: si aparece en un camino de frame, el
+        `readback_bytes` a propósito: si aparece en un camino de frame, el
         contador del criterio deja de valer cero y el sabotaje se delata solo.
         """
-        datos = self._gfx.read_buffer(self._args, size=BYTES_ARGS)
-        self.bytes_readback += BYTES_ARGS
+        datos = self._gfx.read_buffer(self._args, size=ARGS_BYTES)
+        self.readback_bytes += ARGS_BYTES
         return int(np.frombuffer(datos, dtype=np.uint32)[1])
 
 
-__all__ = ["BYTES_ARGS", "CAPACIDAD", "WORKGROUP", "ParticleFeature"]
+__all__ = ["ARGS_BYTES", "CAPACITY", "WORKGROUP", "ParticleFeature"]

@@ -21,7 +21,7 @@ por escala**. Tres cosas cambian, y las tres vienen del panel:
    barrido no resuelto: entonces se publica un **rango**, no un número.
 
 Cada corrida es un proceso nuevo: el estado del juego vive en singletons de
-módulo dimensionados a `CAPACIDAD`, así que el pareado intra-proceso entre
+módulo dimensionados a `CAPACITY`, así que el pareado intra-proceso entre
 escalas no es implementable sin tocar `gameplay.py`. Queda declarado.
 
     uv run python benchmarks/s13_cierre.py [rondas] [--pausa N] [--rapido]

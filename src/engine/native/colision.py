@@ -32,7 +32,7 @@ import ctypes
 
 import numpy as np
 
-from engine.native import biblioteca
+from engine.native import library
 
 #: Hilos por omisión. **4 y no 8**, medido en S19b: con ocho hilos lógicos el
 #: kernel empeora (1,43× contra 1,67× con cuatro) porque está limitado por
@@ -66,7 +66,7 @@ _ARGS_COMUNES = [
 ]
 
 
-class ColisionNativa:
+class NativeCollision:
     """Un resolutor nativo con su scratch preasignado.
 
     No asigna **nada** por frame: los cuatro arrays de la rejilla y el pool de
@@ -83,16 +83,16 @@ class ColisionNativa:
         "_fn_mt",
         "_inicio",
         "_orden",
-        "capacidad",
+        "capacity",
         "cells_x",
         "cells_z",
         "hilos",
     )
 
     def __init__(
-        self, *, capacidad: int, cells_x: int, cells_z: int, hilos: int = HILOS_POR_OMISION
+        self, *, capacity: int, cells_x: int, cells_z: int, hilos: int = HILOS_POR_OMISION
     ) -> None:
-        lib = biblioteca()
+        lib = library()
         if lib is None:  # pragma: no cover - lo cubre la guarda del llamante
             raise RuntimeError("no hay biblioteca nativa; usa el camino de numpy")
         if hilos < 1:
@@ -123,18 +123,18 @@ class ColisionNativa:
             ctypes.POINTER(_Stats),
         ]
 
-        self.capacidad = int(capacidad)
+        self.capacity = int(capacity)
         self.cells_x = int(cells_x)
         self.cells_z = int(cells_z)
         self.hilos = int(hilos)
         n_celdas = self.cells_x * self.cells_z
         self._cursor = np.zeros(n_celdas, dtype=np.int32)
         self._inicio = np.zeros(n_celdas + 1, dtype=np.int32)
-        self._orden = np.zeros(self.capacidad, dtype=np.int32)
-        self._celda_de = np.zeros(self.capacidad, dtype=np.int32)
+        self._orden = np.zeros(self.capacity, dtype=np.int32)
+        self._celda_de = np.zeros(self.capacity, dtype=np.int32)
         # n × hilos × 2 floats: el precio de no usar candados ni atómicos. Con
         # 20.000 agentes y 4 hilos son 640 KB.
-        self._acc_pool = np.zeros(self.capacidad * self.hilos * 2, dtype=np.float32)
+        self._acc_pool = np.zeros(self.capacity * self.hilos * 2, dtype=np.float32)
 
     @staticmethod
     def _ptr(a, tipo=ctypes.c_float):
@@ -157,8 +157,8 @@ class ColisionNativa:
             # mejor negarse que devolver un resultado plausible.
             raise ValueError("pos no es C-contiguo: el kernel lee con stride 3")
         n = len(pos)
-        if n > self.capacidad:
-            raise ValueError(f"{n} agentes sobre una capacidad de {self.capacidad}")
+        if n > self.capacity:
+            raise ValueError(f"{n} agentes sobre una capacidad de {self.capacity}")
         if n == 0:
             return {
                 "penetracion_max": 0.0,
@@ -195,12 +195,12 @@ class ColisionNativa:
             self._ptr(self._celda_de, ctypes.c_int32),
         )
         if self.hilos == 1:
-            mitad = self.capacidad
+            half = self.capacity
             self._fn(
                 *comunes,
                 *rejilla,
                 self._ptr(self._acc_pool),
-                self._ptr(self._acc_pool[mitad:]),
+                self._ptr(self._acc_pool[half:]),
                 ctypes.byref(st),
             )
         else:
@@ -221,4 +221,4 @@ class ColisionNativa:
         }
 
 
-__all__ = ["HILOS_POR_OMISION", "ColisionNativa"]
+__all__ = ["HILOS_POR_OMISION", "NativeCollision"]

@@ -14,7 +14,7 @@ sin *continuous collision*. Un agente rápido puede atravesar un obstáculo fino
 El panel de diseño midió la física completa contra el presupuesto residual del
 slice y la respuesta es un rango, no un sí:
 
-| régimen | agentes | pares/frame | física p50 | disponible | ¿cabe? |
+| régimen | agentes | pares/frame | física p50 | available | ¿cabe? |
 |---|---|---|---|---|---|
 | permanente | 2.000 | 851 | 0,89 ms | 1,17 ms | sí, marginal |
 | permanente | 5.000 | 3.789 | 1,98 ms | 0,88 ms | no, 2,2× |
@@ -166,20 +166,20 @@ class CollisionWorld:
         # código muerto, es el oráculo contra el que el criterio C3 compara.
         self._nativo = None
         if nativo is not False:
-            from engine.native import disponible, motivo
+            from engine.native import available, reason
 
-            if disponible():
-                from engine.native.colision import ColisionNativa
+            if available():
+                from engine.native.colision import NativeCollision
 
-                self._nativo = ColisionNativa(
-                    capacidad=capacidad,
+                self._nativo = NativeCollision(
+                    capacity=capacidad,
                     cells_x=self._grid.cells_x,
                     cells_z=self._grid.cells_z,
                 )
             elif nativo is True:
                 # Pedido explícitamente y no está: eso es un error de
                 # instalación, no una degradación silenciosa.
-                raise RuntimeError(f"se exigió el camino nativo y {motivo()}")
+                raise RuntimeError(f"se exigió el camino nativo y {reason()}")
 
     # -- broad phase ---------------------------------------------------------
 
@@ -354,14 +354,14 @@ class CollisionWorld:
         pos: np.ndarray,
         *,
         radio_estatico: float | None = None,
-        inv_masa: np.ndarray | None = None,
+        inv_mass: np.ndarray | None = None,
     ) -> PhysicsStats:
         """Resuelve las colisiones sobre `pos` (n, 3), en su sitio.
 
         Devuelve los contadores del frame. **Léelos**: son lo único que
         distingue esta función de una que no hace nada.
 
-        `inv_masa` es `(n,)` de masas inversas (subsistema 22): la corrección de
+        `inv_mass` es `(n,)` de masas inversas (subsistema 22): la corrección de
         cada par se reparte `w_i/(w_i+w_j)`, y un cuerpo con `w = 0` no se mueve.
         Sin él, el reparto es mitad y mitad — que es el caso `w_i = w_j` y por
         tanto no un caso aparte.
@@ -377,11 +377,11 @@ class CollisionWorld:
             return PhysicsStats()
         if n > self._cap:
             raise ValueError(f"n={n} supera la capacidad declarada {self._cap}")
-        if inv_masa is not None:
-            inv_masa = np.asarray(inv_masa, dtype=np.float32)
-            if len(inv_masa) != n:
-                raise ValueError(f"inv_masa de {len(inv_masa)} contra {n} cuerpos")
-        if self._nativo is not None and inv_masa is None:
+        if inv_mass is not None:
+            inv_mass = np.asarray(inv_mass, dtype=np.float32)
+            if len(inv_mass) != n:
+                raise ValueError(f"inv_mass de {len(inv_mass)} contra {n} cuerpos")
+        if self._nativo is not None and inv_mass is None:
             return self._step_nativo(pos, radio_estatico=radio_estatico)
         xz = pos[:, ::2]  # vista, no copia: columnas x y z
         self._grid.rebuild(xz)
@@ -432,15 +432,15 @@ class CollisionWorld:
             # con 0,5 cuando los dos pesan igual — o sea que no son dos caminos
             # sino uno parametrizado, y por eso el caso sin masas sigue siendo
             # bit a bit el de antes (el escalar 0,5 se aplica igual).
-            if inv_masa is None:
+            if inv_mass is None:
                 escala = np.zeros_like(dist)
                 np.divide(pen * np.float32(0.5), dist, out=escala, where=seguro)
                 cx = (dx[contacto] * escala).astype(np.float32)
                 cz_ = (dz[contacto] * escala).astype(np.float32)
                 fi = fj = None
             else:
-                wi = inv_masa[ci]
-                wj = inv_masa[cj]
+                wi = inv_mass[ci]
+                wj = inv_mass[cj]
                 suma = wi + wj
                 # Dos cuerpos inmóviles no se separan: la corrección no tiene a
                 # quién repartirse. Dividir sin esta guarda daría 0/0 y un NaN
@@ -503,7 +503,7 @@ class CollisionWorld:
         motor/juego —con razón— prohíbe que el juego mire dentro."""
         return self._est_gen is not None
 
-    def set_estaticos(self, centros_xz: np.ndarray, radio_estatico: float) -> int:
+    def set_estaticos(self, centers_xz: np.ndarray, radio_estatico: float) -> int:
         """Declara los obstáculos inmóviles. **Se llama cuando cambian, no cada frame.**
 
         Es explícito a propósito. La primera versión intentaba detectar el cambio
@@ -517,7 +517,7 @@ class CollisionWorld:
         Devuelve cuántas entradas ocupa el índice dilatado, que es lo que hay
         que vigilar si algún día los estáticos dejan de ser pocos.
         """
-        n_est = len(centros_xz)
+        n_est = len(centers_xz)
         if n_est == 0:
             self._est_gen = None
             return 0
@@ -531,7 +531,7 @@ class CollisionWorld:
                 ),
                 cell_size=suma_radios,
             )
-        self._est_centros = np.ascontiguousarray(centros_xz, dtype=np.float32)
+        self._est_centros = np.ascontiguousarray(centers_xz, dtype=np.float32)
         self._grid_est.rebuild(self._est_centros)
         self._dilatar_estaticos()
         self._est_gen = n_est

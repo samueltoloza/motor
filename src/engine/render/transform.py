@@ -33,53 +33,53 @@ silueta, y eso se ve como «el PBR está mal» en vez de como «la normal está 
 import numpy as np
 
 #: El cuaternión que no rota. `(x, y, z, w)` con w al final.
-IDENTIDAD = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32)
+IDENTITY = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32)
 
 #: La escala heredada del WGSL de la Fase 4, donde estaba escrita a mano como
 #: `pos * 0.5`. Se conserva como valor por omisión para que las escenas que ya
 #: existen se dibujen **exactamente igual** que antes de esta fase: cambiarla
 #: sería mover cada objeto de cada demo sin que nadie lo pidiera.
-ESCALA_POR_OMISION = 0.5
+DEFAULT_SCALE = 0.5
 
 
-def identidad(n: int) -> np.ndarray:
+def identity(n: int) -> np.ndarray:
     """`n` cuaterniones identidad, `(n, 4)` float32."""
     q = np.zeros((n, 4), dtype=np.float32)
     q[:, 3] = 1.0
     return q
 
 
-def de_eje_angulo(eje, angulo) -> np.ndarray:
+def from_axis_angle(axis, angle) -> np.ndarray:
     """Cuaternión desde eje y ángulo en radianes. Vectorizado.
 
     `eje` es `(3,)` o `(n, 3)`; `angulo` es escalar o `(n,)`. El eje se
     normaliza: pasarlo sin normalizar es el error más común y produce una
     rotación **y** una escala a la vez, que no se distingue de un bug de escena.
     """
-    eje = np.atleast_2d(np.asarray(eje, dtype=np.float32))
-    angulo = np.atleast_1d(np.asarray(angulo, dtype=np.float32))
-    norma = np.linalg.norm(eje, axis=1, keepdims=True)
-    if np.any(norma < 1e-8):
+    axis = np.atleast_2d(np.asarray(axis, dtype=np.float32))
+    angle = np.atleast_1d(np.asarray(angle, dtype=np.float32))
+    norm = np.linalg.norm(axis, axis=1, keepdims=True)
+    if np.any(norm < 1e-8):
         raise ValueError("eje de rotación nulo: la rotación no está definida")
-    unidad = eje / norma
-    mitad = angulo * 0.5
-    seno = np.sin(mitad)[:, None]
-    q = np.empty((max(len(unidad), len(angulo)), 4), dtype=np.float32)
-    q[:, :3] = unidad * seno
-    q[:, 3] = np.cos(mitad)
+    unit = axis / norm
+    half = angle * 0.5
+    sine = np.sin(half)[:, None]
+    q = np.empty((max(len(unit), len(angle)), 4), dtype=np.float32)
+    q[:, :3] = unit * sine
+    q[:, 3] = np.cos(half)
     return q
 
 
-def normalizar(q: np.ndarray) -> np.ndarray:
+def normalize(q: np.ndarray) -> np.ndarray:
     """Renormaliza. Componer muchas rotaciones acumula deriva de módulo."""
     q = np.atleast_2d(np.asarray(q, dtype=np.float32))
-    norma = np.linalg.norm(q, axis=1, keepdims=True)
-    if np.any(norma < 1e-8):
+    norm = np.linalg.norm(q, axis=1, keepdims=True)
+    if np.any(norm < 1e-8):
         raise ValueError("cuaternión nulo")
-    return (q / norma).astype(np.float32)
+    return (q / norm).astype(np.float32)
 
 
-def multiplicar(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+def multiply(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Composición `a ∘ b`: aplica **b primero** y luego **a**.
 
     El orden importa y no es conmutativo. Escrito aquí porque el error de
@@ -98,7 +98,7 @@ def multiplicar(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return out
 
 
-def rotar(q: np.ndarray, v: np.ndarray) -> np.ndarray:
+def rotate(q: np.ndarray, v: np.ndarray) -> np.ndarray:
     """Aplica la rotación a vectores. `q` es `(4,)` o `(n,4)`; `v` es `(n,3)`.
 
     Usa la forma `v + 2·w·(u×v) + 2·(u×(u×v))`, que evita construir la matriz.
@@ -116,9 +116,9 @@ def rotar(q: np.ndarray, v: np.ndarray) -> np.ndarray:
     return (v + 2.0 * (w * uv + uuv)).astype(np.float32)
 
 
-def a_matriz(q: np.ndarray) -> np.ndarray:
+def to_matrix(q: np.ndarray) -> np.ndarray:
     """La matriz 3×3 de rotación. Para quien necesite componerla con otras."""
-    q = normalizar(q)[0]
+    q = normalize(q)[0]
     x, y, z, w = (float(c) for c in q)
     return np.array(
         [
@@ -130,10 +130,10 @@ def a_matriz(q: np.ndarray) -> np.ndarray:
     )
 
 
-def aplicar(
-    vertices: np.ndarray, q: np.ndarray, escala: np.ndarray, posicion: np.ndarray
+def apply_trs(
+    vertices: np.ndarray, q: np.ndarray, scale: np.ndarray, position: np.ndarray
 ) -> np.ndarray:
-    """`rotar(q, vertices * escala) + posicion`. **El orden es el contrato.**
+    """`rotate(q, vertices * escala) + posicion`. **El orden es el contrato.**
 
     Escalar, luego rotar, luego trasladar. Cualquier otro orden produce una
     transformación válida y distinta: rotar antes de escalar deforma en el eje
@@ -141,15 +141,15 @@ def aplicar(
     origen del mundo** en vez de alrededor de sí mismo — que es el sabotaje 2
     del criterio C10.
     """
-    v = np.asarray(vertices, dtype=np.float32) * np.asarray(escala, dtype=np.float32)
-    return rotar(q, v) + np.asarray(posicion, dtype=np.float32)
+    v = np.asarray(vertices, dtype=np.float32) * np.asarray(scale, dtype=np.float32)
+    return rotate(q, v) + np.asarray(position, dtype=np.float32)
 
 
 #: La misma matemática, en WGSL. Se emite desde aquí para que **no exista una
-#: segunda copia**: el criterio C10 compara el fotograma contra `rotar()`, y dos
+#: segunda copia**: el criterio C10 compara el fotograma contra `rotate()`, y dos
 #: implementaciones de la misma fórmula divergen el día que alguien toque una.
 WGSL_TRANSFORM = """
-fn quat_rotar(q: vec4f, v: vec3f) -> vec3f {
+fn quat_rotate(q: vec4f, v: vec3f) -> vec3f {
     let u = q.xyz;
     let uv = cross(u, v);
     let uuv = cross(u, uv);
@@ -159,20 +159,20 @@ fn quat_rotar(q: vec4f, v: vec3f) -> vec3f {
 fn instance_normal(n: vec3f, q: vec4f, escala: vec3f) -> vec3f {
     // Inversa traspuesta: para una escala diagonal es 1/s. Aplicar la MISMA
     // escala que al vértice deforma la iluminación sin deformar la silueta.
-    let segura = max(abs(escala), vec3f(1e-6));
-    return normalize(quat_rotar(q, n / segura));
+    let safe = max(abs(escala), vec3f(1e-6));
+    return normalize(quat_rotate(q, n / safe));
 }
 """
 
 __all__ = [
-    "ESCALA_POR_OMISION",
-    "IDENTIDAD",
+    "DEFAULT_SCALE",
+    "IDENTITY",
     "WGSL_TRANSFORM",
-    "a_matriz",
-    "aplicar",
-    "de_eje_angulo",
-    "identidad",
-    "multiplicar",
-    "normalizar",
-    "rotar",
+    "apply_trs",
+    "from_axis_angle",
+    "identity",
+    "multiply",
+    "normalize",
+    "rotate",
+    "to_matrix",
 ]

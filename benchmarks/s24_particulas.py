@@ -54,9 +54,9 @@ def _sistema(engine, capacidad: int):
     target = OffscreenTarget(engine.gfx, width=ANCHO, height=ALTO, format=TextureFormat.RGBA8_UNORM)
     f = ParticleFeature(
         engine.gfx,
-        capacidad=capacidad,
-        emision_por_segundo=capacidad / 2.0,
-        vida_inicial=2.0,
+        capacity=capacidad,
+        emission_per_second=capacidad / 2.0,
+        initial_life=2.0,
     )
     f.build(
         None,
@@ -75,7 +75,7 @@ def _sistema(engine, capacidad: int):
 
 
 def _correr(engine, f, target, *, leer: bool) -> dict:
-    """`FRAMES` frames. `leer=True` es el sabotaje de C15."""
+    """`FRAMES` frames. `read=True` es el sabotaje de C15."""
     gpu: dict[str, list[float]] = {}
     cpu: list[float] = []
     for i in range(CALENTAMIENTO + FRAMES):
@@ -93,7 +93,7 @@ def _correr(engine, f, target, *, leer: bool) -> dict:
         rp.end()
         frame.finish()
         if leer:
-            f.vivas_leyendo_la_gpu()
+            f.alive_reading_gpu()
         dt_cpu = (time.perf_counter() - t0) * 1e3
         # Las muestras de GPU se drenan SIEMPRE, pero solo se apuntan pasado el
         # calentamiento. `drain_gpu_timings` resuelve con 1–3 frames de latencia
@@ -110,23 +110,23 @@ def _correr(engine, f, target, *, leer: bool) -> dict:
         "gpu_por_pase_p50_ms": {k: round(statistics.median(v), 4) for k, v in sorted(gpu.items())},
         "gpu_total_p50_ms": round(sum(statistics.median(v) for v in gpu.values()), 4),
         "muestras_gpu": {k: len(v) for k, v in sorted(gpu.items())},
-        "bytes_readback": f.bytes_readback,
+        "readback_bytes": f.readback_bytes,
     }
 
 
 def _medir(capacidad: int) -> dict:
-    fila: dict = {"capacidad": capacidad}
+    fila: dict = {"capacity": capacidad}
     for nombre, leer in (("sano", False), ("sabotaje_lee_el_recuento", True)):
         engine = _motor()
         try:
             f, target = _sistema(engine, capacidad)
-            fila[nombre] = _correr(engine, f, target, leer=leer)
+            fila[nombre] = _correr(engine, f, target, read=leer)
             if not leer:
                 # Una sola lectura al final, FUERA de la ventana medida, para
                 # decir cuántas partículas había de verdad. Un coste por
                 # partícula calculado sobre la capacidad y no sobre las vivas
                 # sería un coste por partícula que nadie simuló.
-                fila["vivas_al_final"] = f.vivas_leyendo_la_gpu()
+                fila["vivas_al_final"] = f.alive_reading_gpu()
         finally:
             engine.close()
     vivas = max(fila.get("vivas_al_final") or 0, 1)
@@ -140,7 +140,7 @@ def _medir(capacidad: int) -> dict:
 
 def main() -> int:
     escalas = [int(x) for x in sys.argv[1:]] or [10_000, 100_000]
-    salida = {
+    output = {
         "estado_termico": "no controlado; portatil pasivo",
         "resolucion": [ANCHO, ALTO],
         "nota": (
@@ -152,7 +152,7 @@ def main() -> int:
             "sobrecoste_del_sabotaje_ms NO esta pareado: los dos brazos corren "
             "en motores distintos y consecutivos, no muestra a muestra con "
             "inversion de orden como exige la Constitucion §4.2. Es un numero "
-            "INDICATIVO. La senal que si es solida es bytes_readback, que es un "
+            "INDICATIVO. La senal que si es solida es readback_bytes, que es un "
             "contador exacto y no una medicion de tiempo. Sintoma de que la "
             "comparacion no esta pareada: el brazo saboteado publica MENOS GPU "
             "que el sano a 100.000 (0,7983 contra 0,9634 ms), que es imposible "
@@ -161,7 +161,7 @@ def main() -> int:
         ),
         "escalas": [_medir(n) for n in escalas],
     }
-    print(json.dumps(salida, indent=2, ensure_ascii=False))
+    print(json.dumps(output, indent=2, ensure_ascii=False))
     return 0
 
 

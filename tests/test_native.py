@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from engine.native import ruta_esperada
+from engine.native import expected_path
 from engine.physics.collision import CollisionWorld
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -26,14 +26,14 @@ LADO = 110.0
 RADIO = 0.5
 PASADAS = 3
 
-#: Los tests que **exigen** la biblioteca. El resto tiene que pasar sin ella:
+#: Los tests que **exigen** la library. El resto tiene que pasar sin ella:
 #: eso es literalmente el criterio C5.
 #:
-#: La condición mira **si el fichero existe**, no llama a `disponible()`: eso
+#: La condición mira **si el fichero existe**, no llama a `available()`: eso
 #: cargaría la DLL durante la recolección de pytest y Windows la bloquearía para
 #: el resto de la sesión — el test de reproducibilidad no podría reconstruir.
 requiere_nativo = pytest.mark.skipif(
-    not ruta_esperada().exists(), reason="no hay biblioteca nativa construida"
+    not expected_path().exists(), reason="no hay biblioteca nativa construida"
 )
 
 
@@ -82,7 +82,7 @@ class TestFrontera:
         """La misma regla que aísla wgpu y glfw en L0, aplicada al Nivel C.
 
         Sin esto, el día que alguien llame a `ctypes` desde `engine.physics`, el
-        motor deja de arrancar en una máquina sin biblioteca **y nadie se entera
+        motor deja de arrancar en una máquina sin library **y nadie se entera
         hasta que esa máquina existe**.
         """
         culpables = []
@@ -97,7 +97,7 @@ class TestFrontera:
         assert not culpables, "ctypes fuera de engine.native:\n" + "\n".join(culpables)
 
     def test_el_motor_arranca_sin_biblioteca(self) -> None:
-        """Con la biblioteca **oculta**, el motor arranca y la física funciona.
+        """Con la library **oculta**, el motor arranca y la física funciona.
 
         Corre en un subproceso limpio: Windows bloquea la DLL cargada, así
         que renombrarla desde el proceso que la tiene abierta da
@@ -106,16 +106,16 @@ class TestFrontera:
         _en_subproceso(
             """
 import numpy as np
-from engine.native import disponible, motivo, ruta_esperada
-ruta = ruta_esperada()
-oculto = ruta.with_suffix(ruta.suffix + ".oculto")
+from engine.native import available, reason, expected_path
+path = expected_path()
+oculto = path.with_suffix(path.suffix + ".oculto")
 movido = False
-if ruta.exists():
-    ruta.rename(oculto)
+if path.exists():
+    path.rename(oculto)
     movido = True
 try:
-    assert disponible() is False, "deberia degradar"
-    assert "no hay biblioteca nativa" in motivo(), motivo()
+    assert available() is False, "deberia degradar"
+    assert "no hay biblioteca nativa" in reason(), reason()
     from engine.physics.collision import CollisionWorld
     m = CollisionWorld(origin=(-30.0, -30.0), extent=(60.0, 60.0), radio=0.5,
                        capacidad=200, cota_pares=10**9, pasadas=3, nativo=None)
@@ -126,26 +126,26 @@ try:
     assert m.step(pos).pares_candidatos > 0, "no resolvio nada"
 finally:
     if movido:
-        oculto.rename(ruta)
+        oculto.rename(path)
 print("OK")
 """
         )
 
     def test_exigir_el_nativo_sin_biblioteca_lanza(self) -> None:
-        """`nativo=True` sin biblioteca **no degrada en silencio**.
+        """`nativo=True` sin library **no degrada en silencio**.
 
-        «No hay biblioteca» es un estado normal; «la pedí y no está» es un
+        «No hay library» es un estado normal; «la pedí y no está» es un
         error de instalación. Confundirlos es cómo se entrega un motor
         cuatro veces más lento sin que nadie lo note.
         """
         _en_subproceso(
             """
-from engine.native import ruta_esperada
-ruta = ruta_esperada()
-oculto = ruta.with_suffix(ruta.suffix + ".oculto2")
+from engine.native import expected_path
+path = expected_path()
+oculto = path.with_suffix(path.suffix + ".oculto2")
 movido = False
-if ruta.exists():
-    ruta.rename(oculto)
+if path.exists():
+    path.rename(oculto)
     movido = True
 try:
     from engine.physics.collision import CollisionWorld
@@ -158,33 +158,33 @@ try:
         raise AssertionError("deberia haber lanzado")
 finally:
     if movido:
-        oculto.rename(ruta)
+        oculto.rename(path)
 print("OK")
 """
         )
 
     def test_una_biblioteca_rota_no_se_confunde_con_ausencia(self) -> None:
-        """Si el fichero existe y no carga, el motivo lo dice.
+        """Si el fichero existe y no carga, el reason lo dice.
 
         Es la distinción que el módulo promete: degradar por ausencia sí,
         tragarse un fallo de carga no.
         """
         _en_subproceso(
             """
-from engine.native import disponible, motivo, ruta_esperada
-ruta = ruta_esperada()
-copia = ruta.with_suffix(ruta.suffix + ".copia")
-tenia = ruta.exists()
+from engine.native import available, reason, expected_path
+path = expected_path()
+copia = path.with_suffix(path.suffix + ".copia")
+tenia = path.exists()
 if tenia:
-    ruta.rename(copia)
+    path.rename(copia)
 try:
-    ruta.write_bytes(b"esto no es una biblioteca")
-    assert disponible() is False
-    assert "existe pero no carga" in motivo(), motivo()
+    path.write_bytes(b"esto no es una library")
+    assert available() is False
+    assert "existe pero no carga" in reason(), reason()
 finally:
-    ruta.unlink(missing_ok=True)
+    path.unlink(missing_ok=True)
     if tenia:
-        copia.rename(ruta)
+        copia.rename(path)
 print("OK")
 """
         )
@@ -243,7 +243,7 @@ class TestMismaFisica:
         negativo (−0,999991). Un sabotaje que mejora el resultado no es un
         sabotaje, y queda escrito porque costó una corrida descubrirlo.
         """
-        from engine.native.colision import ColisionNativa
+        from engine.native.colision import NativeCollision
 
         n = 2000
         mundo = _mundo(n, nativo=True)
@@ -253,7 +253,7 @@ class TestMismaFisica:
 
         celda_corta = 2 * RADIO * 0.5
         lado_celdas = max(int((2 * (LADO + 10)) / celda_corta), 1)
-        roto = ColisionNativa(capacidad=n, cells_x=lado_celdas, cells_z=lado_celdas)
+        roto = NativeCollision(capacity=n, cells_x=lado_celdas, cells_z=lado_celdas)
         pos_mal = _escena(n)
         for _ in range(10):
             roto.resolver(
@@ -317,7 +317,7 @@ class TestDeterminismo:
         Es consecuencia del acumulador por hilo con reducción en orden fijo. Si
         alguien lo cambiara por escrituras compartidas, este test lo cazaría.
         """
-        from engine.native.colision import ColisionNativa
+        from engine.native.colision import NativeCollision
 
         n = 2000
         ref = _escena(n)
@@ -326,8 +326,8 @@ class TestDeterminismo:
             mundo.step(ref)
 
         pos = _escena(n)
-        nativo = ColisionNativa(
-            capacidad=n,
+        nativo = NativeCollision(
+            capacity=n,
             cells_x=mundo._grid.cells_x,
             cells_z=mundo._grid.cells_z,
             hilos=hilos,
@@ -411,13 +411,13 @@ class TestConstruccion:
         assert "/O2" in build_native.FLAGS
 
     def test_el_artefacto_no_esta_en_el_control_de_versiones(self) -> None:
-        salida = subprocess.run(
-            ["git", "check-ignore", str(ruta_esperada().relative_to(RAIZ))],
+        output = subprocess.run(
+            ["git", "check-ignore", str(expected_path().relative_to(RAIZ))],
             cwd=RAIZ,
             capture_output=True,
             text=True,
         )
-        assert salida.returncode == 0, "el artefacto nativo NO está ignorado por git"
+        assert output.returncode == 0, "el artefacto nativo NO está ignorado por git"
 
     @requiere_nativo
     def test_dos_construcciones_dan_el_mismo_hash(self) -> None:
@@ -472,9 +472,9 @@ def test_el_envoltorio_rechaza_lo_que_no_puede_leer() -> None:
     *strided* sería devolver un resultado plausible sobre datos equivocados — el
     modo de fallo que este proyecto lleva once fases persiguiendo.
     """
-    from engine.native.colision import ColisionNativa
+    from engine.native.colision import NativeCollision
 
-    nativo = ColisionNativa(capacidad=10, cells_x=4, cells_z=4)
+    nativo = NativeCollision(capacity=10, cells_x=4, cells_z=4)
     kw = {"origin": (0.0, 0.0), "cell_size": 1.0, "diametro": 1.0, "pasadas": 1}
     with pytest.raises(TypeError, match="float32"):
         nativo.resolver(np.zeros((5, 3), dtype=np.float64), **kw)
@@ -531,20 +531,20 @@ class TestNearestNativo:
         """Resuelve por el camino nativo y por el de numpy, y devuelve ambos.
 
         El de numpy se fuerza inutilizando el envoltorio, no borrando la
-        biblioteca: así los dos caminos corren en el mismo proceso, sobre los
+        library: así los dos caminos corren en el mismo proceso, sobre los
         mismos datos y en la misma corrida.
         """
         from engine.native import vecino
 
         n = len(consultas)
         salida_c = np.empty(n, dtype=np.int32)
-        grid.nearest(consultas[:, ::2], objetivos[:, ::2], libre=libre, rings=rings, out=salida_c)
+        grid.nearest(consultas[:, ::2], objetivos[:, ::2], free=libre, rings=rings, out=salida_c)
         real = vecino.nearest
         vecino.nearest = lambda *a, **k: False
         try:
             salida_np = np.empty(n, dtype=np.int32)
             grid.nearest(
-                consultas[:, ::2], objetivos[:, ::2], libre=libre, rings=rings, out=salida_np
+                consultas[:, ::2], objetivos[:, ::2], free=libre, rings=rings, out=salida_np
             )
         finally:
             vecino.nearest = real
@@ -579,8 +579,8 @@ class TestNearestNativo:
     def test_el_kernel_respeta_la_mascara_de_libres(self) -> None:
         """Un objetivo ocupado no puede salir elegido. Nunca."""
         grid, consultas, objetivos, libre, rings = self._caso(2000, 500, 2)
-        salida, _ = self._por_los_dos_caminos(grid, consultas, objetivos, libre, rings)
-        elegidos = salida[salida >= 0]
+        output, _ = self._por_los_dos_caminos(grid, consultas, objetivos, libre, rings)
+        elegidos = output[output >= 0]
         assert len(elegidos) > 0
         assert bool(libre[elegidos].all()), "se eligió un objetivo ocupado"
 
@@ -625,8 +625,8 @@ class TestNearestNativo:
         grid = SpatialGrid(origin=(-50.0, -50.0), extent=(100.0, 100.0), cell_size=10.0)
         objetivos = np.zeros((4, 3), dtype=np.float32)
         grid.rebuild(objetivos[:, ::2])
-        salida = np.empty(2, dtype=np.int32)
-        kw = {"libre": None, "rings": 1, "salida": salida}
+        output = np.empty(2, dtype=np.int32)
+        kw = {"free": None, "rings": 1, "output": output}
 
         # float64 en vez de float32
         assert not vecino.nearest(grid, np.zeros((2, 2), dtype=np.float64), objetivos[:, ::2], **kw)
@@ -637,7 +637,7 @@ class TestNearestNativo:
             grid,
             np.zeros((2, 2), dtype=np.float32),
             objetivos[:, ::2],
-            libre=None,
+            free=None,
             rings=1,
-            salida=np.empty(2, dtype=np.int64),
+            output=np.empty(2, dtype=np.int64),
         )

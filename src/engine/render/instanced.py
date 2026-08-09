@@ -20,7 +20,7 @@ from engine.render.passes import RenderDestination
 from engine.render.pbr import WGSL_BRDF, WGSL_SAMPLING, BrdfLut, PbrParams, wgsl_pbr
 from engine.render.shadow import ShadowMap, shadow_wgsl
 from engine.render.vertex import (
-    LAYOUT_BASE,
+    BASE_LAYOUT,
     VERTEX_FLOATS,
     InstanceLayout,
 )
@@ -90,7 +90,7 @@ def default_light_set() -> LightSet:
 # (una rama del switch por clase) y de la RHI (un binding por clase) a la vez.
 # Escribirlo dos veces es escribirlo mal: el día que MAX_SIZE_CLASSES suba, un
 # switch corto no da error, solo materiales blancos.
-def _shader(layout: InstanceLayout = LAYOUT_BASE) -> str:
+def _shader(layout: InstanceLayout = BASE_LAYOUT) -> str:
     bindings = "\n".join(
         f"@group(0) @binding({3 + i}) var albedo{i}: texture_2d_array<f32>;"
         for i in range(MAX_SIZE_CLASSES)
@@ -154,7 +154,7 @@ struct VSIn {{
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-{layout.wgsl_campos()}
+{layout.wgsl_fields()}
 }}
 struct VSOut {{
     @builtin(position) clip: vec4f,
@@ -167,7 +167,7 @@ struct VSOut {{
 @vertex
 fn vs(in: VSIn) -> VSOut {{
     let iquat = {layout.expr_quat()};
-    let iscale = {layout.expr_escala()};
+    let iscale = {layout.expr_scale()};
     let world = instance_world(in.pos, in.ipos, iquat, iscale);
     var out: VSOut;
     out.clip = cam.view_proj * vec4f(world, 1.0);
@@ -301,7 +301,6 @@ class _Grupo:
     __slots__ = (
         "capacity",
         "entidades",
-        "escala_vb",
         "handle",
         "ib",
         "index_count",
@@ -313,6 +312,7 @@ class _Grupo:
         "pendiente",
         "query",
         "rot_vb",
+        "scale_vb",
         "tables",
         "tag",
         "vb",
@@ -352,7 +352,7 @@ class _Grupo:
         self.instance_vb = None
         self.material_vb = None
         self.rot_vb = None
-        self.escala_vb = None
+        self.scale_vb = None
         self.entidades = None
 
 
@@ -404,7 +404,6 @@ class InstancedMeshFeature(RenderFeature):
     __slots__ = (
         "_bind_group",
         "_camera",
-        "_escala_component",
         "_gfx",
         "_grupos",
         "_layout",
@@ -420,7 +419,8 @@ class InstancedMeshFeature(RenderFeature):
         "_pick_entities",
         "_pipeline",
         "_position_component",
-        "_rotacion_component",
+        "_rotation_component",
+        "_scale_component",
         "_shadow_sampler",
         "_shadow_ub",
         "_ub",
@@ -506,11 +506,11 @@ class InstancedMeshFeature(RenderFeature):
         self._pick_entities = bool(pick_entities)
         self._position_component = position_component
         self._material_component = material_component
-        self._rotacion_component = rotation_component
-        self._escala_component = scale_component
+        self._rotation_component = rotation_component
+        self._scale_component = scale_component
         self._layout_inst = InstanceLayout(
-            rotacion=rotation_component is not None,
-            escala=scale_component is not None,
+            rotation=rotation_component is not None,
+            scale=scale_component is not None,
         )
         self._materials = materials
         self._materials_own = materials is None
@@ -734,7 +734,7 @@ class InstancedMeshFeature(RenderFeature):
                 # porque hay bancos que la comparan; cuando la escena declara
                 # rotación o escala, el programa se genera para su layout.
                 shader_wgsl=SHADER
-                if self._layout_inst == LAYOUT_BASE
+                if self._layout_inst == BASE_LAYOUT
                 else _shader(self._layout_inst),
                 vertex_layouts=self._layout_inst.layouts(),
                 bind_layouts=(self._layout,),
@@ -754,10 +754,10 @@ class InstancedMeshFeature(RenderFeature):
                 componentes += (self._material_component,)
             # El ORDEN de estos dos importa: `extract` los lee por posición en
             # la tupla de vistas, y este es el único sitio donde se decide.
-            if self._rotacion_component is not None:
-                componentes += (self._rotacion_component,)
-            if self._escala_component is not None:
-                componentes += (self._escala_component,)
+            if self._rotation_component is not None:
+                componentes += (self._rotation_component,)
+            if self._scale_component is not None:
+                componentes += (self._scale_component,)
             grupo.query = world.query(*componentes, with_tags=tags, entities=self._pick_entities)
             self._grow(grupo, self._required_capacity(grupo))
 
@@ -795,7 +795,7 @@ class InstancedMeshFeature(RenderFeature):
         self._materials_generation = materiales.generation
 
     def _required_capacity(self, grupo: _Grupo) -> int:
-        """Dimensionado por la CAPACIDAD de las tablas, no por el recuento
+        """Dimensionado por la CAPACITY de las tablas, no por el recuento
         vivo: así el crecimiento del buffer GPU se sincroniza con el del ECS
         (que ya crece ×2) y deja de depender de picos de spawn.
 
@@ -830,14 +830,14 @@ class InstancedMeshFeature(RenderFeature):
         # Los streams de transformación solo existen si la escena los declaró.
         # Crearlos «por si acaso» costaría 28 B por instancia y por frame —781 KB
         # a 20.000— para dibujar exactamente lo mismo.
-        if self._layout_inst.rotacion:
+        if self._layout_inst.rotation:
             grupo.rot_vb = gfx.create_buffer(
                 size=capacity * 16,
                 usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
                 label=f"{grupo.nombre}-instancias-rot",
             )
-        if self._layout_inst.escala:
-            grupo.escala_vb = gfx.create_buffer(
+        if self._layout_inst.scale:
+            grupo.scale_vb = gfx.create_buffer(
                 size=capacity * 12,
                 usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
                 label=f"{grupo.nombre}-instancias-escala",
@@ -966,7 +966,7 @@ class InstancedMeshFeature(RenderFeature):
         # recalcularlos por tabla es la clase de coste que a 20.000 instancias
         # deja de ser gratis.
         d_rot = int(con_material) + 1
-        d_escala = d_rot + int(self._layout_inst.rotacion)
+        d_scale = d_rot + int(self._layout_inst.rotation)
         for grupo in self._grupos:
             required = self._required_capacity(grupo)
             if required > grupo.capacity:
@@ -994,13 +994,13 @@ class InstancedMeshFeature(RenderFeature):
                 # Cada stream se sube TAL CUAL sale del ECS, sin entrelazar: la
                 # columna ya es contigua y `write_buffer` la toma sin copia. Es
                 # la diferencia medida entre +0,032 ms y +0,134 ms a 5.000.
-                if self._layout_inst.rotacion:
+                if self._layout_inst.rotation:
                     quat = vistas[base + d_rot].xyzw
                     gfx.write_buffer(grupo.rot_vb, quat, offset=offset * 16)
                     written += quat.nbytes
-                if self._layout_inst.escala:
-                    esc = vistas[base + d_escala].xyz
-                    gfx.write_buffer(grupo.escala_vb, esc, offset=offset * 12)
+                if self._layout_inst.scale:
+                    esc = vistas[base + d_scale].xyz
+                    gfx.write_buffer(grupo.scale_vb, esc, offset=offset * 12)
                     written += esc.nbytes
                 offset += n
                 grupo_tablas += 1
@@ -1081,8 +1081,8 @@ class InstancedMeshFeature(RenderFeature):
             if grupo.rot_vb is not None:
                 render_pass.set_vertex_buffer(siguiente, grupo.rot_vb)
                 siguiente += 1
-            if grupo.escala_vb is not None:
-                render_pass.set_vertex_buffer(siguiente, grupo.escala_vb)
+            if grupo.scale_vb is not None:
+                render_pass.set_vertex_buffer(siguiente, grupo.scale_vb)
             render_pass.set_index_buffer(grupo.ib, IndexFormat.UINT32)
             render_pass.draw_indexed(grupo.index_count, instances=grupo.instances)
         return len(dibujables)

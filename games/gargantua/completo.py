@@ -277,11 +277,11 @@ class Slice:
 
             self.particulas = ParticleFeature(
                 gfx,
-                capacidad=particulas,
-                emision_por_segundo=particulas / 2.0,
-                vida_inicial=2.0,
-                origen=(0.0, 0.0, 0.0),
-                tamano=0.08,
+                capacity=particulas,
+                emission_per_second=particulas / 2.0,
+                initial_life=2.0,
+                origin=(0.0, 0.0, 0.0),
+                size=0.08,
             )
         if skinning:
             self.skin = _armar_skinning(gfx)
@@ -445,13 +445,13 @@ class Slice:
     # -- 5: guardado ---------------------------------------------------------
 
     @staticmethod
-    def guardar(world: World, ruta) -> str:
-        save(world, ruta)
+    def guardar(world: World, path) -> str:
+        save(world, path)
         return checksum(world)
 
     @staticmethod
-    def cargar(world: World, ruta) -> str:
-        load(world, ruta)
+    def cargar(world: World, path) -> str:
+        load(world, path)
         return checksum(world)
 
     def arrancar_audio(self) -> None:
@@ -484,16 +484,16 @@ def _armar_skinning(gfx):
     """
     import numpy as np
 
-    from engine.assets import SkeletonAsset, SkinnedMesh, matrices_de_piel, poses_globales
+    from engine.assets import SkeletonAsset, SkinnedMesh, global_poses, skin_matrices
     from engine.render import VERTEX_FLOATS, SkinningCompute, SkinningFeature
 
     n = 3
     skel = SkeletonAsset(
-        nombres=("raiz", "medio", "punta"),
-        padres=np.array([-1, 0, 1], dtype=np.int32),
-        reposo_t=np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0]], dtype=np.float32),
-        reposo_r=np.tile(np.array([0, 0, 0, 1], dtype=np.float32), (n, 1)),
-        reposo_s=np.ones((n, 3), dtype=np.float32),
+        names=("raiz", "medio", "punta"),
+        parents=np.array([-1, 0, 1], dtype=np.int32),
+        rest_t=np.array([[0, 0, 0], [1, 0, 0], [1, 0, 0]], dtype=np.float32),
+        rest_r=np.tile(np.array([0, 0, 0, 1], dtype=np.float32), (n, 1)),
+        rest_s=np.ones((n, 3), dtype=np.float32),
         joints=np.arange(n, dtype=np.int32),
         inverse_bind=np.tile(np.eye(4, dtype=np.float32), (n, 1, 1)),
     )
@@ -501,12 +501,12 @@ def _armar_skinning(gfx):
     bind = np.zeros((v, VERTEX_FLOATS), dtype=np.float32)
     bind[:, 0] = np.linspace(0.0, 2.0, v, dtype=np.float32)
     bind[:, 5] = 1.0
-    piel = SkinnedMesh(
+    skin = SkinnedMesh(
         joints=np.tile(np.arange(4, dtype=np.uint16) % n, (v, 1)),
         weights=np.tile(np.array([0.6, 0.4, 0.0, 0.0], dtype=np.float32), (v, 1)),
     )
-    compute = SkinningCompute(gfx, bind, piel, skel.n_joints)
-    return SkinningFeature(compute, matrices_de_piel(skel, poses_globales(skel)))
+    compute = SkinningCompute(gfx, bind, skin, skel.n_joints)
+    return SkinningFeature(compute, skin_matrices(skel, global_poses(skel)))
 
 
 def armar_slice(engine, *, ancho: int, alto: int, **kwargs) -> Slice:

@@ -16,7 +16,7 @@ Dos consecuencias de que sea un árbol, las dos con su guarda:
 
 1. **Los nodos tienen que venir en orden topológico** para que componer poses
    sea un solo recorrido lineal sin recursión. glTF **no lo garantiza**, así que
-   el importador reordena y guarda el orden. Sin reordenar, un hijo procesado
+   el importador reordena y guarda el order. Sin reordenar, un hijo procesado
    antes que su padre compone con la matriz del frame anterior — un hueso que se
    arrastra un frame por detrás, que se diagnostica como «la animación va a
    destiempo» y no como «el orden está mal».
@@ -54,7 +54,7 @@ SKELETON_VERSION = 1
 
 #: Máximo de huesos que influyen en un vértice. Es lo que fija glTF con un solo
 #: set `JOINTS_0`, y subirlo significa leer `JOINTS_1` — otra fase.
-INFLUENCIAS = 4
+INFLUENCES = 4
 
 #: Interpolaciones admitidas. `CUBICSPLINE` no está y se rechaza a propósito.
 _INTERPOLACIONES = ("LINEAR", "STEP")
@@ -62,7 +62,7 @@ _INTERPOLACIONES = ("LINEAR", "STEP")
 
 @dataclass(slots=True, frozen=True)
 class SkeletonAsset:
-    """Jerarquía de huesos con su pose de reposo y sus matrices de bind.
+    """Jerarquía de huesos con su pose de reposo y sus matrices de bind_.
 
     `padres` es `(n,)` int32 con −1 en las raíces, y **está en orden
     topológico**: `padres[i] < i` para todo `i`. Ese invariante es lo que
@@ -70,12 +70,12 @@ class SkeletonAsset:
     lo fija porque perderlo no lanza — produce huesos con un frame de retraso.
     """
 
-    nombres: tuple[str, ...]
-    padres: np.ndarray  # (n,) int32
+    names: tuple[str, ...]
+    parents: np.ndarray  # (n,) int32
     #: TRS local de reposo: traslación (n,3), rotación (n,4) xyzw, escala (n,3).
-    reposo_t: np.ndarray
-    reposo_r: np.ndarray
-    reposo_s: np.ndarray
+    rest_t: np.ndarray
+    rest_r: np.ndarray
+    rest_s: np.ndarray
     #: Índices de nodo que son joints, en el orden del skin de glTF. Es el orden
     #: al que apuntan los `JOINTS_0` de la malla, y **no** es el de los nodos.
     joints: np.ndarray  # (j,) int32
@@ -86,17 +86,17 @@ class SkeletonAsset:
         """Lo que ocupa en memoria. El servidor de assets lo suma para publicar
         `bytes_loaded`, así que un asset sin él no es un asset del motor."""
         return int(
-            self.padres.nbytes
-            + self.reposo_t.nbytes
-            + self.reposo_r.nbytes
-            + self.reposo_s.nbytes
+            self.parents.nbytes
+            + self.rest_t.nbytes
+            + self.rest_r.nbytes
+            + self.rest_s.nbytes
             + self.joints.nbytes
             + self.inverse_bind.nbytes
         )
 
     @property
-    def n_nodos(self) -> int:
-        return len(self.padres)
+    def n_nodes(self) -> int:
+        return len(self.parents)
 
     @property
     def n_joints(self) -> int:
@@ -104,25 +104,25 @@ class SkeletonAsset:
 
 
 @dataclass(slots=True, frozen=True)
-class Canal:
+class Channel:
     """Un canal de animación: qué nodo, qué propiedad, y sus llaves."""
 
-    nodo: int
-    ruta: str  # "translation" | "rotation" | "scale"
-    tiempos: np.ndarray  # (k,) float32, crecientes
-    valores: np.ndarray  # (k, 3) o (k, 4)
-    interpolacion: str = "LINEAR"
+    node: int
+    path: str  # "translation" | "rotation" | "scale"
+    times: np.ndarray  # (k,) float32, crecientes
+    values: np.ndarray  # (k, 3) o (k, 4)
+    interpolation: str = "LINEAR"
 
 
 @dataclass(slots=True, frozen=True)
 class AnimationClip:
-    nombre: str
-    canales: tuple[Canal, ...] = field(default_factory=tuple)
+    name: str
+    channels: tuple[Channel, ...] = field(default_factory=tuple)
 
     @property
-    def duracion(self) -> float:
-        """El tiempo del último fotograma clave de cualquier canal."""
-        return max((float(c.tiempos[-1]) for c in self.canales if len(c.tiempos)), default=0.0)
+    def duration(self) -> float:
+        """El tiempo del último fotograma clave de cualquier channel."""
+        return max((float(c.times[-1]) for c in self.channels if len(c.times)), default=0.0)
 
 
 @dataclass(slots=True, frozen=True)
@@ -142,7 +142,7 @@ class SkinnedMesh:
 # ── composición de poses ──────────────────────────────────────────────────
 
 
-def _matriz_trs(t: np.ndarray, r: np.ndarray, s: np.ndarray) -> np.ndarray:
+def _trs_matrix(t: np.ndarray, r: np.ndarray, s: np.ndarray) -> np.ndarray:
     """TRS → matriz 4×4 fila-mayor, vectorizado sobre la primera dimensión.
 
     **Fila-mayor y con la traslación en la última FILA**, que es el convenio de
@@ -150,83 +150,83 @@ def _matriz_trs(t: np.ndarray, r: np.ndarray, s: np.ndarray) -> np.ndarray:
     matriz igual de válida cuyo producto sale traspuesto, y eso no lanza: coloca
     los huesos en sitios plausibles.
     """
-    from engine.render.transform import a_matriz
+    from engine.render.transform import to_matrix
 
     n = len(t)
     out = np.zeros((n, 4, 4), dtype=np.float32)
     out[:, 3, 3] = 1.0
     for i in range(n):
-        # Escala y luego rotación, el MISMO orden que `transform.aplicar`.
-        out[i, :3, :3] = (a_matriz(r[i]) * s[i][:, None]).T
+        # Escala y luego rotación, el MISMO orden que `transform.apply_trs`.
+        out[i, :3, :3] = (to_matrix(r[i]) * s[i][:, None]).T
     out[:, 3, :3] = t
     return out
 
 
-def poses_globales(skel: SkeletonAsset, t=None, r=None, s=None) -> np.ndarray:
+def global_poses(skel: SkeletonAsset, t=None, r=None, s=None) -> np.ndarray:
     """Matriz global `(n,4,4)` de cada nodo. Un solo bucle hacia delante.
 
     Sin `t`/`r`/`s` usa la pose de reposo. Componer con el padre es lo que este
     subsistema hace de verdad; el sabotaje declarado de C13 es saltárselo.
     """
-    t = skel.reposo_t if t is None else np.asarray(t, dtype=np.float32)
-    r = skel.reposo_r if r is None else np.asarray(r, dtype=np.float32)
-    s = skel.reposo_s if s is None else np.asarray(s, dtype=np.float32)
-    locales = _matriz_trs(t, r, s)
-    globales = np.empty_like(locales)
-    padres = skel.padres
-    for i in range(len(padres)):
-        p = int(padres[i])
-        # `p < i` está garantizado por el orden topológico, así que `globales[p]`
+    t = skel.rest_t if t is None else np.asarray(t, dtype=np.float32)
+    r = skel.rest_r if r is None else np.asarray(r, dtype=np.float32)
+    s = skel.rest_s if s is None else np.asarray(s, dtype=np.float32)
+    locals_ = _trs_matrix(t, r, s)
+    globals_ = np.empty_like(locals_)
+    parents = skel.parents
+    for i in range(len(parents)):
+        p = int(parents[i])
+        # `p < i` está garantizado por el orden topológico, así que `globals_[p]`
         # ya está resuelta. Es la razón de ser de ese invariante.
-        globales[i] = locales[i] if p < 0 else locales[i] @ globales[p]
-    return globales
+        globals_[i] = locals_[i] if p < 0 else locals_[i] @ globals_[p]
+    return globals_
 
 
-def matrices_de_piel(skel: SkeletonAsset, globales: np.ndarray) -> np.ndarray:
+def skin_matrices(skel: SkeletonAsset, globals_: np.ndarray) -> np.ndarray:
     """`(j,4,4)`: lo que el skinning multiplica por cada vértice.
 
-    Es `inverse_bind @ global` para cada joint, y **en ese orden**. Al revés da
+    Es `inverse_bind @ global` para cada joint, y **en ese order**. Al revés da
     una matriz que también existe y que deforma la malla hacia dentro de sí
     misma; es el error clásico y no lanza.
     """
-    return np.matmul(skel.inverse_bind, globales[skel.joints]).astype(np.float32)
+    return np.matmul(skel.inverse_bind, globals_[skel.joints]).astype(np.float32)
 
 
-def muestrear(clip: AnimationClip, skel: SkeletonAsset, tiempo: float):
+def sample_clip(clip: AnimationClip, skel: SkeletonAsset, tiempo: float):
     """Evalúa el clip en `tiempo`. Devuelve `(t, r, s)` locales `(n,·)`.
 
     Arranca de la pose de **reposo** y solo pisa lo que el clip anima: un clip
     que solo rota un brazo no debe teletransportar el resto del cuerpo al
     origen, que es lo que pasa si se parte de ceros.
     """
-    t = skel.reposo_t.copy()
-    r = skel.reposo_r.copy()
-    s = skel.reposo_s.copy()
-    destino = {"translation": t, "rotation": r, "scale": s}
-    for canal in clip.canales:
-        col = destino.get(canal.ruta)
+    t = skel.rest_t.copy()
+    r = skel.rest_r.copy()
+    s = skel.rest_s.copy()
+    target = {"translation": t, "rotation": r, "scale": s}
+    for channel in clip.channels:
+        col = target.get(channel.path)
         if col is None:
             continue
-        col[canal.nodo] = _muestrear_canal(canal, tiempo)
+        col[channel.node] = _sample_channel(channel, tiempo)
     return t, r, s
 
 
-def _muestrear_canal(canal: Canal, tiempo: float) -> np.ndarray:
-    tiempos = canal.tiempos
-    if len(tiempos) == 0:
-        raise AssetError(f"canal de {canal.ruta} sin fotogramas clave")
-    if len(tiempos) == 1 or tiempo <= tiempos[0]:
-        return canal.valores[0]
-    if tiempo >= tiempos[-1]:
-        return canal.valores[-1]
+def _sample_channel(channel: Channel, tiempo: float) -> np.ndarray:
+    times = channel.times
+    if len(times) == 0:
+        raise AssetError(f"canal de {channel.path} sin fotogramas clave")
+    if len(times) == 1 or tiempo <= times[0]:
+        return channel.values[0]
+    if tiempo >= times[-1]:
+        return channel.values[-1]
     # `side="right"` y luego −1: da el índice del fotograma ANTERIOR o igual.
-    i = int(np.searchsorted(tiempos, tiempo, side="right")) - 1
-    if canal.interpolacion == "STEP":
-        return canal.valores[i]
-    t0, t1 = float(tiempos[i]), float(tiempos[i + 1])
+    i = int(np.searchsorted(times, tiempo, side="right")) - 1
+    if channel.interpolation == "STEP":
+        return channel.values[i]
+    t0, t1 = float(times[i]), float(times[i + 1])
     u = (tiempo - t0) / (t1 - t0)
-    a, b = canal.valores[i], canal.valores[i + 1]
-    if canal.ruta == "rotation":
+    a, b = channel.values[i], channel.values[i + 1]
+    if channel.path == "rotation":
         # Slerp, no lerp. Un lerp de cuaterniones da una rotación que **no es
         # unitaria** y que además acelera y frena a mitad de camino; con dos
         # llaves separadas 90° el error de ángulo llega a 4,7°.
@@ -256,25 +256,25 @@ def _slerp(a: np.ndarray, b: np.ndarray, u: float) -> np.ndarray:
 # ── importación desde glTF ────────────────────────────────────────────────
 
 
-def _orden_topologico(padres_crudos: list[int]) -> list[int]:
+def _topological_order(raw_parents: list[int]) -> list[int]:
     """Orden en que `padres[i] < i`. Detecta ciclos en vez de colgarse."""
-    n = len(padres_crudos)
-    profundidad = [-1] * n
+    n = len(raw_parents)
+    depth = [-1] * n
     for i in range(n):
-        cadena = []
+        chain = []
         j = i
-        while j >= 0 and profundidad[j] < 0:
-            if j in cadena:
+        while j >= 0 and depth[j] < 0:
+            if j in chain:
                 raise AssetError(f"ciclo en la jerarquía de nodos, en el nodo {j}")
-            cadena.append(j)
-            j = padres_crudos[j]
-        base = 0 if j < 0 else profundidad[j] + 1
-        for k, nodo in enumerate(reversed(cadena)):
-            profundidad[nodo] = base + k
-    # Estable por índice dentro de cada profundidad: dos importaciones del mismo
-    # fichero tienen que dar el mismo orden, o el `.mskel` deja de ser función
+            chain.append(j)
+            j = raw_parents[j]
+        base = 0 if j < 0 else depth[j] + 1
+        for k, node in enumerate(reversed(chain)):
+            depth[node] = base + k
+    # Estable por índice dentro de cada depth: dos importaciones del mismo
+    # fichero tienen que dar el mismo order, o el `.mskel` deja de ser función
     # de su fuente y la caché por contenido miente.
-    return sorted(range(n), key=lambda i: (profundidad[i], i))
+    return sorted(range(n), key=lambda i: (depth[i], i))
 
 
 def import_skeleton(
@@ -293,78 +293,78 @@ def import_skeleton(
     nodos = gltf.get("nodes") or []
     n = len(nodos)
 
-    padres_crudos = [-1] * n
-    for i, nodo in enumerate(nodos):
-        for hijo in nodo.get("children", ()):
+    raw_parents = [-1] * n
+    for i, node in enumerate(nodos):
+        for hijo in node.get("children", ()):
             if not 0 <= hijo < n:
                 raise AssetError(f"el nodo {i} declara un hijo fuera de rango: {hijo}")
-            if padres_crudos[hijo] != -1:
-                raise AssetError(f"el nodo {hijo} tiene dos padres ({padres_crudos[hijo]} y {i})")
-            padres_crudos[hijo] = i
+            if raw_parents[hijo] != -1:
+                raise AssetError(f"el nodo {hijo} tiene dos padres ({raw_parents[hijo]} y {i})")
+            raw_parents[hijo] = i
 
-    orden = _orden_topologico(padres_crudos)
-    nuevo = {viejo: i for i, viejo in enumerate(orden)}
+    order = _topological_order(raw_parents)
+    new_index = {viejo: i for i, viejo in enumerate(order)}
 
-    nombres, padres = [], np.empty(n, dtype=np.int32)
+    names, parents = [], np.empty(n, dtype=np.int32)
     t = np.zeros((n, 3), dtype=np.float32)
     r = np.zeros((n, 4), dtype=np.float32)
     r[:, 3] = 1.0
     s = np.ones((n, 3), dtype=np.float32)
-    for i, viejo in enumerate(orden):
-        nodo = nodos[viejo]
-        nombres.append(nodo.get("name", f"nodo{viejo}"))
-        p = padres_crudos[viejo]
-        padres[i] = -1 if p < 0 else nuevo[p]
-        if "matrix" in nodo:
+    for i, viejo in enumerate(order):
+        node = nodos[viejo]
+        names.append(node.get("name", f"nodo{viejo}"))
+        p = raw_parents[viejo]
+        parents[i] = -1 if p < 0 else new_index[p]
+        if "matrix" in node:
             raise AssetError(
                 f"el nodo {viejo} usa `matrix` en vez de TRS; v1 no la descompone "
                 "(descomponer una matriz con cizalla no tiene solución única)"
             )
-        if "translation" in nodo:
-            t[i] = np.asarray(nodo["translation"], dtype=np.float32)
-        if "rotation" in nodo:
-            r[i] = np.asarray(nodo["rotation"], dtype=np.float32)
-        if "scale" in nodo:
-            s[i] = np.asarray(nodo["scale"], dtype=np.float32)
+        if "translation" in node:
+            t[i] = np.asarray(node["translation"], dtype=np.float32)
+        if "rotation" in node:
+            r[i] = np.asarray(node["rotation"], dtype=np.float32)
+        if "scale" in node:
+            s[i] = np.asarray(node["scale"], dtype=np.float32)
 
-    joints = np.array([nuevo[j] for j in skin["joints"]], dtype=np.int32)
+    joints = np.array([new_index[j] for j in skin["joints"]], dtype=np.int32)
     if "inverseBindMatrices" in skin:
-        crudas = read_accessor(gltf, binary, skin["inverseBindMatrices"])
+        raw = read_accessor(gltf, binary, skin["inverseBindMatrices"])
         # glTF guarda las matrices en COLUMNA-mayor; el motor trabaja en
         # fila-mayor con la traslación en la última fila. La traspuesta no es
         # cosmética: sin ella los huesos salen colocados y **girados**.
-        inverse_bind = crudas.reshape(-1, 4, 4).astype(np.float32).transpose(0, 2, 1).copy()
+        inverse_bind = raw.reshape(-1, 4, 4).astype(np.float32).transpose(0, 2, 1).copy()
     else:
         inverse_bind = np.tile(np.eye(4, dtype=np.float32), (len(joints), 1, 1))
     if len(inverse_bind) != len(joints):
         raise AssetError(f"{len(inverse_bind)} inverseBindMatrices para {len(joints)} joints")
 
     skel = SkeletonAsset(
-        nombres=tuple(nombres),
-        padres=padres,
-        reposo_t=t,
-        reposo_r=r,
-        reposo_s=s,
+        names=tuple(names),
+        parents=parents,
+        rest_t=t,
+        rest_r=r,
+        rest_s=s,
         joints=joints,
         inverse_bind=inverse_bind,
     )
-    return skel, _leer_clips(gltf, binary, nuevo), _leer_pesos(gltf, binary)
+    return skel, _read_clips(gltf, binary, new_index), _read_weights(gltf, binary)
 
 
-def _leer_clips(gltf: dict, binary, nuevo: dict[int, int]) -> tuple[AnimationClip, ...]:
+def _read_clips(gltf: dict, binary, new_index: dict[int, int]) -> tuple[AnimationClip, ...]:
     clips = []
     for k, anim in enumerate(gltf.get("animations") or ()):
-        muestreadores = anim.get("samplers") or []
-        canales = []
+        samplers = anim.get("samplers") or []
+        channels = []
         for ch in anim.get("channels") or ():
-            destino = ch.get("target") or {}
-            ruta = destino.get("path")
-            if ruta == "weights":
+            target = ch.get("target") or {}
+            path = target.get("path")
+            if path == "weights":
                 continue  # morph targets: declarado fuera de alcance
-            nodo = destino.get("node")
-            if nodo is None:
-                continue  # canal sin destino: la spec lo permite y no anima nada
-            m = muestreadores[ch["sampler"]]
+            node = target.get("node")
+            if node is None:
+                continue  # canal sin target: la spec lo permite y no anima nada
+            m = samplers[ch["sampler"]]
             interp = m.get("interpolation", "LINEAR")
             if interp not in _INTERPOLACIONES:
                 raise AssetError(
@@ -373,28 +373,28 @@ def _leer_clips(gltf: dict, binary, nuevo: dict[int, int]) -> tuple[AnimationCli
                 )
             from engine.assets.gltf import read_accessor
 
-            tiempos = read_accessor(gltf, binary, m["input"]).reshape(-1).astype(np.float32)
-            valores = read_accessor(gltf, binary, m["output"]).astype(np.float32)
-            if len(tiempos) != len(valores):
+            times = read_accessor(gltf, binary, m["input"]).reshape(-1).astype(np.float32)
+            values = read_accessor(gltf, binary, m["output"]).astype(np.float32)
+            if len(times) != len(values):
                 raise AssetError(
-                    f"canal de {ruta}: {len(tiempos)} tiempos contra {len(valores)} valores"
+                    f"canal de {path}: {len(times)} tiempos contra {len(values)} valores"
                 )
-            if len(tiempos) > 1 and not np.all(np.diff(tiempos) > 0):
-                raise AssetError(f"canal de {ruta}: los tiempos no son estrictamente crecientes")
-            canales.append(
-                Canal(
-                    nodo=nuevo[nodo],
-                    ruta=ruta,
-                    tiempos=tiempos,
-                    valores=valores,
-                    interpolacion=interp,
+            if len(times) > 1 and not np.all(np.diff(times) > 0):
+                raise AssetError(f"canal de {path}: los tiempos no son estrictamente crecientes")
+            channels.append(
+                Channel(
+                    node=new_index[node],
+                    path=path,
+                    times=times,
+                    values=values,
+                    interpolation=interp,
                 )
             )
-        clips.append(AnimationClip(nombre=anim.get("name", f"clip{k}"), canales=tuple(canales)))
+        clips.append(AnimationClip(name=anim.get("name", f"clip{k}"), channels=tuple(channels)))
     return tuple(clips)
 
 
-def _leer_pesos(gltf: dict, binary) -> SkinnedMesh | None:
+def _read_weights(gltf: dict, binary) -> SkinnedMesh | None:
     from engine.assets.gltf import read_accessor
 
     for malla in gltf.get("meshes") or ():
@@ -404,13 +404,13 @@ def _leer_pesos(gltf: dict, binary) -> SkinnedMesh | None:
                 continue
             j = read_accessor(gltf, binary, attrs["JOINTS_0"]).astype(np.uint16)
             w = read_accessor(gltf, binary, attrs["WEIGHTS_0"]).astype(np.float32)
-            if j.shape != w.shape or j.shape[1] != INFLUENCIAS:
+            if j.shape != w.shape or j.shape[1] != INFLUENCES:
                 raise AssetError(f"JOINTS_0 {j.shape} y WEIGHTS_0 {w.shape}: se esperaba (v, 4)")
             return SkinnedMesh(joints=np.ascontiguousarray(j), weights=np.ascontiguousarray(w))
     return None
 
 
-def normalizar_pesos(pesos: np.ndarray) -> np.ndarray:
+def normalize_weights(weights: np.ndarray) -> np.ndarray:
     """Cada fila suma 1. **No se hace en la importación**, y es deliberado.
 
     C14 sabotea con «pesos sin normalizar», y un importador que normalice por su
@@ -418,9 +418,9 @@ def normalizar_pesos(pesos: np.ndarray) -> np.ndarray:
     importador en vez de detectado por el criterio. Normaliza quien construye la
     pose, y el fichero conserva lo que el artista exportó.
     """
-    pesos = np.asarray(pesos, dtype=np.float32)
-    suma = pesos.sum(axis=1, keepdims=True)
-    return np.divide(pesos, suma, out=np.zeros_like(pesos), where=suma > 1e-8)
+    weights = np.asarray(weights, dtype=np.float32)
+    total = weights.sum(axis=1, keepdims=True)
+    return np.divide(weights, total, out=np.zeros_like(weights), where=total > 1e-8)
 
 
 # ── formato cocinado ──────────────────────────────────────────────────────
@@ -430,28 +430,28 @@ def write_skeleton(path: Path, skel: SkeletonAsset) -> int:
     """Escribe un `.mskel`. Los nombres van al final, en UTF-8 con longitud."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    nombres = b"".join(
-        len(b).to_bytes(2, "little") + b for b in (n.encode("utf-8") for n in skel.nombres)
+    names = b"".join(
+        len(b).to_bytes(2, "little") + b for b in (n.encode("utf-8") for n in skel.names)
     )
     with tmp.open("wb") as out:
-        out.write(_SKEL_HEADER.pack(_SKEL_MAGIC, SKELETON_VERSION, skel.n_nodos, skel.n_joints))
+        out.write(_SKEL_HEADER.pack(_SKEL_MAGIC, SKELETON_VERSION, skel.n_nodes, skel.n_joints))
         for a in (
-            skel.padres,
-            skel.reposo_t,
-            skel.reposo_r,
-            skel.reposo_s,
+            skel.parents,
+            skel.rest_t,
+            skel.rest_r,
+            skel.rest_s,
             skel.joints,
             skel.inverse_bind,
         ):
             out.write(np.ascontiguousarray(a).tobytes())
-        out.write(nombres)
+        out.write(names)
     tmp.replace(path)
     return path.stat().st_size
 
 
 def read_skeleton(path: Path) -> SkeletonAsset:
-    crudo = path.read_bytes()
-    magic, version, n, j = _SKEL_HEADER.unpack_from(crudo, 0)
+    raw_ = path.read_bytes()
+    magic, version, n, j = _SKEL_HEADER.unpack_from(raw_, 0)
     if magic != _SKEL_MAGIC:
         raise AssetError(f"{path.name} no es un .mskel (magic {magic!r})")
     if version != SKELETON_VERSION:
@@ -461,48 +461,48 @@ def read_skeleton(path: Path) -> SkeletonAsset:
         )
     off = _SKEL_HEADER.size
 
-    def leer(dtype, forma):
+    def read(dtype, shape_):
         nonlocal off
-        cuantos = int(np.prod(forma))
-        a = np.frombuffer(crudo, dtype, cuantos, off).reshape(forma).copy()
+        count_ = int(np.prod(shape_))
+        a = np.frombuffer(raw_, dtype, count_, off).reshape(shape_).copy()
         off += a.nbytes
         return a
 
-    padres = leer(np.int32, (n,))
-    t = leer(np.float32, (n, 3))
-    r = leer(np.float32, (n, 4))
-    s = leer(np.float32, (n, 3))
-    joints = leer(np.int32, (j,))
-    inverse_bind = leer(np.float32, (j, 4, 4))
-    nombres = []
+    parents = read(np.int32, (n,))
+    t = read(np.float32, (n, 3))
+    r = read(np.float32, (n, 4))
+    s = read(np.float32, (n, 3))
+    joints = read(np.int32, (j,))
+    inverse_bind = read(np.float32, (j, 4, 4))
+    names = []
     for _ in range(n):
-        largo = int.from_bytes(crudo[off : off + 2], "little")
+        length_ = int.from_bytes(raw_[off : off + 2], "little")
         off += 2
-        nombres.append(crudo[off : off + largo].decode("utf-8"))
-        off += largo
+        names.append(raw_[off : off + length_].decode("utf-8"))
+        off += length_
     return SkeletonAsset(
-        nombres=tuple(nombres),
-        padres=padres,
-        reposo_t=t,
-        reposo_r=r,
-        reposo_s=s,
+        names=tuple(names),
+        parents=parents,
+        rest_t=t,
+        rest_r=r,
+        rest_s=s,
         joints=joints,
         inverse_bind=inverse_bind,
     )
 
 
 __all__ = [
-    "INFLUENCIAS",
+    "INFLUENCES",
     "SKELETON_VERSION",
     "AnimationClip",
-    "Canal",
+    "Channel",
     "SkeletonAsset",
     "SkinnedMesh",
+    "global_poses",
     "import_skeleton",
-    "matrices_de_piel",
-    "muestrear",
-    "normalizar_pesos",
-    "poses_globales",
+    "normalize_weights",
     "read_skeleton",
+    "sample_clip",
+    "skin_matrices",
     "write_skeleton",
 ]

@@ -14,7 +14,7 @@ mejor**, por tres razones medidas o ya conocidas en este proyecto:
    no se deforman —que son casi todas—. El de 6 a 8 partió la Fase 5 en dos.
 2. Los tres pipelines que comparten `GEOMETRY_LAYOUTS` (escena, sombra,
    identificadores) tendrían que declarar dos atributos que solo uno usa.
-3. Con el skinning en un compute, la salida es un buffer de **los mismos 8
+3. Con el skinning en un compute_, la salida es un buffer de **los mismos 8
    floats** que el pipeline ya sabe dibujar, y además es **legible**: C14 exige
    comparar «los vértices que devuelve la GPU» contra la CPU, y un vertex shader
    no devuelve vértices a nadie.
@@ -44,7 +44,7 @@ import math
 
 import numpy as np
 
-from engine.assets.skeleton import INFLUENCIAS, normalizar_pesos
+from engine.assets.skeleton import INFLUENCES, normalize_weights
 from engine.core.log import get_logger
 from engine.render.vertex import VERTEX_FLOATS
 from engine.rhi import (
@@ -66,8 +66,8 @@ def _wgsl() -> str:
 struct Info {{ vertices: u32, pad0: u32, pad1: u32, pad2: u32 }}
 
 @group(0) @binding(0) var<storage, read> bind_pose: array<f32>;
-@group(0) @binding(1) var<storage, read> huesos: array<vec4u>;
-@group(0) @binding(2) var<storage, read> pesos: array<vec4f>;
+@group(0) @binding(1) var<storage, read> bones: array<vec4u>;
+@group(0) @binding(2) var<storage, read> weights: array<vec4f>;
 @group(0) @binding(3) var<storage, read> piel: array<mat4x4f>;
 @group(0) @binding(4) var<storage, read_write> salida: array<f32>;
 @group(0) @binding(5) var<uniform> info: Info;
@@ -86,15 +86,15 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {{
     // vector de tres floats — no lanza, ilumina mal.
     let n = vec4f(bind_pose[base + 3u], bind_pose[base + 4u], bind_pose[base + 5u], 0.0);
 
-    let h = huesos[v];
-    let w = pesos[v];
+    let h = bones[v];
+    let w = weights[v];
     var pp = vec4f(0.0);
     var nn = vec4f(0.0);
     // Suma de las cuatro influencias. Los pesos llegan YA normalizados desde
     // CPU; normalizarlos aqui haria irreproducible el sabotaje 1 de C14.
-    for (var k: u32 = 0u; k < {INFLUENCIAS}u; k = k + 1u) {{
-        let peso = w[k];
-        if (peso == 0.0) {{ continue; }}
+    for (var k: u32 = 0u; k < {INFLUENCES}u; k = k + 1u) {{
+        let weight = w[k];
+        if (weight == 0.0) {{ continue; }}
         let m = piel[h[k]];
         // `m * p` y NO `p * m`. WGSL lee un mat4x4f de un buffer en
         // COLUMNA-mayor, asi que la matriz que ve es la traspuesta de la que
@@ -102,18 +102,18 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {{
         // `p @ m` de la referencia. Medido: 1,33 de error relativo contra una
         // puerta de 1e-4, y con la pose de reposo —donde todo es la identidad—
         // los dos caminos coinciden, o sea que el test del reposo NO lo caza.
-        pp = pp + peso * (m * p);
-        nn = nn + peso * (m * n);
+        pp = pp + weight * (m * p);
+        nn = nn + weight * (m * n);
     }}
 
     salida[base] = pp.x;
     salida[base + 1u] = pp.y;
     salida[base + 2u] = pp.z;
     let ln = length(nn.xyz);
-    let unidad = select(vec3f(0.0, 0.0, 1.0), nn.xyz / ln, ln > 1e-8);
-    salida[base + 3u] = unidad.x;
-    salida[base + 4u] = unidad.y;
-    salida[base + 5u] = unidad.z;
+    let unit = select(vec3f(0.0, 0.0, 1.0), nn.xyz / ln, ln > 1e-8);
+    salida[base + 3u] = unit.x;
+    salida[base + 4u] = unit.y;
+    salida[base + 5u] = unit.z;
     // UV intacta: el skinning deforma geometria, no parametrizacion.
     salida[base + 6u] = bind_pose[base + 6u];
     salida[base + 7u] = bind_pose[base + 7u];
@@ -121,16 +121,16 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {{
 """
 
 
-def piel_cpu(
+def skin_cpu(
     bind_pose: np.ndarray,
-    huesos: np.ndarray,
-    pesos: np.ndarray,
+    bones: np.ndarray,
+    weights: np.ndarray,
     matrices: np.ndarray,
 ) -> np.ndarray:
     """La referencia de C14: el mismo skinning, en CPU y vectorizado.
 
-    Vive en el motor y no en el test por la misma razón que `caida_analitica` y
-    que `raycast_fuerza_bruta`: un oráculo que solo existe dentro de su propio
+    Vive en el motor y no en el test por la misma razón que `analytic_fall` y
+    que `raycast_brute_force`: un oráculo que solo existe dentro de su propio
     test es un oráculo que nadie puede contradecir.
 
     Los pesos llegan **ya normalizados**, igual que a la GPU. Normalizar aquí y
@@ -140,25 +140,25 @@ def piel_cpu(
     v = np.asarray(bind_pose, dtype=np.float32)
     if v.ndim != 2 or v.shape[1] != VERTEX_FLOATS:
         raise ValueError(f"bind_pose {v.shape}, se esperaba (v, {VERTEX_FLOATS})")
-    salida = v.copy()
+    output = v.copy()
     pos = np.concatenate([v[:, :3], np.ones((len(v), 1), dtype=np.float32)], axis=1)
     nor = np.concatenate([v[:, 3:6], np.zeros((len(v), 1), dtype=np.float32)], axis=1)
     acc_p = np.zeros((len(v), 4), dtype=np.float32)
     acc_n = np.zeros((len(v), 4), dtype=np.float32)
-    for k in range(INFLUENCIAS):
-        w = pesos[:, k : k + 1]
-        m = matrices[huesos[:, k]]  # (v,4,4)
+    for k in range(INFLUENCES):
+        w = weights[:, k : k + 1]
+        m = matrices[bones[:, k]]  # (v,4,4)
         # `p @ m` con p como vector FILA, igual que el WGSL: el motor trabaja
         # en fila-mayor. Con `m @ p` saldría la traspuesta, que también es una
         # transformación y coloca los vértices en otro sitio plausible.
         acc_p += w * np.einsum("vi,vij->vj", pos, m)
         acc_n += w * np.einsum("vi,vij->vj", nor, m)
-    salida[:, :3] = acc_p[:, :3]
-    norma = np.linalg.norm(acc_n[:, :3], axis=1, keepdims=True)
-    salida[:, 3:6] = np.divide(
-        acc_n[:, :3], norma, out=np.zeros_like(acc_n[:, :3]), where=norma > 1e-8
+    output[:, :3] = acc_p[:, :3]
+    norm = np.linalg.norm(acc_n[:, :3], axis=1, keepdims=True)
+    output[:, 3:6] = np.divide(
+        acc_n[:, :3], norm, out=np.zeros_like(acc_n[:, :3]), where=norm > 1e-8
     )
-    return salida
+    return output
 
 
 class SkinningCompute:
@@ -180,45 +180,45 @@ class SkinningCompute:
         "_pesos",
         "_pipeline",
         "_vertices",
-        "salida",
+        "output",
     )
 
-    def __init__(self, gfx, bind_pose: np.ndarray, piel, n_joints: int) -> None:
+    def __init__(self, gfx, bind_pose: np.ndarray, skin, n_joints: int) -> None:
         """`piel` es el `SkinnedMesh` del importador. Los pesos se normalizan."""
         v = np.ascontiguousarray(bind_pose, dtype=np.float32)
         if v.ndim != 2 or v.shape[1] != VERTEX_FLOATS:
             raise ValueError(f"bind_pose {v.shape}, se esperaba (v, {VERTEX_FLOATS})")
-        if len(piel.joints) != len(v):
-            raise ValueError(f"{len(piel.joints)} pesos para {len(v)} vértices")
-        if int(piel.joints.max(initial=0)) >= n_joints:
+        if len(skin.joints) != len(v):
+            raise ValueError(f"{len(skin.joints)} pesos para {len(v)} vértices")
+        if int(skin.joints.max(initial=0)) >= n_joints:
             raise ValueError(
-                f"la malla referencia el hueso {int(piel.joints.max())} y el "
+                f"la malla referencia el hueso {int(skin.joints.max())} y el "
                 f"esqueleto tiene {n_joints}: no son del mismo asset"
             )
         self._gfx = gfx
         self._vertices = len(v)
-        self.salida = None
+        self.output = None
 
         # `vec4u` en WGSL exige u32; los JOINTS_0 vienen en u16 desde glTF.
-        huesos = np.ascontiguousarray(piel.joints, dtype=np.uint32)
-        pesos = np.ascontiguousarray(normalizar_pesos(piel.weights), dtype=np.float32)
+        bones = np.ascontiguousarray(skin.joints, dtype=np.uint32)
+        weights = np.ascontiguousarray(normalize_weights(skin.weights), dtype=np.float32)
 
         self._bind_pose = gfx.create_buffer(
             size=v.nbytes, usage=BufferUsage.STORAGE | BufferUsage.COPY_DST, label="skin-bind"
         )
         gfx.write_buffer(self._bind_pose, v)
         self._huesos = gfx.create_buffer(
-            size=huesos.nbytes, usage=BufferUsage.STORAGE | BufferUsage.COPY_DST, label="skin-h"
+            size=bones.nbytes, usage=BufferUsage.STORAGE | BufferUsage.COPY_DST, label="skin-h"
         )
-        gfx.write_buffer(self._huesos, huesos)
+        gfx.write_buffer(self._huesos, bones)
         self._pesos = gfx.create_buffer(
-            size=pesos.nbytes, usage=BufferUsage.STORAGE | BufferUsage.COPY_DST, label="skin-w"
+            size=weights.nbytes, usage=BufferUsage.STORAGE | BufferUsage.COPY_DST, label="skin-w"
         )
-        gfx.write_buffer(self._pesos, pesos)
+        gfx.write_buffer(self._pesos, weights)
         self._matrices = gfx.create_buffer(
             size=n_joints * 64, usage=BufferUsage.STORAGE | BufferUsage.COPY_DST, label="skin-m"
         )
-        self.salida = gfx.create_buffer(
+        self.output = gfx.create_buffer(
             size=v.nbytes,
             # VERTEX para dibujarla, COPY_SRC para que C14 pueda leerla: sin lo
             # segundo, «los vértices que devuelve la GPU» no los devuelve nadie.
@@ -248,7 +248,7 @@ class SkinningCompute:
                 self._huesos,
                 self._pesos,
                 self._matrices,
-                self.salida,
+                self.output,
                 self._info,
             ),
             label="skin",
@@ -277,9 +277,9 @@ class SkinningCompute:
         # por un borde y no como un error de dispatch.
         compute_pass.dispatch(math.ceil(self._vertices / WORKGROUP))
 
-    def leer(self) -> np.ndarray:
+    def read(self) -> np.ndarray:
         """**Solo para tests y bancos.** Readback bloqueante del resultado."""
-        crudo = self._gfx.read_buffer(self.salida, size=self._vertices * VERTEX_FLOATS * 4)
+        crudo = self._gfx.read_buffer(self.output, size=self._vertices * VERTEX_FLOATS * 4)
         return np.frombuffer(crudo, dtype=np.float32).reshape(self._vertices, VERTEX_FLOATS)
 
 
@@ -344,4 +344,4 @@ class SkinningFeature:
         return None
 
 
-__all__ = ["WORKGROUP", "SkinningCompute", "SkinningFeature", "piel_cpu"]
+__all__ = ["WORKGROUP", "SkinningCompute", "SkinningFeature", "skin_cpu"]

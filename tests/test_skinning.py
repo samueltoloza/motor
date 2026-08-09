@@ -28,13 +28,13 @@ import pytest
 from tests.test_skeleton import make_glb_skinned
 
 from engine.assets.skeleton import (
+    global_poses,
     import_skeleton,
-    matrices_de_piel,
-    muestrear,
-    normalizar_pesos,
-    poses_globales,
+    normalize_weights,
+    sample_clip,
+    skin_matrices,
 )
-from engine.render.skinning import SkinningCompute, piel_cpu
+from engine.render.skinning import SkinningCompute, skin_cpu
 from engine.render.vertex import VERTEX_FLOATS
 
 #: La puerta del criterio, relativa a la diagonal de la caja envolvente.
@@ -57,14 +57,14 @@ def _motor():
 
 def _escena():
     """Esqueleto, pesos y malla en pose de reposo con el layout del motor."""
-    skel, clips, piel = import_skeleton(make_glb_skinned()[0])
-    assert piel is not None
+    skel, clips, skin = import_skeleton(make_glb_skinned()[0])
+    assert skin is not None
     # La malla del `.glb` de prueba: cuatro vértices en x = 0, 1, 3 y 4,5.
     bind = np.zeros((4, VERTEX_FLOATS), dtype=np.float32)
     bind[:, 0] = [0.0, 1.0, 3.0, 4.5]
     bind[:, 5] = 1.0  # normal (0,0,1)
     bind[:, 6:8] = 0.25  # UV, para comprobar que no se toca
-    return skel, clips, piel, bind
+    return skel, clips, skin, bind
 
 
 def _diagonal(v: np.ndarray) -> float:
@@ -72,12 +72,12 @@ def _diagonal(v: np.ndarray) -> float:
 
 
 def _matrices(skel, clips, t: float) -> np.ndarray:
-    tt, rr, ss = muestrear(clips[0], skel, t)
-    return matrices_de_piel(skel, poses_globales(skel, tt, rr, ss))
+    tt, rr, ss = sample_clip(clips[0], skel, t)
+    return skin_matrices(skel, global_poses(skel, tt, rr, ss))
 
 
-def _gpu(engine, bind, piel, skel, matrices) -> np.ndarray:
-    skin = SkinningCompute(engine.gfx, bind, piel, skel.n_joints)
+def _gpu(engine, bind, skin, skel, matrices) -> np.ndarray:
+    skin = SkinningCompute(engine.gfx, bind, skin, skel.n_joints)
     skin.set_pose(matrices)
     frame = engine.gfx.begin_frame()
     assert frame is not None
@@ -85,7 +85,7 @@ def _gpu(engine, bind, piel, skel, matrices) -> np.ndarray:
     skin.dispatch(cp)
     cp.end()
     frame.finish()
-    return skin.leer()
+    return skin.read()
 
 
 @pytest.mark.gpu
@@ -94,13 +94,13 @@ class TestC14:
     @pytest.mark.parametrize("t", [0.0, 0.25, 0.5, 1.0])
     def test_la_gpu_coincide_con_la_cpu(self, t: float) -> None:
         """El criterio, a cuatro instantes del clip."""
-        skel, clips, piel, bind = _escena()
+        skel, clips, skin, bind = _escena()
         matrices = _matrices(skel, clips, t)
-        pesos = normalizar_pesos(piel.weights)
-        esperado = piel_cpu(bind, piel.joints.astype(np.int64), pesos, matrices)
+        pesos = normalize_weights(skin.weights)
+        esperado = skin_cpu(bind, skin.joints.astype(np.int64), pesos, matrices)
         engine = _motor()
         try:
-            medido = _gpu(engine, bind, piel, skel, matrices)
+            medido = _gpu(engine, bind, skin, skel, matrices)
         finally:
             engine.close()
         diagonal = _diagonal(esperado)
@@ -118,11 +118,11 @@ class TestC14:
         `inverse_bind @ global` es la identidad, así que cualquier orden
         equivocado se ve como una malla que se mueve sin que nada la anime.
         """
-        skel, _, piel, bind = _escena()
-        matrices = matrices_de_piel(skel, poses_globales(skel))
+        skel, _, skin, bind = _escena()
+        matrices = skin_matrices(skel, global_poses(skel))
         engine = _motor()
         try:
-            medido = _gpu(engine, bind, piel, skel, matrices)
+            medido = _gpu(engine, bind, skin, skel, matrices)
         finally:
             engine.close()
         error = float(np.abs(medido[:, :3] - bind[:, :3]).max()) / _diagonal(bind)
@@ -135,10 +135,10 @@ class TestC14:
         moverse **mucho más** que la tolerancia. Sin este par, «coincide con la
         CPU» y «las dos no hacen nada» son indistinguibles.
         """
-        skel, clips, piel, bind = _escena()
+        skel, clips, skin, bind = _escena()
         engine = _motor()
         try:
-            medido = _gpu(engine, bind, piel, skel, _matrices(skel, clips, 1.0))
+            medido = _gpu(engine, bind, skin, skel, _matrices(skel, clips, 1.0))
         finally:
             engine.close()
         desplazamiento = np.abs(medido[:, :3] - bind[:, :3]).max(axis=1)
@@ -153,15 +153,15 @@ class TestC14:
         aplicar sin tocar el motor: si la GPU y una CPU con pesos crudos
         coincidieran, sería que el motor tampoco normaliza.
         """
-        skel, clips, piel, bind = _escena()
+        skel, clips, skin, bind = _escena()
         matrices = _matrices(skel, clips, 1.0)
-        crudo = piel_cpu(bind, piel.joints.astype(np.int64), piel.weights, matrices)
-        sano = piel_cpu(
-            bind, piel.joints.astype(np.int64), normalizar_pesos(piel.weights), matrices
+        crudo = skin_cpu(bind, skin.joints.astype(np.int64), skin.weights, matrices)
+        sano = skin_cpu(
+            bind, skin.joints.astype(np.int64), normalize_weights(skin.weights), matrices
         )
         engine = _motor()
         try:
-            medido = _gpu(engine, bind, piel, skel, matrices)
+            medido = _gpu(engine, bind, skin, skel, matrices)
         finally:
             engine.close()
         diagonal = _diagonal(sano)
@@ -194,11 +194,11 @@ class TestC14:
         la misma permutación **no separa**. Es la prueba ejecutada de por qué el
         criterio exige asimetría, y no una afirmación.
         """
-        skel, clips, piel, bind = _escena()
+        skel, clips, skin, bind = _escena()
         matrices = _matrices(skel, clips, 1.0)
-        huesos = piel.joints.astype(np.int64)
-        pesos = normalizar_pesos(piel.weights)
-        sano = piel_cpu(bind, huesos, pesos, matrices)
+        huesos = skin.joints.astype(np.int64)
+        pesos = normalize_weights(skin.weights)
+        sano = skin_cpu(bind, huesos, pesos, matrices)
         # La permutación cruza la frontera de pose: `raiz` está quieta y
         # `brazo` girado 180°. Intercambiar 1 y 2 —los dos dentro de la misma
         # subcadena rígida— no separaría nada, y eso es matemática, no un fallo.
@@ -206,7 +206,7 @@ class TestC14:
         permutado[permutado == 0] = 99
         permutado[permutado == 1] = 0
         permutado[permutado == 99] = 1
-        roto = piel_cpu(bind, permutado, pesos, matrices)
+        roto = skin_cpu(bind, permutado, pesos, matrices)
         diagonal = _diagonal(sano)
         separacion = float(np.abs(roto[:, :3] - sano[:, :3]).max()) / diagonal
         assert separacion > TOLERANCIA * 100, f"el sabotaje solo separa {separacion:.3e}"
@@ -215,8 +215,8 @@ class TestC14:
         # pasa en una cadena simétrica sin animación diferencial— permutar no
         # cambia nada. Si el banco tuviera esa forma, aprobaría un motor roto.
         iguales = np.tile(matrices[0], (len(matrices), 1, 1))
-        a = piel_cpu(bind, huesos, pesos, iguales)
-        b = piel_cpu(bind, permutado, pesos, iguales)
+        a = skin_cpu(bind, huesos, pesos, iguales)
+        b = skin_cpu(bind, permutado, pesos, iguales)
         assert np.allclose(a, b), "el control de simetría no controla nada"
 
 
@@ -230,20 +230,20 @@ class TestValidacion:
         no revienta —el acceso se recorta— y devuelve una pose plausible con
         vértices pegados al hueso equivocado.
         """
-        _skel, _, piel, bind = _escena()
+        _skel, _, skin, bind = _escena()
         engine = _motor()
         try:
             with pytest.raises(ValueError, match="mismo asset"):
-                SkinningCompute(engine.gfx, bind, piel, n_joints=2)
+                SkinningCompute(engine.gfx, bind, skin, n_joints=2)
         finally:
             engine.close()
 
     def test_una_malla_con_otro_ancho_de_vertice_se_rechaza(self) -> None:
-        skel, _, piel, _ = _escena()
+        skel, _, skin, _ = _escena()
         engine = _motor()
         try:
             with pytest.raises(ValueError, match="se esperaba"):
-                SkinningCompute(engine.gfx, np.zeros((4, 6), dtype=np.float32), piel, skel.n_joints)
+                SkinningCompute(engine.gfx, np.zeros((4, 6), dtype=np.float32), skin, skel.n_joints)
         finally:
             engine.close()
 
@@ -270,9 +270,9 @@ class TestLayout:
         assert IMPORTACION == RENDER == 8
         assert VERTEX_STRIDE == RENDER * 4
         # Y el layout de geometría declara exactamente ese stride.
-        from engine.render.vertex import LAYOUT_BASE
+        from engine.render.vertex import BASE_LAYOUT
 
-        geometria = LAYOUT_BASE.layouts()[0]
+        geometria = BASE_LAYOUT.layouts()[0]
         assert geometria.stride == VERTEX_STRIDE
         # posición(3) + normal(3) + uv(2) = 8. Que la suma de los atributos
         # cuadre con el stride es lo que hace que la aserción no sea circular.
@@ -281,7 +281,7 @@ class TestLayout:
 
     def test_la_referencia_de_cpu_rechaza_otro_ancho(self) -> None:
         with pytest.raises(ValueError, match="se esperaba"):
-            piel_cpu(
+            skin_cpu(
                 np.zeros((2, 6), dtype=np.float32),
                 np.zeros((2, 4), dtype=np.int64),
                 np.ones((2, 4), dtype=np.float32),
@@ -295,7 +295,7 @@ class TestLayout:
         cambiara, esos tests seguirían pasando por otra razón.
         """
         skel, clips, _, _ = _escena()
-        _, r, _ = muestrear(clips[0], skel, 1.0)
-        i = skel.nombres.index("brazo")
+        _, r, _ = sample_clip(clips[0], skel, 1.0)
+        i = skel.names.index("brazo")
         angulo = 2.0 * math.degrees(math.acos(min(1.0, abs(float(r[i][3])))))
         assert angulo == pytest.approx(180.0, abs=0.01)

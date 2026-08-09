@@ -29,14 +29,14 @@ import pytest
 
 from engine.physics import CollisionWorld
 from engine.physics.motion import (
-    DT_CRITERIO,
-    GRAVEDAD,
-    aplicar_impulso,
-    caida_analitica,
-    integrar,
-    masas_a_inversas,
+    CRITERION_DT,
+    GRAVITY,
+    analytic_fall,
+    apply_impulse,
+    integrate,
+    masses_to_inverse,
 )
-from engine.spatial import SIN_IMPACTO, SpatialGrid, raycast, raycast_fuerza_bruta
+from engine.spatial import NO_HIT, SpatialGrid, raycast, raycast_brute_force
 
 MUNDO = 60.0
 CELDA = 2.0
@@ -52,7 +52,7 @@ def _caer(pasos: int, dt: float, *, explicito: bool) -> float:
     """Altura caída tras `pasos` pasos. Devuelve un número positivo."""
     pos = np.zeros((1, 3), dtype=np.float32)
     vel = np.zeros((1, 3), dtype=np.float32)
-    g = np.array([0.0, -GRAVEDAD, 0.0], dtype=np.float32)
+    g = np.array([0.0, -GRAVITY, 0.0], dtype=np.float32)
     for _ in range(pasos):
         if explicito:
             # El sabotaje: Euler explícito — mover con la velocidad VIEJA y sin
@@ -60,23 +60,23 @@ def _caer(pasos: int, dt: float, *, explicito: bool) -> float:
             pos += vel * np.float32(dt)
             vel += g * np.float32(dt)
         else:
-            integrar(pos, vel, dt=dt, gravedad=g)
+            integrate(pos, vel, dt=dt, gravity=g)
     return -float(pos[0, 1])
 
 
 class TestCaidaLibre:
     def test_c12_la_caida_libre_esta_dentro_del_1_por_ciento(self) -> None:
         pasos = 60
-        h = _caer(pasos, DT_CRITERIO, explicito=False)
-        exacta = caida_analitica(pasos * DT_CRITERIO)
+        h = _caer(pasos, CRITERION_DT, explicito=False)
+        exacta = analytic_fall(pasos * CRITERION_DT)
         error = abs(h - exacta) / exacta
         assert error <= 0.01, f"{h:.5f} contra {exacta:.5f}: {error * 100:.3f} %"
 
     def test_c12_sabotaje_euler_explicito_suspende(self) -> None:
         """El sabotaje tiene que **fallar** el criterio, no quedarse cerca."""
         pasos = 60
-        h = _caer(pasos, DT_CRITERIO, explicito=True)
-        exacta = caida_analitica(pasos * DT_CRITERIO)
+        h = _caer(pasos, CRITERION_DT, explicito=True)
+        exacta = analytic_fall(pasos * CRITERION_DT)
         error = abs(h - exacta) / exacta
         assert error > 0.01, f"el sabotaje pasó el criterio con {error * 100:.3f} %"
 
@@ -89,14 +89,14 @@ class TestCaidaLibre:
         """
         pasos, dt = 240, 1.0 / 240.0
         h = _caer(pasos, dt, explicito=True)
-        error = abs(h - caida_analitica(pasos * dt)) / caida_analitica(pasos * dt)
+        error = abs(h - analytic_fall(pasos * dt)) / analytic_fall(pasos * dt)
         assert error <= 0.01, f"{error * 100:.3f} %"
 
     def test_un_cuerpo_de_masa_infinita_no_acelera(self) -> None:
         pos = np.zeros((2, 3), dtype=np.float32)
         vel = np.zeros((2, 3), dtype=np.float32)
-        w = masas_a_inversas(np.array([1.0, 0.0], dtype=np.float32))
-        integrar(pos, vel, dt=DT_CRITERIO, gravedad=(0.0, -GRAVEDAD, 0.0), inv_masa=w)
+        w = masses_to_inverse(np.array([1.0, 0.0], dtype=np.float32))
+        integrate(pos, vel, dt=CRITERION_DT, gravity=(0.0, -GRAVITY, 0.0), inv_mass=w)
         assert pos[0, 1] < 0.0
         assert pos[1, 1] == 0.0
 
@@ -111,13 +111,13 @@ class TestCaidaLibre:
         pos = np.zeros((1, 3), dtype=np.float32)
         vel = np.array([[3.0, 0.0, 0.0]], dtype=np.float32)
         w = np.zeros(1, dtype=np.float32)
-        integrar(pos, vel, dt=1.0, gravedad=(0.0, -GRAVEDAD, 0.0), inv_masa=w)
+        integrate(pos, vel, dt=1.0, gravity=(0.0, -GRAVITY, 0.0), inv_mass=w)
         assert pos[0] == pytest.approx([3.0, 0.0, 0.0])
 
     def test_el_impulso_no_mueve_lo_inmovil(self) -> None:
         vel = np.zeros((2, 3), dtype=np.float32)
-        w = masas_a_inversas(np.array([2.0, 0.0], dtype=np.float32))
-        aplicar_impulso(vel, np.array([[4.0, 0.0, 0.0], [4.0, 0.0, 0.0]]), w)
+        w = masses_to_inverse(np.array([2.0, 0.0], dtype=np.float32))
+        apply_impulse(vel, np.array([[4.0, 0.0, 0.0], [4.0, 0.0, 0.0]]), w)
         assert vel[0, 0] == pytest.approx(2.0)
         assert vel[1, 0] == 0.0
 
@@ -125,7 +125,7 @@ class TestCaidaLibre:
         pos = np.zeros((2, 3), dtype=np.float64)
         vel = np.zeros((2, 3), dtype=np.float64)
         with pytest.raises(ValueError, match="float32"):
-            integrar(pos, vel, dt=DT_CRITERIO)
+            integrate(pos, vel, dt=CRITERION_DT)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -157,14 +157,14 @@ class TestMasaEnElSolver:
         a = pos.copy()
         b = pos.copy()
         _mundo_colision(2).step(a)
-        _mundo_colision(2).step(b, inv_masa=np.ones(2, dtype=np.float32))
+        _mundo_colision(2).step(b, inv_mass=np.ones(2, dtype=np.float32))
         assert np.array_equal(a, b), f"{a.tolist()} != {b.tolist()}"
 
     def test_el_pesado_se_mueve_menos_que_el_ligero(self) -> None:
         pos = np.array([[0.0, 0.0, 0.0], [0.6, 0.0, 0.0]], dtype=np.float32)
         inicial = pos.copy()
-        w = masas_a_inversas(np.array([10.0, 1.0], dtype=np.float32))
-        _mundo_colision(2).step(pos, inv_masa=w)
+        w = masses_to_inverse(np.array([10.0, 1.0], dtype=np.float32))
+        _mundo_colision(2).step(pos, inv_mass=w)
         movio_pesado = abs(float(pos[0, 0] - inicial[0, 0]))
         movio_ligero = abs(float(pos[1, 0] - inicial[1, 0]))
         assert movio_ligero > movio_pesado
@@ -173,8 +173,8 @@ class TestMasaEnElSolver:
 
     def test_un_cuerpo_inmovil_no_cede_nada(self) -> None:
         pos = np.array([[0.0, 0.0, 0.0], [0.6, 0.0, 0.0]], dtype=np.float32)
-        w = masas_a_inversas(np.array([0.0, 1.0], dtype=np.float32))
-        _mundo_colision(2).step(pos, inv_masa=w)
+        w = masses_to_inverse(np.array([0.0, 1.0], dtype=np.float32))
+        _mundo_colision(2).step(pos, inv_mass=w)
         assert pos[0, 0] == 0.0
         assert pos[1, 0] > 0.6
 
@@ -186,14 +186,14 @@ class TestMasaEnElSolver:
         """
         pos = np.array([[0.0, 0.0, 0.0], [0.6, 0.0, 0.0]], dtype=np.float32)
         w = np.zeros(2, dtype=np.float32)
-        _mundo_colision(2).step(pos, inv_masa=w)
+        _mundo_colision(2).step(pos, inv_mass=w)
         assert np.isfinite(pos).all()
         assert pos[:, 0] == pytest.approx([0.0, 0.6])
 
     def test_pasar_masas_rechaza_capacidad_incoherente(self) -> None:
         pos = np.zeros((2, 3), dtype=np.float32)
-        with pytest.raises(ValueError, match="inv_masa"):
-            _mundo_colision(2).step(pos, inv_masa=np.ones(3, dtype=np.float32))
+        with pytest.raises(ValueError, match="inv_mass"):
+            _mundo_colision(2).step(pos, inv_mass=np.ones(3, dtype=np.float32))
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -223,10 +223,10 @@ class TestRaycast:
         grid, centros = _escena_rayos(600, 3)
         discrepancias = []
         for k, (o, d) in enumerate(_rayos(1000, 11)):
-            a = raycast(grid, o, d, radios=RADIO, centros_xz=centros)
-            b = raycast_fuerza_bruta(o, d, radios=RADIO, centros_xz=centros)
-            if a.indice != b.indice:
-                discrepancias.append((k, o, d, a.indice, b.indice, a.t, b.t))
+            a = raycast(grid, o, d, radii=RADIO, centers_xz=centros)
+            b = raycast_brute_force(o, d, radii=RADIO, centers_xz=centros)
+            if a.index != b.index:
+                discrepancias.append((k, o, d, a.index, b.index, a.t, b.t))
         assert not discrepancias, f"{len(discrepancias)}/1000: {discrepancias[:3]}"
 
     def test_c11_con_radios_por_entidad(self) -> None:
@@ -239,13 +239,13 @@ class TestRaycast:
         """
         grid, centros = _escena_rayos(400, 5)
         rng = np.random.default_rng(7)
-        radios = (rng.random(len(centros)).astype(np.float32) * 1.4 + 0.1).astype(np.float32)
+        radii = (rng.random(len(centros)).astype(np.float32) * 1.4 + 0.1).astype(np.float32)
         malos = 0
         for o, d in _rayos(400, 13):
-            a = raycast(grid, o, d, radios=radios, centros_xz=centros)
-            b = raycast_fuerza_bruta(o, d, radios=radios, centros_xz=centros)
-            malos += a.indice != b.indice
-        assert malos == 0, f"{malos}/400 discrepan con radios por entidad"
+            a = raycast(grid, o, d, radii=radii, centers_xz=centros)
+            b = raycast_brute_force(o, d, radii=radii, centers_xz=centros)
+            malos += a.index != b.index
+        assert malos == 0, f"{malos}/400 discrepan con radii por entidad"
 
     def test_c11_sabotaje_parar_en_la_primera_celda_con_impacto(self) -> None:
         """Sin la cota `t − r_max`, el raycast devuelve impactos más lejanos.
@@ -257,15 +257,15 @@ class TestRaycast:
         grid, centros = _escena_rayos(600, 3)
         malos = lejanos = 0
         for o, d in _rayos(1000, 11):
-            b = raycast_fuerza_bruta(o, d, radios=RADIO, centros_xz=centros)
+            b = raycast_brute_force(o, d, radii=RADIO, centers_xz=centros)
             m = _raycast_saboteado(grid, o, d, radio=RADIO, centros=centros)
-            if m == b.indice:
+            if m == b.index:
                 continue
             malos += 1
             # Y no discrepa de cualquier manera: devuelve algo MÁS LEJOS. Un
             # sabotaje que devolviera impactos más cercanos indicaría que el
             # camino sano se está dejando cosas, que es el fallo contrario.
-            if m != SIN_IMPACTO:
+            if m != NO_HIT:
                 c = centros[m]
                 t = math.hypot(c[0] - o[0], c[1] - o[1])
                 lejanos += t >= b.t
@@ -275,9 +275,9 @@ class TestRaycast:
     def test_el_rayo_que_no_toca_nada_lo_dice(self) -> None:
         grid, centros = _escena_rayos(5, 9)
         # Un rayo que sale del mundo por una esquina, alejándose.
-        r = raycast(grid, (MUNDO * 0.99, MUNDO * 0.99), (1.0, 1.0), radios=0.01, centros_xz=centros)
-        assert r.indice == SIN_IMPACTO
-        assert not r.hubo
+        r = raycast(grid, (MUNDO * 0.99, MUNDO * 0.99), (1.0, 1.0), radii=0.01, centers_xz=centros)
+        assert r.index == NO_HIT
+        assert not r.hit
 
     def test_el_rayo_no_recorre_la_rejilla_entera(self) -> None:
         """Acertar mirándolo todo no es acertar: sería la fuerza bruta con DDA.
@@ -288,7 +288,7 @@ class TestRaycast:
         """
         grid, centros = _escena_rayos(2000, 3)
         visitas = [
-            raycast(grid, o, d, radios=RADIO, centros_xz=centros).celdas for o, d in _rayos(200, 17)
+            raycast(grid, o, d, radii=RADIO, centers_xz=centros).cells for o, d in _rayos(200, 17)
         ]
         assert max(visitas) < grid.n_cells * 0.2, f"máximo {max(visitas)} de {grid.n_cells}"
 
@@ -296,22 +296,22 @@ class TestRaycast:
         centros = np.array([[0.0, 0.0]], dtype=np.float32)
         grid = SpatialGrid(origin=(-10.0, -10.0), extent=(20.0, 20.0), cell_size=1.0)
         grid.rebuild(centros)
-        r = raycast(grid, (0.0, 0.0), (1.0, 0.0), radios=1.0, centros_xz=centros)
-        assert r.indice == 0
+        r = raycast(grid, (0.0, 0.0), (1.0, 0.0), radii=1.0, centers_xz=centros)
+        assert r.index == 0
         assert r.t == pytest.approx(1.0, abs=1e-5)
 
     def test_la_rejilla_y_las_posiciones_tienen_que_ser_del_mismo_instante(self) -> None:
         grid, centros = _escena_rayos(10, 2)
         with pytest.raises(ValueError, match="mismo instante"):
-            raycast(grid, (0.0, 0.0), (1.0, 0.0), radios=RADIO, centros_xz=centros[:5])
+            raycast(grid, (0.0, 0.0), (1.0, 0.0), radii=RADIO, centers_xz=centros[:5])
 
     def test_la_direccion_nula_se_rechaza(self) -> None:
         grid, centros = _escena_rayos(10, 2)
         with pytest.raises(ValueError, match="nula"):
-            raycast(grid, (0.0, 0.0), (0.0, 0.0), radios=RADIO, centros_xz=centros)
+            raycast(grid, (0.0, 0.0), (0.0, 0.0), radii=RADIO, centers_xz=centros)
 
 
-def _raycast_saboteado(grid, origen, direccion, *, radio: float, centros) -> int:
+def _raycast_saboteado(grid, origin, direction, *, radio: float, centros) -> int:
     """DDA que **para en la primera celda con impacto**. El sabotaje de C11.
 
     Es una copia deliberada del bucle bueno con la cota quitada. Se escribe
@@ -319,10 +319,10 @@ def _raycast_saboteado(grid, origen, direccion, *, radio: float, centros) -> int
     interruptor de sabotaje dentro del motor es una rama que algún día se activa
     en producción.
     """
-    dx, dz = direccion
+    dx, dz = direction
     norma = math.hypot(dx, dz)
     dx, dz = dx / norma, dz / norma
-    ox, oz = origen
+    ox, oz = origin
     celda, (o_x, o_z) = grid.cell_size, grid.origin
     nx, nz = grid.cells_x, grid.cells_z
     cx = min(max(int((ox - o_x) / celda), 0), nx - 1)
@@ -337,25 +337,25 @@ def _raycast_saboteado(grid, origen, direccion, *, radio: float, centros) -> int
 
     tmx, tdx = cruce(ox, o_x, cx, dx, paso_x)
     tmz, tdz = cruce(oz, o_z, cz, dz, paso_z)
-    from engine.spatial.raycast import _circulo
+    from engine.spatial.raycast import _circle
 
     while True:
         c = cz * nx + cx
-        mejor_t, mejor_i = math.inf, SIN_IMPACTO
+        mejor_t, mejor_i = math.inf, NO_HIT
         for k in range(int(grid.inicio[c]), int(grid.inicio[c + 1])):
             j = int(grid.orden[k])
-            t = _circulo(ox, oz, dx, dz, float(centros[j, 0]), float(centros[j, 1]), radio)
+            t = _circle(ox, oz, dx, dz, float(centros[j, 0]), float(centros[j, 1]), radio)
             if t < mejor_t:
                 mejor_t, mejor_i = t, j
-        if mejor_i != SIN_IMPACTO:
+        if mejor_i != NO_HIT:
             return mejor_i  # ← el sabotaje: parar aquí
         if tmx < tmz:
             cx += paso_x
             if cx < 0 or cx >= nx:
-                return SIN_IMPACTO
+                return NO_HIT
             tmx += tdx
         else:
             cz += paso_z
             if cz < 0 or cz >= nz:
-                return SIN_IMPACTO
+                return NO_HIT
             tmz += tdz

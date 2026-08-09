@@ -150,14 +150,14 @@ class Colonia:
 # Vive en el módulo porque es infraestructura reutilizable, no la partida: se
 # reconstruye tras un reload sin perder nada.
 
-CAPACIDAD = 32_768
+CAPACITY = 32_768
 SLICES = 8
 
-_brain = UtilityBrain(POLITICA, capacity=CAPACIDAD)
-_turnos = SliceScheduler(slices=SLICES, capacity=CAPACIDAD)
-_features = tuple(np.empty(CAPACIDAD, dtype=np.float32) for _ in range(POLITICA.n_considerations))
-_scratch_u8 = np.empty(CAPACIDAD, dtype=np.uint8)
-_scratch_bool = np.empty(CAPACIDAD, dtype=bool)
+_brain = UtilityBrain(POLITICA, capacity=CAPACITY)
+_turnos = SliceScheduler(slices=SLICES, capacity=CAPACITY)
+_features = tuple(np.empty(CAPACITY, dtype=np.float32) for _ in range(POLITICA.n_considerations))
+_scratch_u8 = np.empty(CAPACITY, dtype=np.uint8)
+_scratch_bool = np.empty(CAPACITY, dtype=bool)
 
 
 def turnos() -> SliceScheduler:
@@ -259,7 +259,7 @@ def mover(ctx) -> None:
 
 # Buffer de destinos por agente, que `asignar_objetivos` rellena y `mover` lee.
 # Es del juego, preasignado una vez (Constitución §5).
-_destinos = np.zeros((CAPACIDAD, 3), dtype=np.float32)
+_destinos = np.zeros((CAPACITY, 3), dtype=np.float32)
 
 
 def destinos() -> np.ndarray:
@@ -286,7 +286,7 @@ MUNDO_VAGAR = 110.0
 OBJETIVOS_POR_CELDA = 4.0
 RINGS = 2
 _RECONSTRUIR_CADA = 8  # amortizado: reconstruir cada frame domina el frame
-_elegidos = np.empty(CAPACIDAD, dtype=np.int32)
+_elegidos = np.empty(CAPACITY, dtype=np.int32)
 _grid = SpatialGrid(origin=(-120.0, -120.0), extent=(240.0, 240.0), cell_size=12.0)
 
 
@@ -447,7 +447,7 @@ def asignar_objetivos(ctx) -> None:
         elegidos = _grid.nearest(
             pos_ag.xyz[filas][:, ::2],
             pos_rec.xyz[:, ::2],
-            libre=libre,
+            free=libre,
             rings=RINGS,
             out=_elegidos[: len(filas)],
         )

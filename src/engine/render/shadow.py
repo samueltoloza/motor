@@ -31,7 +31,7 @@ from engine.ecs import World
 from engine.render.camera import look_to, orthographic
 from engine.render.feature import RenderFeature
 from engine.render.passes import DeclaredPass, RenderDestination, RenderStage
-from engine.render.vertex import LAYOUT_BASE, InstanceLayout
+from engine.render.vertex import BASE_LAYOUT, InstanceLayout
 from engine.rhi import (
     BindGroupLayoutDesc,
     Binding,
@@ -91,7 +91,7 @@ DEFAULT_NORMAL_BIAS = 0.004
 # El pase de sombra es **solo profundidad**: sin fragment y sin targets de
 # color. La RHI ya lo admite (`color_formats=()` con `depth` puesto), y no
 # escribir color es la mitad del ahorro de este pase.
-def wgsl_shadow(layout: InstanceLayout = LAYOUT_BASE) -> str:
+def wgsl_shadow(layout: InstanceLayout = BASE_LAYOUT) -> str:
     """El shader del pase, para **la variante de instancia que use la escena**.
 
     Recibe el layout en vez de importar una constante porque el caster y este
@@ -111,13 +111,13 @@ struct VSIn {{
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
-{layout.wgsl_campos()}
+{layout.wgsl_fields()}
 }}
 
 @vertex
 fn vs(in: VSIn) -> @builtin(position) vec4f {{
     // `instance_world` es la MISMA función que usa la escena (engine.render.vertex).
-    let world = instance_world(in.pos, in.ipos, {layout.expr_quat()}, {layout.expr_escala()});
+    let world = instance_world(in.pos, in.ipos, {layout.expr_quat()}, {layout.expr_scale()});
     return luz.view_proj * vec4f(world, 1.0);
 }}
 """
@@ -283,7 +283,7 @@ class ShadowMapFeature(RenderFeature):
         # El layout sale del CASTER, no de una constante: es la geometría que él
         # va a enlazar en `draw_geometry`, y declarar otra aquí sería declarar
         # una sombra de otra escena.
-        layout = getattr(self._caster, "instance_layout", LAYOUT_BASE)
+        layout = getattr(self._caster, "instance_layout", BASE_LAYOUT)
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
                 shader_wgsl=wgsl_shadow(layout),
