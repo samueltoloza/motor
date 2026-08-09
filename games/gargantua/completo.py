@@ -370,12 +370,12 @@ class Slice:
         """
         azimut = 0.0
         if self.seleccion is not None:
-            posicion = self.posicion_de(engine.world, self.seleccion)
-            if posicion is not None:
+            position = self.posicion_de(engine.world, self.seleccion)
+            if position is not None:
                 frente = -ojo / max(float(np.linalg.norm(ojo)), 1e-6)
                 derecha = np.cross(np.array([0.0, 1.0, 0.0], dtype=np.float32), frente)
                 derecha /= max(float(np.linalg.norm(derecha)), 1e-6)
-                relativo = posicion - ojo
+                relativo = position - ojo
                 relativo /= max(float(np.linalg.norm(relativo)), 1e-6)
                 azimut = float(
                     np.degrees(np.arcsin(np.clip(float(np.dot(relativo, derecha)), -1.0, 1.0)))

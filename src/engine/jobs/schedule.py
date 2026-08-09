@@ -270,11 +270,9 @@ class Schedule:
         debug = world.debug
         applied = 0
         timings: dict[str, float] = {}
-        for stage_completa in self._stages:
+        for full_stage in self._stages:
             stage = (
-                stage_completa
-                if phases is None
-                else [e for e in stage_completa if e.spec.phase in phases]
+                full_stage if phases is None else [e for e in full_stage if e.spec.phase in phases]
             )
             if not stage:
                 continue

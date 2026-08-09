@@ -16,8 +16,8 @@ from engine.audio.device import AudioDevice, NullDevice, SounddeviceDevice
 from engine.audio.listener import (
     D0,
     Listener,
-    ganancia_por_distancia,
-    ganancias_por_distancia,
+    gain_by_distance,
+    gains_by_distance,
 )
 from engine.audio.mixer import BLOQUE, FRECUENCIA, PROFUNDIDAD, AudioRing, Mixer, Voice, tono
 from engine.audio.panning import (
@@ -46,10 +46,10 @@ __all__ = [
     "Voice",
     "azimut_de_bloque",
     "azimut_de_ganancias",
-    "ganancia_por_distancia",
+    "gain_by_distance",
+    "gains_by_distance",
     "ganancias",
     "ganancias_lineales",
-    "ganancias_por_distancia",
     "potencia_db",
     "tono",
 ]

@@ -67,24 +67,24 @@ _AXES = len(GamepadAxis)
 #: ±0,05 largo, y sin zona muerta un personaje camina solo. Se aplica **radial y
 #: no por eje**, porque por eje la diagonal se recorta en cuadrado y el
 #: movimiento se engancha a los ejes cerca del centro.
-ZONA_MUERTA = 0.18
+DEADZONE = 0.18
 
 #: A partir de qué valor un eje cuenta como «pulsado» al usarlo como botón.
 #: Es más alto que la zona muerta a propósito: entre las dos hay una franja
 #: donde el eje ya vale para moverse pero todavía no dispara una acción, y sin
 #: esa franja un roce del stick activa la acción.
-UMBRAL_EJE = 0.5
+AXIS_THRESHOLD = 0.5
 
 
-class FuenteDeMando:
+class GamepadSource:
     """De dónde salen los datos del mando. La implementa glfw o un doble."""
 
-    def leer(self, ranura: int) -> tuple[np.ndarray, np.ndarray] | None:
+    def read(self, slot: int) -> tuple[np.ndarray, np.ndarray] | None:
         """`(botones (15,) bool, ejes (6,) float32)` o `None` si no hay mando."""
         raise NotImplementedError
 
 
-class FuenteGlfw(FuenteDeMando):
+class GlfwGamepadSource(GamepadSource):
     """La de producción. Import perezoso: `engine.platform` corre sin ventana."""
 
     __slots__ = ("_axes", "_buttons")
@@ -93,25 +93,25 @@ class FuenteGlfw(FuenteDeMando):
         self._buttons = np.zeros(_BUTTONS, dtype=np.bool_)
         self._axes = np.zeros(_AXES, dtype=np.float32)
 
-    def leer(self, ranura: int) -> tuple[np.ndarray, np.ndarray] | None:
+    def read(self, slot: int) -> tuple[np.ndarray, np.ndarray] | None:
         import glfw
 
-        if not glfw.joystick_is_gamepad(ranura):
+        if not glfw.joystick_is_gamepad(slot):
             return None
-        estado = glfw.get_gamepad_state(ranura)
-        if estado is None:
+        native = glfw.get_gamepad_state(slot)
+        if native is None:
             return None
         # Se copia a los arrays propios en vez de devolver los de glfw: son
         # búferes que glfw reutiliza, y guardarse una referencia daría el estado
         # del frame siguiente al leerla.
         for b in GamepadButton:
-            self._buttons[b] = bool(estado.buttons[int(b)])
+            self._buttons[b] = bool(native.buttons[int(b)])
         for a in GamepadAxis:
-            self._axes[a] = float(estado.axes[int(a)])
+            self._axes[a] = float(native.axes[int(a)])
         return self._buttons, self._axes
 
 
-class FuenteDoble(FuenteDeMando):
+class FakeGamepadSource(GamepadSource):
     """El doble de los bancos. Se le escribe el estado y lo devuelve.
 
     Existe porque este proyecto no tiene un mando en CI. Lo que se verifica con
@@ -119,23 +119,23 @@ class FuenteDoble(FuenteDeMando):
     declarado en el docstring del módulo y en el informe.
     """
 
-    __slots__ = ("axes", "buttons", "conectado")
+    __slots__ = ("axes", "buttons", "connected")
 
     def __init__(self) -> None:
         self.buttons = np.zeros(_BUTTONS, dtype=np.bool_)
         self.axes = np.zeros(_AXES, dtype=np.float32)
-        self.conectado = True
+        self.connected = True
 
-    def pulsar(self, *botones: GamepadButton) -> None:
+    def press(self, *pressed_buttons: GamepadButton) -> None:
         self.buttons[:] = False
-        for b in botones:
+        for b in pressed_buttons:
             self.buttons[int(b)] = True
 
-    def eje(self, cual: GamepadAxis, valor: float) -> None:
-        self.axes[int(cual)] = np.float32(valor)
+    def set_axis(self, which: GamepadAxis, value: float) -> None:
+        self.axes[int(which)] = np.float32(value)
 
-    def leer(self, ranura: int):
-        return (self.buttons, self.axes) if self.conectado else None
+    def read(self, slot: int):
+        return (self.buttons, self.axes) if self.connected else None
 
 
 class Gamepad:
@@ -147,52 +147,52 @@ class Gamepad:
     """
 
     __slots__ = (
-        "_anterior",
-        "_fuente",
+        "_previous",
+        "_source",
         "axes",
         "buttons",
-        "conectado",
+        "connected",
         "press",
-        "ranura",
         "release",
+        "slot",
     )
 
-    def __init__(self, fuente: FuenteDeMando | None = None, *, ranura: int = 0) -> None:
-        self._fuente = fuente if fuente is not None else FuenteGlfw()
-        self.ranura = int(ranura)
+    def __init__(self, source: GamepadSource | None = None, *, slot: int = 0) -> None:
+        self._source = source if source is not None else GlfwGamepadSource()
+        self.slot = int(slot)
         self.buttons = np.zeros(_BUTTONS, dtype=np.bool_)
         self.axes = np.zeros(_AXES, dtype=np.float32)
-        self._anterior = np.zeros(_BUTTONS, dtype=np.bool_)
+        self._previous = np.zeros(_BUTTONS, dtype=np.bool_)
         self.press = np.zeros(_BUTTONS, dtype=np.bool_)
         self.release = np.zeros(_BUTTONS, dtype=np.bool_)
-        self.conectado = False
+        self.connected = False
 
     def update(self) -> None:
         """Sondea. Sin asignar: todo se escribe sobre arrays preasignados."""
-        self._anterior[:] = self.buttons
-        leido = self._fuente.leer(self.ranura)
-        if leido is None:
+        self._previous[:] = self.buttons
+        sampled = self._source.read(self.slot)
+        if sampled is None:
             # Desconectado: todo a cero, y los flancos de SOLTAR se emiten. Sin
             # esto, una acción que estaba pulsada al desenchufar el mando se
             # queda pulsada para siempre y el personaje corre solo.
-            self.conectado = False
+            self.connected = False
             self.buttons[:] = False
             self.axes[:] = 0.0
         else:
-            self.conectado = True
-            botones, ejes = leido
-            self.buttons[:] = botones
-            self.axes[:] = ejes
-            _zona_muerta(self.axes)
-        np.logical_and(self.buttons, ~self._anterior, out=self.press)
-        np.logical_and(~self.buttons, self._anterior, out=self.release)
+            self.connected = True
+            pressed_buttons, axis_values = sampled
+            self.buttons[:] = pressed_buttons
+            self.axes[:] = axis_values
+            _apply_deadzone(self.axes)
+        np.logical_and(self.buttons, ~self._previous, out=self.press)
+        np.logical_and(~self.buttons, self._previous, out=self.release)
 
     def stick(self, x: GamepadAxis, y: GamepadAxis) -> tuple[float, float]:
         """Los dos ejes de un stick, ya con la zona muerta radial aplicada."""
         return float(self.axes[int(x)]), float(self.axes[int(y)])
 
 
-def _zona_muerta(axes: np.ndarray) -> None:
+def _apply_deadzone(axes: np.ndarray) -> None:
     """Radial sobre cada stick, in situ. Los gatillos no la llevan.
 
     Un gatillo en reposo sí da cero —es un potenciómetro con tope— y aplicarle
@@ -204,15 +204,15 @@ def _zona_muerta(axes: np.ndarray) -> None:
         (GamepadAxis.RIGHT_X, GamepadAxis.RIGHT_Y),
     ):
         x, y = float(axes[int(ex)]), float(axes[int(ey)])
-        magnitud = (x * x + y * y) ** 0.5
-        if magnitud < ZONA_MUERTA:
+        magnitude = (x * x + y * y) ** 0.5
+        if magnitude < DEADZONE:
             axes[int(ex)] = axes[int(ey)] = 0.0
-        elif magnitud > 0.0:
+        elif magnitude > 0.0:
             # Reescalado para que el borde de la zona muerta sea 0 y el tope
             # siga siendo 1: sin él, el stick salta de 0 a 0,18 al arrancar.
-            escala = (magnitud - ZONA_MUERTA) / (1.0 - ZONA_MUERTA) / magnitud
-            axes[int(ex)] = np.float32(x * escala)
-            axes[int(ey)] = np.float32(y * escala)
+            factor = (magnitude - DEADZONE) / (1.0 - DEADZONE) / magnitude
+            axes[int(ex)] = np.float32(x * factor)
+            axes[int(ey)] = np.float32(y * factor)
 
 
 # ── mapeo de acciones ─────────────────────────────────────────────────────
@@ -286,42 +286,42 @@ class ActionMap:
         acción — y un menú que avanza dos casillas de un botonazo es el fallo.
         """
         for action, bindings in self.bindings.items():
-            valor = 0.0
-            activo = False
+            value = 0.0
+            active = False
             for b in bindings:
                 if b.key is not None:
                     if state.pressed(b.key):
-                        activo = True
-                        valor = max(valor, 1.0)
+                        active = True
+                        value = max(value, 1.0)
                 elif b.mouse_button is not None:
                     if state.button(b.mouse_button):
-                        activo = True
-                        valor = max(valor, 1.0)
-                elif pad is not None and pad.conectado:
+                        active = True
+                        value = max(value, 1.0)
+                elif pad is not None and pad.connected:
                     if b.pad_button is not None:
                         if bool(pad.buttons[int(b.pad_button)]):
-                            activo = True
-                            valor = max(valor, 1.0)
+                            active = True
+                            value = max(value, 1.0)
                     else:
-                        crudo = float(pad.axes[int(b.pad_axis)]) * b.axis_sign
-                        if crudo > 0.0:
-                            valor = max(valor, crudo)
-                        if crudo >= UMBRAL_EJE:
-                            activo = True
-            antes = self._pressed[action]
-            self._pressed[action] = activo
-            self._press[action] = activo and not antes
-            self._release[action] = antes and not activo
-            self._value[action] = valor if activo or valor > 0.0 else 0.0
+                        raw = float(pad.axes[int(b.pad_axis)]) * b.axis_sign
+                        if raw > 0.0:
+                            value = max(value, raw)
+                        if raw >= AXIS_THRESHOLD:
+                            active = True
+            before = self._pressed[action]
+            self._pressed[action] = active
+            self._press[action] = active and not before
+            self._release[action] = before and not active
+            self._value[action] = value if active or value > 0.0 else 0.0
 
-    def _get(self, tabla: dict, action: str):
+    def _get(self, table: dict, action: str):
         if action not in self.bindings:
             raise KeyError(
                 f"acción {action!r} no declarada; hay {sorted(self.bindings)}. "
                 "Preguntar por una acción que nadie ligó devolvería falso para "
                 "siempre, que es el fallo más caro de diagnosticar de esta API"
             )
-        return tabla[action]
+        return table[action]
 
     def pressed(self, action: str) -> bool:
         return self._get(self._pressed, action)
@@ -336,20 +336,20 @@ class ActionMap:
         """0..1. Un botón da 0 o 1; un eje, su magnitud ya con zona muerta."""
         return self._get(self._value, action)
 
-    def axis(self, negativa: str, positiva: str) -> float:
+    def axis(self, negative: str, positive: str) -> float:
         """`value(positiva) − value(negativa)`, para pares tipo izquierda/derecha."""
-        return self.value(positiva) - self.value(negativa)
+        return self.value(positive) - self.value(negative)
 
 
 __all__ = [
-    "UMBRAL_EJE",
-    "ZONA_MUERTA",
+    "AXIS_THRESHOLD",
+    "DEADZONE",
     "ActionMap",
     "Binding",
-    "FuenteDeMando",
-    "FuenteDoble",
-    "FuenteGlfw",
+    "FakeGamepadSource",
     "Gamepad",
     "GamepadAxis",
     "GamepadButton",
+    "GamepadSource",
+    "GlfwGamepadSource",
 ]

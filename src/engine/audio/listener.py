@@ -52,55 +52,55 @@ class Listener:
     normalizar escala la ganancia sin que nadie lo pida.
     """
 
-    __slots__ = ("_derecha", "_frente", "d0", "posicion")
+    __slots__ = ("_forward", "_right", "d0", "position")
 
     def __init__(
         self,
         *,
-        posicion: tuple[float, float, float] = (0.0, 0.0, 0.0),
-        frente: tuple[float, float, float] = (0.0, 0.0, -1.0),
-        derecha: tuple[float, float, float] = (1.0, 0.0, 0.0),
+        position: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        forward: tuple[float, float, float] = (0.0, 0.0, -1.0),
+        right: tuple[float, float, float] = (1.0, 0.0, 0.0),
         d0: float = D0,
     ) -> None:
         if d0 <= 0.0:
             raise ValueError(f"d0={d0}: la distancia de referencia debe ser positiva")
         self.d0 = float(d0)
-        self.posicion = tuple(float(c) for c in posicion)
-        self._frente = _unitario(frente, "frente")
-        self._derecha = _unitario(derecha, "derecha")
+        self.position = tuple(float(c) for c in position)
+        self._forward = _unit(forward, "frente")
+        self._right = _unit(right, "derecha")
 
-    def colocar(self, posicion, frente=None, derecha=None) -> None:
+    def place(self, position, forward=None, right=None) -> None:
         """Mueve el oyente. Por frame, así que no valida de más ni asigna."""
-        self.posicion = (float(posicion[0]), float(posicion[1]), float(posicion[2]))
-        if frente is not None:
-            self._frente = _unitario(frente, "frente")
-        if derecha is not None:
-            self._derecha = _unitario(derecha, "derecha")
+        self.position = (float(position[0]), float(position[1]), float(position[2]))
+        if forward is not None:
+            self._forward = _unit(forward, "frente")
+        if right is not None:
+            self._right = _unit(right, "derecha")
 
-    def distancia_a(self, mundo) -> float:
-        dx = mundo[0] - self.posicion[0]
-        dy = mundo[1] - self.posicion[1]
-        dz = mundo[2] - self.posicion[2]
+    def distance_to(self, world_pos) -> float:
+        dx = world_pos[0] - self.position[0]
+        dy = world_pos[1] - self.position[1]
+        dz = world_pos[2] - self.position[2]
         return math.sqrt(dx * dx + dy * dy + dz * dz)
 
-    def ganancia_de(self, mundo) -> float:
+    def gain_of(self, world_pos) -> float:
         """`(d₀/d)²`, acotada a 1 dentro de `d₀`. La ley que mide C19."""
-        return ganancia_por_distancia(self.distancia_a(mundo), self.d0)
+        return gain_by_distance(self.distance_to(world_pos), self.d0)
 
-    def azimut_de(self, mundo) -> float:
+    def azimuth_of(self, world_pos) -> float:
         """Grados en `[−90, +90]`, el dominio que la Fase 10 declaró.
 
         Dos canales dan un grado de libertad y el azimut tiene dos, así que una
         fuente **detrás** se proyecta al mismo sitio que su espejo delante. Es
         una limitación del estéreo, no de este código, y está en el ADR-0007.
         """
-        dx = mundo[0] - self.posicion[0]
-        dy = mundo[1] - self.posicion[1]
-        dz = mundo[2] - self.posicion[2]
+        dx = world_pos[0] - self.position[0]
+        dy = world_pos[1] - self.position[1]
+        dz = world_pos[2] - self.position[2]
         if dx * dx + dy * dy + dz * dz < EPSILON * EPSILON:
             return 0.0
-        lateral = dx * self._derecha[0] + dy * self._derecha[1] + dz * self._derecha[2]
-        frontal = dx * self._frente[0] + dy * self._frente[1] + dz * self._frente[2]
+        lateral = dx * self._right[0] + dy * self._right[1] + dz * self._right[2]
+        frontal = dx * self._forward[0] + dy * self._forward[1] + dz * self._forward[2]
         # `atan2(lateral, |frontal|)` y no `atan2(lateral, frontal)`: con el
         # valor absoluto, una fuente detrás cae en el mismo azimut que su espejo
         # delante en vez de saltar a ±180°, que el dominio [−90, +90] recortaría
@@ -108,7 +108,7 @@ class Listener:
         return math.degrees(math.atan2(lateral, abs(frontal)))
 
 
-def ganancia_por_distancia(d: float, d0: float = D0) -> float:
+def gain_by_distance(d: float, d0: float = D0) -> float:
     """La ley, suelta y comprobable sin construir nada.
 
     Vive aquí y no dentro de `Listener` por lo mismo que `analytic_fall` y
@@ -117,23 +117,23 @@ def ganancia_por_distancia(d: float, d0: float = D0) -> float:
     """
     if d <= d0:
         return 1.0
-    razon = d0 / d
-    return razon * razon
+    ratio = d0 / d
+    return ratio * ratio
 
 
-def ganancias_por_distancia(d: np.ndarray, d0: float = D0) -> np.ndarray:
+def gains_by_distance(d: np.ndarray, d0: float = D0) -> np.ndarray:
     """La misma ley, vectorizada. Para barrer una década de un tirón."""
     d = np.asarray(d, dtype=np.float64)
-    razon = np.divide(d0, d, out=np.ones_like(d), where=d > d0)
-    return np.where(d <= d0, 1.0, razon * razon)
+    ratio = np.divide(d0, d, out=np.ones_like(d), where=d > d0)
+    return np.where(d <= d0, 1.0, ratio * ratio)
 
 
-def _unitario(v, nombre: str) -> tuple[float, float, float]:
+def _unit(v, name: str) -> tuple[float, float, float]:
     x, y, z = (float(c) for c in v)
     n = math.sqrt(x * x + y * y + z * z)
     if n < EPSILON or not math.isfinite(n):
-        raise ValueError(f"el eje {nombre} del oyente es nulo o no finito: {v!r}")
+        raise ValueError(f"el eje {name} del oyente es nulo o no finito: {v!r}")
     return (x / n, y / n, z / n)
 
 
-__all__ = ["D0", "EPSILON", "Listener", "ganancia_por_distancia", "ganancias_por_distancia"]
+__all__ = ["D0", "EPSILON", "Listener", "gain_by_distance", "gains_by_distance"]

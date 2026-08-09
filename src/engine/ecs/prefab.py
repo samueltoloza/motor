@@ -38,25 +38,25 @@ from engine.ecs.components import meta_by_id, meta_of
 from engine.ecs.errors import EcsValidationError
 
 
-def _firma_y_campos(carriers: tuple[object, ...]) -> tuple[frozenset, dict]:
+def _signature_and_carriers(carriers: tuple[object, ...]) -> tuple[frozenset, dict]:
     """Comprueba que los carriers son componentes y no se repiten.
 
     Repetir un componente es el error silencioso de esta API: el último gana y
     el primero desaparece sin decir nada, que sobre un prefab de doce
     componentes es imposible de ver leyendo.
     """
-    vistos: dict = {}
+    seen: dict = {}
     for carrier in carriers:
         cid = meta_of(type(carrier)).id
-        if cid in vistos:
+        if cid in seen:
             raise EcsValidationError(
                 f"prefab: el componente {meta_by_id(cid).qualified_name} está dos veces"
             )
-        vistos[cid] = carrier
-    return frozenset(vistos), vistos
+        seen[cid] = carrier
+    return frozenset(seen), seen
 
 
-def _difundir(valor, n: int, forma: tuple, prefab: str, campo: str):
+def _broadcast(value, n: int, shape_: tuple, prefab_name: str, field_name: str):
     """El valor del molde, extendido a `n` filas.
 
     Es la diferencia entre un prefab y una llamada a `spawn_batch`. Un campo
@@ -67,20 +67,20 @@ def _difundir(valor, n: int, forma: tuple, prefab: str, campo: str):
     Un escalar sobre un campo escalar se deja pasar tal cual: `spawn_batch` ya
     lo difunde, y materializarlo aquí sería asignar `n` valores para nada.
     """
-    if not forma:
-        largo = getattr(valor, "__len__", None)
-        return valor if largo is None else np.asarray(valor)
-    objetivo = (n, *forma)
-    a = np.asarray(valor)
-    if a.shape == objetivo:
+    if not shape_:
+        largo = getattr(value, "__len__", None)
+        return value if largo is None else np.asarray(value)
+    target_shape = (n, *shape_)
+    a = np.asarray(value)
+    if a.shape == target_shape:
         return a
     try:
         # `copy()` y no la vista: `broadcast_to` devuelve solo lectura con
         # stride 0, y una columna del ECS tiene que ser escribible y contigua.
-        return np.broadcast_to(a, objetivo).copy()
+        return np.broadcast_to(a, target_shape).copy()
     except ValueError as exc:
         raise EcsValidationError(
-            f"{prefab}.{campo}: forma {a.shape} no se puede difundir a {objetivo}"
+            f"{prefab_name}.{field_name}: forma {a.shape} no se puede difundir a {target_shape}"
         ) from exc
 
 
@@ -104,12 +104,12 @@ class Prefab:
                 f"prefab {self.name!r} sin componentes: crearía entidades vacías, "
                 "que no aparecen en ningún query y no se pueden distinguir de un fallo"
             )
-        _firma_y_campos(self.carriers)
+        _signature_and_carriers(self.carriers)
 
     @property
     def signature(self) -> frozenset:
         """El arquetipo que producirá. Conocido **sin crear nada**."""
-        return _firma_y_campos(self.carriers)[0]
+        return _signature_and_carriers(self.carriers)[0]
 
     @property
     def component_names(self) -> tuple[str, ...]:
@@ -123,10 +123,10 @@ class Prefab:
         qué pasa con los que el nuevo no menciona, y esa decisión es la que
         convierte una utilidad en un sistema de herencia.
         """
-        base = dict(_firma_y_campos(self.carriers)[1])
+        merged = dict(_signature_and_carriers(self.carriers)[1])
         for carrier in carriers:
-            base[meta_of(type(carrier)).id] = carrier
-        return Prefab(name=self.name, carriers=tuple(base.values()))
+            merged[meta_of(type(carrier)).id] = carrier
+        return Prefab(name=self.name, carriers=tuple(merged.values()))
 
     def spawn(self, world, n: int = 1, **overrides) -> np.ndarray:
         """Crea `n` entidades. Devuelve los Entity `(n,)`.
@@ -139,46 +139,46 @@ class Prefab:
         """
         if n <= 0:
             raise EcsValidationError(f"{self.name}: n inválido {n}")
-        _, por_cid = _firma_y_campos(self.carriers)
-        dueño: dict[str, int] = {}
-        for cid in por_cid:
+        _, by_cid = _signature_and_carriers(self.carriers)
+        owner: dict[str, int] = {}
+        for cid in by_cid:
             for f in meta_by_id(cid).fields:
-                if f.name in dueño:
+                if f.name in owner:
                     raise EcsValidationError(
                         f"{self.name}: el campo {f.name!r} está en "
-                        f"{meta_by_id(dueño[f.name]).qualified_name} y en "
+                        f"{meta_by_id(owner[f.name]).qualified_name} y en "
                         f"{meta_by_id(cid).qualified_name}; usa un override por "
                         "componente construyendo el prefab con `with_`"
                     )
-                dueño[f.name] = cid
-        pendientes = set(overrides) - set(dueño)
-        if pendientes:
+                owner[f.name] = cid
+        unknown = set(overrides) - set(owner)
+        if unknown:
             raise EcsValidationError(
-                f"{self.name}: {sorted(pendientes)} no son campos de {list(self.component_names)}"
+                f"{self.name}: {sorted(unknown)} no son campos de {list(self.component_names)}"
             )
-        finales = []
-        for cid, carrier in por_cid.items():
-            campos = {f.name: f.shape for f in meta_by_id(cid).fields}
-            cambios = {}
-            for name, forma in campos.items():
-                valor = overrides.get(name, getattr(carrier, name))
-                cambios[name] = _difundir(valor, n, forma, self.name, name)
-            finales.append(type(carrier)(**cambios) if cambios else carrier)
-        return world.spawn_batch(n, *finales)
+        final = []
+        for cid, carrier in by_cid.items():
+            fields_ = {f.name: f.shape for f in meta_by_id(cid).fields}
+            changes = {}
+            for name, shape_ in fields_.items():
+                value = overrides.get(name, getattr(carrier, name))
+                changes[name] = _broadcast(value, n, shape_, self.name, name)
+            final.append(type(carrier)(**changes) if changes else carrier)
+        return world.spawn_batch(n, *final)
 
 
 @dataclass(frozen=True, slots=True)
 class SceneEntry:
     """Cuántas de un prefab, y con qué valores."""
 
-    prefab: Prefab
+    prefab_name: Prefab
     count: int = 1
     overrides: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.count <= 0:
             raise EcsValidationError(
-                f"{self.prefab.name}: count={self.count}. Una entrada que no crea "
+                f"{self.prefab_name.name}: count={self.count}. Una entrada que no crea "
                 "nada es casi siempre una escena a medio editar, no una intención"
             )
 
@@ -202,11 +202,11 @@ class Scene:
     @property
     def signatures(self) -> tuple[frozenset, ...]:
         """Los arquetipos que tocará, en orden y sin repetir."""
-        vistos: list[frozenset] = []
+        seen: list[frozenset] = []
         for e in self.entries:
-            if e.prefab.signature not in vistos:
-                vistos.append(e.prefab.signature)
-        return tuple(vistos)
+            if e.prefab_name.signature not in seen:
+                seen.append(e.prefab_name.signature)
+        return tuple(seen)
 
     def load(self, world, *, clear: bool = True) -> dict[str, np.ndarray]:
         """Carga la escena. Devuelve los Entity por nombre de prefab.
@@ -222,12 +222,12 @@ class Scene:
         """
         if clear:
             world.clear()
-        salida: dict[str, np.ndarray] = {}
+        out: dict[str, np.ndarray] = {}
         for e in self.entries:
-            ids = e.prefab.spawn(world, e.count, **e.overrides)
-            previo = salida.get(e.prefab.name)
-            salida[e.prefab.name] = ids if previo is None else np.concatenate([previo, ids])
-        return salida
+            ids = e.prefab_name.spawn(world, e.count, **e.overrides)
+            previous = out.get(e.prefab_name.name)
+            out[e.prefab_name.name] = ids if previous is None else np.concatenate([previous, ids])
+        return out
 
 
 __all__ = ["Prefab", "Scene", "SceneEntry"]

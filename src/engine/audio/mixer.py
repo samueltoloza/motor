@@ -66,7 +66,7 @@ class Voice:
     midiendo lo mismo que medía.
     """
 
-    __slots__ = ("azimut", "bucle", "ganancia", "mundo", "onda", "posicion", "viva")
+    __slots__ = ("azimut", "bucle", "ganancia", "onda", "posicion", "viva", "world_pos")
 
     def __init__(
         self,
@@ -75,7 +75,7 @@ class Voice:
         azimut: float = 0.0,
         ganancia: float = 1.0,
         bucle: bool = True,
-        mundo: tuple[float, float, float] | None = None,
+        world_pos: tuple[float, float, float] | None = None,
     ) -> None:
         self.onda = np.ascontiguousarray(onda, dtype=np.float32).reshape(-1)
         if self.onda.size == 0:
@@ -95,16 +95,16 @@ class Voice:
         self.bucle = bool(bucle)
         self.posicion = 0
         self.viva = True
-        if mundo is None:
-            self.mundo = None
+        if world_pos is None:
+            self.world_pos = None
         else:
-            m = tuple(float(c) for c in mundo)
+            m = tuple(float(c) for c in world_pos)
             if len(m) != 3 or not all(np.isfinite(c) for c in m):
                 raise ValueError(
-                    f"posición de mundo {mundo!r}: hacen falta tres coordenadas "
+                    f"posición de mundo {world_pos!r}: hacen falta tres coordenadas "
                     "finitas, y un no-finito contamina la mezcla entera"
                 )
-            self.mundo = m
+            self.world_pos = m
 
     def leer(self, n: int) -> np.ndarray:
         """`n` muestras mono, avanzando el cursor. Rellena con ceros al morir."""
@@ -204,16 +204,16 @@ class Mixer:
     lectura.
     """
 
-    __slots__ = ("_bloque", "_ley", "_salida", "bloques_mezclados", "oyente", "voces")
+    __slots__ = ("_bloque", "_ley", "_salida", "bloques_mezclados", "listener", "voces")
 
-    def __init__(self, *, bloque: int = BLOQUE, ley=ganancias, oyente=None) -> None:
+    def __init__(self, *, bloque: int = BLOQUE, ley=ganancias, listener=None) -> None:
         self.voces: list[Voice] = []
         self._bloque = int(bloque)
         self._ley = ley
         #: Quién oye. Sin él, las voces con posición de mundo suenan como si no
         #: la tuvieran: es el estado en que el motor estuvo hasta la Fase 11, y
         #: por eso es el valor por omisión y no un error.
-        self.oyente = oyente
+        self.listener = listener
         self._salida = np.zeros((self._bloque, 2), dtype=np.float32)
         self.bloques_mezclados = 0
 
@@ -241,9 +241,9 @@ class Mixer:
                 continue
             azimut = voz.azimut
             ganancia = voz.ganancia
-            if voz.mundo is not None and self.oyente is not None:
-                ganancia *= self.oyente.ganancia_de(voz.mundo)
-                azimut = self.oyente.azimut_de(voz.mundo)
+            if voz.world_pos is not None and self.listener is not None:
+                ganancia *= self.listener.gain_of(voz.world_pos)
+                azimut = self.listener.azimuth_of(voz.world_pos)
             mono = voz.leer(self._bloque) * np.float32(ganancia)
             izquierda, derecha = self._ley(azimut)
             self._salida[:, 0] += mono * np.float32(izquierda)

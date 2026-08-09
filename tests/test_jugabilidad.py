@@ -18,7 +18,7 @@ proyecto no tiene un mando en CI y fingir lo contrario sería peor que decirlo.
 import numpy as np
 import pytest
 
-from engine.audio import Listener, ganancia_por_distancia
+from engine.audio import Listener, gain_by_distance
 from engine.audio.mixer import Mixer, Voice, tono
 from engine.core import GameClock
 from engine.ecs import SystemPhase, World, component, f32, system
@@ -26,7 +26,7 @@ from engine.jobs import Schedule
 from engine.platform import (
     ActionMap,
     Binding,
-    FuenteDoble,
+    FakeGamepadSource,
     Gamepad,
     GamepadAxis,
     GamepadButton,
@@ -66,14 +66,14 @@ class TestC18:
         def secuencia(fuente: str) -> list[tuple[bool, bool, bool]]:
             m = _mapa()
             s = InputState()
-            doble = FuenteDoble()
-            pad = Gamepad(doble)
+            fake = FakeGamepadSource()
+            pad = Gamepad(fake)
             fuera = []
             for activo in (False, True, True, False):
                 if fuente == "teclado":
                     _teclado(s, Key.SPACE) if activo else _teclado(s)
                 else:
-                    doble.pulsar(GamepadButton.A) if activo else doble.pulsar()
+                    fake.press(GamepadButton.A) if activo else fake.press()
                 pad.update()
                 m.update(s, pad)
                 fuera.append(
@@ -118,10 +118,10 @@ class TestC18:
         un menú que avanza dos casillas es el fallo."""
         m = _mapa()
         s = InputState()
-        doble = FuenteDoble()
-        pad = Gamepad(doble)
+        fake = FakeGamepadSource()
+        pad = Gamepad(fake)
         _teclado(s, Key.SPACE)
-        doble.pulsar(GamepadButton.A)
+        fake.press(GamepadButton.A)
         pad.update()
         m.update(s, pad)
         assert m.just_pressed("saltar")
@@ -131,15 +131,15 @@ class TestC18:
     def test_el_eje_del_mando_alimenta_la_misma_accion_que_la_tecla(self) -> None:
         m = _mapa()
         s = InputState()
-        doble = FuenteDoble()
-        pad = Gamepad(doble)
-        doble.eje(GamepadAxis.LEFT_X, 0.9)
+        fake = FakeGamepadSource()
+        pad = Gamepad(fake)
+        fake.set_axis(GamepadAxis.LEFT_X, 0.9)
         pad.update()
         m.update(s, pad)
         assert m.pressed("derecha")
         assert m.value("derecha") == pytest.approx(0.878, abs=0.01)  # tras zona muerta
         _teclado(s, Key.D)
-        doble.eje(GamepadAxis.LEFT_X, 0.0)
+        fake.set_axis(GamepadAxis.LEFT_X, 0.0)
         pad.update()
         m.update(s, pad)
         assert m.pressed("derecha") and m.value("derecha") == 1.0
@@ -147,31 +147,31 @@ class TestC18:
     def test_la_zona_muerta_es_radial_y_no_por_eje(self) -> None:
         """Por eje, la diagonal se recorta en cuadrado y el movimiento se
         engancha a los ejes cerca del centro."""
-        doble = FuenteDoble()
-        pad = Gamepad(doble)
-        doble.eje(GamepadAxis.LEFT_X, 0.1)
-        doble.eje(GamepadAxis.LEFT_Y, 0.1)
+        fake = FakeGamepadSource()
+        pad = Gamepad(fake)
+        fake.set_axis(GamepadAxis.LEFT_X, 0.1)
+        fake.set_axis(GamepadAxis.LEFT_Y, 0.1)
         pad.update()
         assert pad.stick(GamepadAxis.LEFT_X, GamepadAxis.LEFT_Y) == (0.0, 0.0)
         # 0,15 en cada eje da magnitud 0,212 > 0,18: pasa, aunque cada eje por
         # separado esté por debajo del umbral. Es justo lo que la zona muerta
         # por eje se comería.
-        doble.eje(GamepadAxis.LEFT_X, 0.15)
-        doble.eje(GamepadAxis.LEFT_Y, 0.15)
+        fake.set_axis(GamepadAxis.LEFT_X, 0.15)
+        fake.set_axis(GamepadAxis.LEFT_Y, 0.15)
         pad.update()
         x, y = pad.stick(GamepadAxis.LEFT_X, GamepadAxis.LEFT_Y)
         assert x > 0.0 and y > 0.0
 
     def test_desconectar_el_mando_suelta_lo_que_estaba_pulsado(self) -> None:
         """Si no, el personaje corre solo para siempre."""
-        doble = FuenteDoble()
-        pad = Gamepad(doble)
-        doble.pulsar(GamepadButton.A)
+        fake = FakeGamepadSource()
+        pad = Gamepad(fake)
+        fake.press(GamepadButton.A)
         pad.update()
         assert pad.buttons[int(GamepadButton.A)]
-        doble.conectado = False
+        fake.connected = False
         pad.update()
-        assert not pad.conectado
+        assert not pad.connected
         assert not pad.buttons[int(GamepadButton.A)]
         assert pad.release[int(GamepadButton.A)], "no se emitió el flanco de soltar"
 
@@ -205,9 +205,9 @@ def _rms_a(distancia: float) -> float:
     porque entre la ley y el búfer hay una panorámica, y una ley de distancia
     metida dentro de la panorámica pasaría un test de la ley y rompería C4.
     """
-    oyente = Listener()
-    mezclador = Mixer(oyente=oyente)
-    mezclador.add(Voice(tono(220.0, 2048), mundo=(0.0, 0.0, -distancia)))
+    listener = Listener()
+    mezclador = Mixer(listener=listener)
+    mezclador.add(Voice(tono(220.0, 2048), world_pos=(0.0, 0.0, -distancia)))
     return _rms(mezclador.mezclar())
 
 
@@ -216,7 +216,7 @@ class TestC19:
         """El criterio, sobre una década desde `d₀`, medido del búfer.
 
         **El oráculo es la fórmula escrita a mano aquí, no
-        `ganancia_por_distancia`.** La primera versión de este test comparaba el
+        `gain_by_distance`.** La primera versión de este test comparaba el
         búfer contra esa función y era una TAUTOLOGÍA: al mutar el motor a `1/d`
         —el sabotaje declarado de C19— los 27 tests seguían en verde, porque el
         oráculo se mutaba con él. Lo cazó la campaña de mutación, no la lectura.
@@ -253,9 +253,9 @@ class TestC19:
     def test_dentro_de_d0_la_ganancia_no_crece(self) -> None:
         """Sin la cota, `d → 0` tiende a infinito y la mezcla satura la primera
         vez que el jugador se pone encima de una fuente."""
-        assert ganancia_por_distancia(0.0) == 1.0
-        assert ganancia_por_distancia(0.001) == 1.0
-        assert ganancia_por_distancia(1.0) == 1.0
+        assert gain_by_distance(0.0) == 1.0
+        assert gain_by_distance(0.001) == 1.0
+        assert gain_by_distance(1.0) == 1.0
         assert _rms_a(0.25) == pytest.approx(_rms_a(1.0), rel=1e-6)
 
     def test_reconciliacion_con_el_c4_de_la_fase_10(self) -> None:
@@ -270,13 +270,13 @@ class TestC19:
         potencias = []
         for grados in range(-90, 91, 15):
             rad = np.radians(grados)
-            oyente = Listener()
-            mezclador = Mixer(oyente=oyente)
+            listener = Listener()
+            mezclador = Mixer(listener=listener)
             # Distancia fija 3,0 en todos: solo cambia el azimut.
             mezclador.add(
                 Voice(
                     tono(220.0, 2048),
-                    mundo=(3.0 * np.sin(rad), 0.0, -3.0 * np.cos(rad)),
+                    world_pos=(3.0 * np.sin(rad), 0.0, -3.0 * np.cos(rad)),
                 )
             )
             bloque = mezclador.mezclar().astype(np.float64)
@@ -287,37 +287,37 @@ class TestC19:
     def test_una_voz_sin_posicion_suena_como_antes_de_la_fase_11(self) -> None:
         """La compatibilidad que hace que el C4 de la Fase 10 siga midiendo lo
         mismo: sin `mundo`, la voz conserva su ganancia y su azimut."""
-        oyente = Listener(posicion=(0.0, 0.0, 100.0))
-        con = Mixer(oyente=oyente)
+        listener = Listener(position=(0.0, 0.0, 100.0))
+        con = Mixer(listener=listener)
         sin = Mixer()
         for m in (con, sin):
             m.add(Voice(tono(220.0, 2048), azimut=30.0, ganancia=0.5))
         assert np.array_equal(con.mezclar(), sin.mezclar())
 
     def test_el_azimut_sale_de_los_ejes_del_oyente(self) -> None:
-        oyente = Listener(posicion=(0.0, 0.0, 0.0))
-        assert oyente.azimut_de((0.0, 0.0, -5.0)) == pytest.approx(0.0, abs=1e-9)
-        assert oyente.azimut_de((5.0, 0.0, 0.0)) == pytest.approx(90.0, abs=1e-9)
-        assert oyente.azimut_de((-5.0, 0.0, 0.0)) == pytest.approx(-90.0, abs=1e-9)
+        listener = Listener(position=(0.0, 0.0, 0.0))
+        assert listener.azimuth_of((0.0, 0.0, -5.0)) == pytest.approx(0.0, abs=1e-9)
+        assert listener.azimuth_of((5.0, 0.0, 0.0)) == pytest.approx(90.0, abs=1e-9)
+        assert listener.azimuth_of((-5.0, 0.0, 0.0)) == pytest.approx(-90.0, abs=1e-9)
         # Detrás se espeja en vez de saltar a ±180°, que el dominio recortaría.
-        assert oyente.azimut_de((3.0, 0.0, 4.0)) == pytest.approx(
-            oyente.azimut_de((3.0, 0.0, -4.0)), abs=1e-9
+        assert listener.azimuth_of((3.0, 0.0, 4.0)) == pytest.approx(
+            listener.azimuth_of((3.0, 0.0, -4.0)), abs=1e-9
         )
 
     def test_una_fuente_en_la_cabeza_no_viene_de_ningun_lado(self) -> None:
         """El `atan2` de dos ceros da un número; devolverlo haría que una fuente
         pegada al oyente saltase de canal por ruido."""
-        assert Listener().azimut_de((0.0, 0.0, 0.0)) == 0.0
+        assert Listener().azimuth_of((0.0, 0.0, 0.0)) == 0.0
 
     def test_un_eje_nulo_del_oyente_se_rechaza(self) -> None:
         with pytest.raises(ValueError, match="nulo o no finito"):
-            Listener(frente=(0.0, 0.0, 0.0))
+            Listener(forward=(0.0, 0.0, 0.0))
 
     def test_una_posicion_de_mundo_no_finita_se_rechaza(self) -> None:
         """Un NaN contamina la mezcla entera y ningún contador lo dice: es el
         hallazgo 19 de la revisión de la Fase 10, aplicado al campo nuevo."""
         with pytest.raises(ValueError, match="tres coordenadas finitas"):
-            Voice(tono(220.0, 64), mundo=(0.0, float("nan"), 0.0))
+            Voice(tono(220.0, 64), world_pos=(0.0, float("nan"), 0.0))
 
 
 # ══════════════════════════════════════════════════════════════════════════

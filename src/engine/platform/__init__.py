@@ -7,11 +7,11 @@ de este paquete: el resto del motor ve ``Window``/``WindowConfig`` propios.
 from engine.platform.gamepad import (
     ActionMap,
     Binding,
-    FuenteDeMando,
-    FuenteDoble,
+    FakeGamepadSource,
     Gamepad,
     GamepadAxis,
     GamepadButton,
+    GamepadSource,
 )
 from engine.platform.input import Input, InputState, Key, MouseButton
 from engine.platform.window import Window, WindowConfig
@@ -19,11 +19,11 @@ from engine.platform.window import Window, WindowConfig
 __all__ = [
     "ActionMap",
     "Binding",
-    "FuenteDeMando",
-    "FuenteDoble",
+    "FakeGamepadSource",
     "Gamepad",
     "GamepadAxis",
     "GamepadButton",
+    "GamepadSource",
     "Input",
     "InputState",
     "Key",

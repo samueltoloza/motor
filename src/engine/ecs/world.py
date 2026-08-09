@@ -498,11 +498,11 @@ class World:
         tablas cacheada.
         """
         self._guard_structural()
-        vivos = [i for i, t in enumerate(self._entity_table) if t is not None]
-        for index in vivos:
+        alive_indices = [i for i, t in enumerate(self._entity_table) if t is not None]
+        for index in alive_indices:
             self._entity_table[index] = None
             self._entity_row[index] = 0
-        self._allocator.free_block(vivos)
+        self._allocator.free_block(alive_indices)
         for table in self._tables.values():
             table.clear()
         # Sin esto, un query construido antes del `clear()` sigue apuntando a

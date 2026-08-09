@@ -123,6 +123,14 @@ cadena y de un comentario, y es la diferencia entre un renombrado y un
 estropicio. Está medido en el commit de corrección de la Fase 11: la pasada con
 regex dejó «no hay library nativa» en tres sitios.
 
+**La regla tiene puerta**: `tests/test_idioma.py`. Es un **trinquete**, no un
+muro: lleva la foto de los 268 identificadores castellanos que quedaban al
+escribirla y falla si un módulo gana uno nuevo. Quitarlos siempre se puede; la
+lista solo encoge. Existe porque esta regla se escribió, se incumplió durante
+una fase entera, se corrigió con un commit de 38 ficheros **y se volvió a
+incumplir en el commit siguiente**: una regla que se salta dos veces seguidas no
+tiene un problema de memoria, tiene un problema de mecanismo.
+
 **Deuda viva, declarada:** las Fases 3 y 7–10 conservan identificadores en
 español en su API pública (`CollisionWorld(capacidad=, cota_pares=, pasadas=)`,
 `PhysicsStats.pares_candidatos`, `SpatialGrid.inicio/orden/conteo`). No están
