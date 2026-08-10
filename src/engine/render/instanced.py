@@ -15,6 +15,7 @@ from engine.core.log import get_logger
 from engine.ecs import World
 from engine.light import Light, LightKind, LightSet, wgsl_lighting
 from engine.light.clusters import ClusterGrid, wgsl_cluster_build, wgsl_clusters
+from engine.light.ibl import IrradianceMap, wgsl_ibl
 from engine.render.feature import RenderFeature
 from engine.render.materials import MAX_SIZE_CLASSES, MaterialTable
 from engine.render.passes import RenderDestination
@@ -70,6 +71,11 @@ SLOT_PBR = SLOT_SHADOW + 3
 #: sombra y con el PBR, y por la misma razón — el camino que menos se ejecuta es
 #: el que se rompe sin que nadie lo note.
 SLOT_CLUSTERS = SLOT_PBR + 4
+#: Los dos del IBL difuso (subsistema 35): el mapa de cubo de irradiancia y su
+#: muestreador. También existen siempre, apagados con un cubo **negro de 1×1**
+#: en vez de con una rama: saltarse una lectura de un solo téxel con un `if` por
+#: fragmento costaría más que la lectura.
+SLOT_IBL = SLOT_CLUSTERS + 3
 
 
 def default_light_set() -> LightSet:
@@ -98,7 +104,12 @@ def default_light_set() -> LightSet:
 # (una rama del switch por clase) y de la RHI (un binding por clase) a la vez.
 # Escribirlo dos veces es escribirlo mal: el día que MAX_SIZE_CLASSES suba, un
 # switch corto no da error, solo materiales blancos.
-def _shader(layout: InstanceLayout = BASE_LAYOUT, *, clustered: bool = False) -> str:
+def _shader(
+    layout: InstanceLayout = BASE_LAYOUT,
+    *,
+    clustered: bool = False,
+    divide_ibl_by_pi: bool = True,
+) -> str:
     bindings = "\n".join(
         f"@group(0) @binding({3 + i}) var albedo{i}: texture_2d_array<f32>;"
         for i in range(MAX_SIZE_CLASSES)
@@ -139,6 +150,7 @@ def _shader(layout: InstanceLayout = BASE_LAYOUT, *, clustered: bool = False) ->
     # note; es la misma razón por la que los bindings de sombra existen aunque
     # no haya mapa.
     pbr = WGSL_SAMPLING + WGSL_BRDF + wgsl_pbr(group=0, binding=SLOT_PBR)
+    ibl = wgsl_ibl(group=0, binding=SLOT_IBL, divide_by_pi=divide_ibl_by_pi)
     return f"""
 struct Camera {{
     view_proj: mat4x4f,
@@ -156,6 +168,7 @@ struct Camera {{
 {iluminacion}
 {sombra}
 {pbr}
+{ibl}
 {geometria}
 
 struct PbrParams {{
@@ -233,7 +246,13 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
         // Con PBR, la irradiancia de cada luz pasa por la BRDF en vez de
         // multiplicar el albedo a pelo.
         let v = normalize(cam.eye.xyz - in.world);
-        var color = base.rgb * light_ambient();
+        // El IBL difuso entra como lo que es: irradiancia repartida por el
+        // albedo. `(1 - metallic)` y NADA más — sin el `(1 - F0)` que llevaría
+        // un difuso acompañado de su especular, porque el especular de entorno
+        // es el subsistema 36 y restar aquí la energía que allí no se devuelve
+        // sería perderla. Con eso, albedo 1 bajo entorno constante `L` da
+        // exactamente `L`, que es el criterio C1.
+        var color = base.rgb * (light_ambient() + (1.0 - metallic) * ibl_diffuse(n));
         // El bucle NO recorre «las luces»: recorre las que le tocan a este
         // fragmento. En modo directo la indirección es la identidad, así que
         // esto es el mismo bucle de la Fase 10 (criterio C3).
@@ -247,7 +266,9 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
         return vec4f(color, 1.0);
     }}
     // La sombra multiplica la luz DIRECTA, no el ambiente.
-    let shade = light_ambient() + sombra_f * lighting_direct(in.world, n, in.clip);
+    // Sin PBR el IBL sigue entrando, y por el mismo sitio que el ambiente:
+    // es ambiente medido en vez de ambiente declarado.
+    let shade = light_ambient() + ibl_diffuse(n) + sombra_f * lighting_direct(in.world, n, in.clip);
     return vec4f(base.rgb * shade, 1.0);
 }}
 """
@@ -493,6 +514,7 @@ class InstancedMeshFeature(RenderFeature):
         "_cluster_view",
         "_gfx",
         "_grupos",
+        "_ibl",
         "_layout",
         "_layout_inst",
         "_light_buffer",
@@ -589,6 +611,9 @@ class InstancedMeshFeature(RenderFeature):
         # proyección en cada frame para recuperarla sería trabajo y pérdida de
         # precisión por no pedir un dato que el llamante ya tiene.
         self._cluster_view = np.eye(4, dtype=np.float32)
+        # **El IBL (subsistema 35).** `None` hasta que haya `gfx` con el que
+        # crear el cubo negro; `set_environment` lo sustituye por el bueno.
+        self._ibl = None
         # Sin sombra, un mapa de 1×1 apagado. Un solo pipeline y un solo layout:
         # dos caminos de shader según haya sombras o no serían dos programas que
         # divergen, y el que menos se ejecuta es el que se rompe sin que nadie
@@ -756,6 +781,12 @@ class InstancedMeshFeature(RenderFeature):
             label="sombra-params",
         )
         self._crear_clusters()
+        # El cubo negro es el RESPALDO, no el valor: `set_environment` se llama
+        # antes de `build` y asignar aquí sin preguntar lo pisaba. No lanzaba
+        # nada — se dibujaba la escena entera con el entorno apagado, que es
+        # exactamente el modo de fallo que costó el subsistema 37.
+        if self._ibl is None:
+            self._ibl = IrradianceMap.black(gfx)
         self._pbr_ub = gfx.create_buffer(
             size=16,
             usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
@@ -846,6 +877,17 @@ class InstancedMeshFeature(RenderFeature):
                     type=BindingType.UNIFORM_BUFFER,
                     visibility=ShaderStage.FRAGMENT,
                 ),
+                Binding(
+                    slot=SLOT_IBL,
+                    type=BindingType.TEXTURE_2D,
+                    dimension=ViewDimension.CUBE,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
+                Binding(
+                    slot=SLOT_IBL + 1,
+                    type=BindingType.SAMPLER,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
             )
         )
         self._rebuild_bind_group()
@@ -913,6 +955,8 @@ class InstancedMeshFeature(RenderFeature):
                 self._cluster_offsets,
                 self._cluster_indices,
                 self._cluster_params,
+                self._ibl.texture,
+                self._ibl.sampler,
             ),
             label="instanced-mesh",
         )
@@ -982,6 +1026,37 @@ class InstancedMeshFeature(RenderFeature):
     def materials(self) -> MaterialTable:
         """La tabla de materiales, creada por la feature si no se le dio una."""
         return self._materials
+
+    @property
+    def environment(self) -> IrradianceMap:
+        """El mapa de irradiancia en uso. Nunca es `None`: sin entorno, es negro."""
+        return self._ibl
+
+    def set_environment(self, env, *, size: int = 16, env_size: int = 32) -> IrradianceMap:
+        """Convoluciona `env` y lo instala como iluminación de entorno difusa.
+
+        `env` es el entorno crudo como `(6, n, n, 3)` en numpy —convención de
+        caras de WebGPU—, o un `IrradianceMap` ya convolucionado si el llamante
+        lo cocinó aparte. `None` apaga el IBL volviendo al cubo negro.
+
+        La convolución cuesta ~140 ms con los tamaños por defecto y por eso esto
+        **no se llama por frame**: es precocinado. Si un juego cambia de entorno
+        al vuelo, lo que cambia es qué `IrradianceMap` ya cocinado instala.
+        """
+        if env is None:
+            self._ibl = IrradianceMap.black(self._gfx)
+        elif isinstance(env, IrradianceMap):
+            self._ibl = env
+        else:
+            self._ibl = IrradianceMap(self._gfx, env, size=size, env_size=env_size)
+        # El bind group referencia la textura vieja, así que sin esto el cambio
+        # no se ve y no falla nada: se sigue dibujando con el entorno anterior.
+        # `getattr` y no `is not None`: con `__slots__`, el slot que `build`
+        # todavía no ha asignado lanza `AttributeError` en vez de dar `None`, y
+        # llamar a `set_environment` antes de `build` es lo normal.
+        if getattr(self, "_bind_group", None) is not None:
+            self._rebuild_bind_group()
+        return self._ibl
 
     def set_pbr(self, params: PbrParams | None, *, eye=None) -> None:
         """Enciende, cambia o **apaga** el PBR. `None` vuelve al camino simple.
