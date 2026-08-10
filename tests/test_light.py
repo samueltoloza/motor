@@ -30,7 +30,14 @@ margen. El sabotaje separa **9.420×**, no 2×.
 import numpy as np
 import pytest
 
-from engine.light import MAX_LIGHTS, Light, LightKind, LightSet, wgsl_lighting
+from engine.light import (
+    FLOATS_PER_LIGHT,
+    MAX_LIGHTS,
+    Light,
+    LightKind,
+    LightSet,
+    wgsl_lighting,
+)
 
 # -- sin GPU: el empaquetado -------------------------------------------------
 
@@ -78,7 +85,6 @@ class TestEmpaquetado:
         WGSL declara un array fijo de 16 y una capacidad menor deja el 88 % del
         array sin respaldo (hallazgo 17 de la revisión)—.
         """
-        from engine.light import MAX_LIGHTS
 
         s = LightSet()
         for _ in range(MAX_LIGHTS):
@@ -86,10 +92,45 @@ class TestEmpaquetado:
         with pytest.raises(ValueError, match="lleno"):
             s.add(Light())
 
-    def test_una_capacidad_menor_que_el_array_del_shader_se_rechaza(self) -> None:
-        """El parámetro prometía un rango [1, 16] del que solo el 16 servía."""
-        with pytest.raises(ValueError, match="array fijo"):
-            LightSet(capacity=2)
+    def test_la_capacidad_vuelve_a_ser_un_parametro(self) -> None:
+        """**Subsistema 37 de la Fase 12.** El shader ya no tiene tamaño fijo.
+
+        En la Fase 10 esto se rechazaba, y con razón: el WGSL emitía un
+        `array<vec4f, 34u>` y una capacidad de 2 dejaba el 88 % del array sin
+        memoria detrás. Ahora el array es de tamaño dinámico y el shader lee su
+        longitud con `arrayLength`, así que la capacidad es del llamante.
+
+        El panel midió que el 16 no salía de ningún límite: el buffer es storage
+        y **65.536 luces compilan y ejecutan**. Lo que no escala es el bucle por
+        píxel, y eso lo arregla el clustering.
+        """
+        for capacidad in (1, 2, 16, 256, 4096):
+            s = LightSet(capacity=capacidad)
+            assert s.capacity == capacidad
+            assert s.nbytes == (capacidad + 1) * FLOATS_PER_LIGHT * 4
+
+    def test_una_capacidad_imposible_se_rechaza(self) -> None:
+        with pytest.raises(ValueError, match="al menos una luz"):
+            LightSet(capacity=0)
+
+    def test_el_default_no_esta_congelado_en_la_firma(self) -> None:
+        """La trampa que el panel encontró y que 37 tenía que quitar primero.
+
+        `LightSet.__init__(capacity=MAX_LIGHTS)` evalúa la constante **al
+        importar**. Con la guarda vieja, subir la constante después hacía que el
+        propio valor por omisión fuese rechazado y fallaban **todos** los
+        llamantes a la vez. Hoy el default es un número y no una cota, así que
+        subirlo no puede romper nada.
+        """
+        import inspect
+
+        from engine.light import DEFAULT_LIGHTS
+
+        firma = inspect.signature(LightSet.__init__)
+        assert firma.parameters["capacity"].default == DEFAULT_LIGHTS
+        # Y lo que importa: el default NO se valida contra sí mismo.
+        assert LightSet().capacity == DEFAULT_LIGHTS
+        assert LightSet(capacity=DEFAULT_LIGHTS * 4).capacity == DEFAULT_LIGHTS * 4
 
     def test_una_direccional_sin_direccion_se_rechaza(self) -> None:
         with pytest.raises(ValueError, match="dirección nula"):
@@ -99,13 +140,48 @@ class TestEmpaquetado:
         with pytest.raises(ValueError, match="intensity negativa"):
             Light(intensity=-1.0)
 
-    def test_el_wgsl_sale_de_las_constantes_del_modulo(self) -> None:
-        """Si `MAX_LIGHTS` y el shader se escribieran por separado, subirlo no
-        daría error: daría luces que no iluminan."""
+    def test_el_wgsl_no_hornea_ningun_limite_de_luces(self) -> None:
+        """**Subsistema 37.** El array es de tamaño dinámico.
+
+        Antes el shader declaraba `array<vec4f, 34u>` con `MAX_LIGHTS` dentro, y
+        el docstring del módulo lo defendía: la constante era «a la vez el array,
+        el buffer y el bucle». El problema es que ese número no salía de ningún
+        límite del dispositivo — era arbitrario, y el clustering necesitaba
+        subirlo. Con `arrayLength` no hay nada que subir.
+        """
         wgsl = wgsl_lighting(group=0, binding=5)
-        assert f"const MAX_LIGHTS: u32 = {MAX_LIGHTS}u;" in wgsl
         assert "@group(0) @binding(5)" in wgsl
-        assert f"array<vec4f, {(MAX_LIGHTS + 1) * 2}u>" in wgsl
+        assert "array<vec4f>" in wgsl, "el array tiene que ser de tamaño dinámico"
+        assert "arrayLength" in wgsl
+        # Se miran las líneas de CÓDIGO, no los comentarios: el WGSL explica
+        # por qué el límite se fue, y esa explicación tiene que poder nombrarlo.
+        codigo = [
+            linea
+            for linea in wgsl.splitlines()
+            if linea.strip() and not linea.strip().startswith("//")
+        ]
+        assert not [linea for linea in codigo if "MAX_LIGHTS" in linea], (
+            "queda un límite de luces horneado en el shader"
+        )
+        assert not [linea for linea in codigo if "array<vec4f," in linea], (
+            "queda un array de tamaño fijo"
+        )
+
+    def test_el_wgsl_expone_la_indireccion_de_luces_visibles(self) -> None:
+        """La pieza que hace posible Forward+ sin tocar los bucles.
+
+        Un shader no itera «las luces»: itera las que le tocan. Con la
+        indirección, el clustering cambia de dónde sale la lista y ningún
+        consumidor se entera — que es lo que hace falsable a C3 sin depender de
+        que dos implementaciones coincidan.
+        """
+        wgsl = wgsl_lighting()
+        assert "fn visible_light_count(" in wgsl
+        assert "fn visible_light_index(" in wgsl
+        # Y el bucle de `lighting_direct` pasa por ella, no por `light_count`.
+        cuerpo = wgsl.split("fn lighting_direct(")[1]
+        assert "visible_light_count(" in cuerpo
+        assert "visible_light_index(" in cuerpo
 
 
 # -- con GPU: la ley ---------------------------------------------------------
@@ -132,7 +208,11 @@ fn fs(in: VSOut) -> @location(0) vec4f {
   let d = probe.d0 * pow(probe.d1 / probe.d0, t);
   let p = vec3f(0.0, 0.0, -d);
   let n = vec3f(0.0, 0.0, 1.0);
-  return vec4f(lighting_sum(p, n), d);
+  // El tercer argumento es la coordenada de fragmento, que la indirección de
+  // luces visibles necesita para saber a qué clúster pertenece este píxel. En
+  // modo directo se ignora, pero la firma es la misma en los dos modos: es lo
+  // que hace que C3 compare una implementación consigo misma.
+  return vec4f(lighting_sum(p, n, in.clip), d);
 }
 """
 

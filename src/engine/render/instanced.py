@@ -213,8 +213,12 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
         // multiplicar el albedo a pelo.
         let v = normalize(cam.eye.xyz - in.world);
         var color = base.rgb * light_ambient();
-        let cuenta = light_count();
-        for (var i: u32 = 0u; i < cuenta; i = i + 1u) {{
+        // El bucle NO recorre «las luces»: recorre las que le tocan a este
+        // fragmento. En modo directo la indirección es la identidad, así que
+        // esto es el mismo bucle de la Fase 10 (criterio C3).
+        let cuenta = visible_light_count(in.clip);
+        for (var k: u32 = 0u; k < cuenta; k = k + 1u) {{
+            let i = visible_light_index(in.clip, k);
             let e = light_irradiance(i, in.world, n) * sombra_f;
             let l = light_direction_to(i, in.world);
             color = color + pbr_shade(n, v, l, e, base.rgb, metallic, roughness);
@@ -222,7 +226,7 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
         return vec4f(color, 1.0);
     }}
     // La sombra multiplica la luz DIRECTA, no el ambiente.
-    let shade = light_ambient() + sombra_f * lighting_direct(in.world, n);
+    let shade = light_ambient() + sombra_f * lighting_direct(in.world, n, in.clip);
     return vec4f(base.rgb * shade, 1.0);
 }}
 """

@@ -6,6 +6,7 @@ L3 que las consume. Lo verifica `tests/test_layering.py`.
 """
 
 from engine.light.lights import (
+    DEFAULT_LIGHTS,
     FLOATS_PER_LIGHT,
     MAX_LIGHTS,
     VEC4_PER_LIGHT,
@@ -16,6 +17,7 @@ from engine.light.lights import (
 )
 
 __all__ = [
+    "DEFAULT_LIGHTS",
     "FLOATS_PER_LIGHT",
     "MAX_LIGHTS",
     "VEC4_PER_LIGHT",

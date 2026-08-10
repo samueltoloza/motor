@@ -22,10 +22,24 @@ from dataclasses import dataclass
 
 import numpy as np
 
-#: Luces simultáneas. El buffer son 32 B por luz, así que 16 son 512 B: cabe de
-#: sobra en un uniform, pero va como storage read-only porque el bucle del
-#: fragment indexa dinámicamente y eso en un uniform obliga a desenrollarlo.
-MAX_LIGHTS = 16
+#: Luces por omisión de un `LightSet`. **Ya no es un límite** (Fase 12,
+#: subsistema 37): el WGSL declara `array<vec4f>` de tamaño dinámico y lee su
+#: longitud con `arrayLength`, así que la capacidad la fija quien construye el
+#: conjunto y el shader se entera solo.
+#:
+#: Antes era un límite y era arbitrario. El panel de diseño lo midió: el buffer
+#: es *storage* y el dispositivo admite **2.147.483.647 B**, así que **65.536
+#: luces compilan y ejecutan** dando el resultado correcto. Lo que no escala es
+#: el **bucle por píxel** —4,25 ms con 16 luces contra 76 ms con 65.536 sobre un
+#: solo téxel—, y eso es exactamente lo que el clustering compra.
+#:
+#: El 16 se conserva como valor por omisión porque es lo que dibujan hoy todas
+#: las escenas del repositorio, y cambiar el defecto movería sus fotogramas.
+DEFAULT_LIGHTS = 16
+
+#: Nombre anterior. Se mantiene porque la Fase 10 lo publicó en `__all__` y hay
+#: bancos que lo importan; **no vale como cota**, y por eso el WGSL ya no lo usa.
+MAX_LIGHTS = DEFAULT_LIGHTS
 
 #: Dos `vec4f` por luz. El empaquetado es el contrato con el WGSL de abajo.
 VEC4_PER_LIGHT = 2
@@ -93,18 +107,23 @@ class LightSet:
 
     __slots__ = ("_count", "_data")
 
-    def __init__(self, capacity: int = MAX_LIGHTS, *, ambient=(0.0, 0.0, 0.0)) -> None:
-        # **Solo `MAX_LIGHTS`.** El WGSL emite un `array<vec4f, 34u>` de tamaño
-        # fijo —544 B—, así que un conjunto de capacidad 1 respalda 64 B y deja
-        # el **88,2 % del array del shader sin memoria detrás**. La guarda vieja
-        # aceptaba [1, 16] y de ese rango solo el 16 servía: prometía un
-        # parámetro que no existe (hallazgo 17 de la revisión). Ocurrencias en
-        # el repo con capacidad distinta: cero, así que esto no rompe a nadie.
-        if capacity != MAX_LIGHTS:
-            raise ValueError(
-                f"capacity {capacity}: el WGSL declara un array fijo de "
-                f"{MAX_LIGHTS} luces y una capacidad menor lo deja sin respaldo"
-            )
+    def __init__(self, capacity: int = DEFAULT_LIGHTS, *, ambient=(0.0, 0.0, 0.0)) -> None:
+        # **La capacidad vuelve a ser un parámetro**, y esta vez de verdad.
+        #
+        # La Fase 10 la clavó en `MAX_LIGHTS` con razón: el WGSL emitía un
+        # `array<vec4f, 34u>` de tamaño fijo, así que un conjunto de capacidad 1
+        # respaldaba 64 B y dejaba el 88,2 % del array del shader sin memoria
+        # detrás. La guarda decía la verdad sobre el shader de entonces.
+        #
+        # Lo que cambia en la Fase 12 es el shader: `array<vec4f>` de tamaño
+        # dinámico, con `arrayLength`. Ya no hay nada que respaldar de más.
+        #
+        # Y el default se lee de la constante **en la firma**, que era la trampa
+        # que el panel encontró: evaluado al importar, subir `DEFAULT_LIGHTS`
+        # después no cambiaba el default y la guarda rechazaba a su propio valor
+        # por omisión, fallando en todos los llamantes a la vez.
+        if capacity < 1:
+            raise ValueError(f"capacity {capacity}: un LightSet necesita al menos una luz")
         self._data = np.zeros((capacity + 1, FLOATS_PER_LIGHT), dtype=np.float32)
         self._count = 0
         self.ambient = ambient
@@ -180,7 +199,7 @@ class LightSet:
             self.add(light)
 
 
-def wgsl_lighting(*, group: int = 0, binding: int = 0) -> str:
+def wgsl_lighting(*, group: int = 0, binding: int = 0, indirection: bool = True) -> str:
     """El WGSL de la iluminación, generado desde las constantes de este módulo.
 
     Devuelve la declaración del buffer y tres funciones:
@@ -190,20 +209,47 @@ def wgsl_lighting(*, group: int = 0, binding: int = 0) -> str:
       con normal `n`, **ya con el coseno**. Es lo que un BRDF multiplica.
     - `lighting_sum(p, n)` — el ambiente más la suma sobre las luces activas.
     """
-    total_vec4 = (MAX_LIGHTS + 1) * VEC4_PER_LIGHT
+    # La indirección TRIVIAL: `visible_light_index(k) == k`. Se omite cuando
+    # otro módulo va a aportar la suya (el clustering del subsistema 37), porque
+    # **WGSL no admite redefinir una función**: la que vale es la única que se
+    # emite, y el orden de concatenación decide cuál.
+    indireccion = (
+        """
+fn visible_light_count(frag: vec4f) -> u32 {
+    return light_count();
+}
+
+fn visible_light_index(frag: vec4f, k: u32) -> u32 {
+    return k;
+}
+"""
+        if indirection
+        else "// la indirección de luces visibles la aporta otro módulo\n"
+    )
     return f"""
 // --- engine.light (generado por wgsl_lighting) ---
 // Fila 0 (cabecera): v0 = (ambiente.rgb, número de luces), v1 = reservado.
 // Luz i, {VEC4_PER_LIGHT} vec4f:
 //   v0 = (posición | dirección normalizada, kind)
 //   v1 = (color * intensidad, range)
-const MAX_LIGHTS: u32 = {MAX_LIGHTS}u;
+//
+// El array es de TAMAÑO DINÁMICO desde la Fase 12. Antes se emitía
+// `array<vec4f, 34u>` con `MAX_LIGHTS` horneado, y ese 16 no salía de ningún
+// límite: medido, el buffer es storage, el dispositivo admite 2 GB y 65.536
+// luces compilan y ejecutan. Lo que no escala es el bucle por píxel, y eso lo
+// arregla el clustering, no el tamaño del array.
 const KIND_DIRECTIONAL: f32 = {float(LightKind.DIRECTIONAL)};
 
-@group({group}) @binding({binding}) var<storage, read> lights: array<vec4f, {total_vec4}u>;
+@group({group}) @binding({binding}) var<storage, read> lights: array<vec4f>;
 
 fn light_count() -> u32 {{
     return u32(lights[0].w);
+}}
+
+fn light_capacity() -> u32 {{
+    // Lo que el buffer respalda, cabecera aparte. No es `light_count()`: una
+    // luz apagada sigue ocupando su sitio.
+    return arrayLength(&lights) / {VEC4_PER_LIGHT}u - 1u;
 }}
 
 fn light_ambient() -> vec3f {{
@@ -246,19 +292,33 @@ fn light_direction_to(i: u32, p: vec3f) -> vec3f {{
     return normalize(v0.xyz - p);
 }}
 
-fn lighting_direct(p: vec3f, n: vec3f) -> vec3f {{
+// --- La indirección de luces visibles (subsistema 37) --------------------
+//
+// Un shader NO itera «las luces»: itera **las luces que le tocan**. Esa
+// distinción es todo Forward+, y está aquí y no en cada consumidor porque el
+// motor tiene dos bucles de luces —el de PBR y el plano— y un tercero en el
+// pase de sombra. Con la indirección, el clustering cambia de dónde sale la
+// lista y **ningún bucle se entera**.
+//
+// En modo directo, `visible_light_index(k)` es `k` y `visible_light_count()` es
+// `light_count()`: literalmente el mismo bucle de antes. Eso es lo que hace
+// falsable el criterio C3 —«el mismo píxel con 16 luces»— sin depender de que
+// dos implementaciones coincidan: **es una sola implementación con la
+// indirección desactivada**.
+{indireccion}
+fn lighting_direct(p: vec3f, n: vec3f, frag: vec4f) -> vec3f {{
     var total = vec3f(0.0);
-    let count = light_count();
-    for (var i: u32 = 0u; i < count; i = i + 1u) {{
-        total = total + light_irradiance(i, p, n);
+    let count = visible_light_count(frag);
+    for (var k: u32 = 0u; k < count; k = k + 1u) {{
+        total = total + light_irradiance(visible_light_index(frag, k), p, n);
     }}
     return total;
 }}
 
-fn lighting_sum(p: vec3f, n: vec3f) -> vec3f {{
+fn lighting_sum(p: vec3f, n: vec3f, frag: vec4f) -> vec3f {{
     // Directa **más** ambiente. Están separadas porque la sombra multiplica
     // solo a la directa: multiplicar también el ambiente deja las zonas en
     // sombra en negro absoluto, que no es más correcto, es menos.
-    return light_ambient() + lighting_direct(p, n);
+    return light_ambient() + lighting_direct(p, n, frag);
 }}
 """
