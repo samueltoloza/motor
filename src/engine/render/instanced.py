@@ -15,7 +15,7 @@ from engine.core.log import get_logger
 from engine.ecs import World
 from engine.light import Light, LightKind, LightSet, wgsl_lighting
 from engine.light.clusters import ClusterGrid, wgsl_cluster_build, wgsl_clusters
-from engine.light.ibl import IrradianceMap, wgsl_ibl
+from engine.light.ibl import EnvironmentMap, wgsl_ibl, wgsl_ibl_specular
 from engine.render.feature import RenderFeature
 from engine.render.materials import MAX_SIZE_CLASSES, MaterialTable
 from engine.render.passes import RenderDestination
@@ -75,6 +75,10 @@ SLOT_CLUSTERS = SLOT_PBR + 4
 #: muestreador. También existen siempre, apagados con un cubo **negro de 1×1**
 #: en vez de con una rama: saltarse una lectura de un solo téxel con un `if` por
 #: fragmento costaría más que la lectura.
+#: Tres slots: irradiancia difusa, muestreador compartido y cadena especular
+#: prefiltrada por rugosidad (subsistema 36). El muestreador es el mismo para
+#: los dos mapas: los dos son cubos con CLAMP en las tres coordenadas, y dos
+#: samplers idénticos serían dos sitios donde arreglar la misma costura.
 SLOT_IBL = SLOT_CLUSTERS + 3
 
 
@@ -109,6 +113,7 @@ def _shader(
     *,
     clustered: bool = False,
     divide_ibl_by_pi: bool = True,
+    ibl_always_mip0: bool = False,
 ) -> str:
     bindings = "\n".join(
         f"@group(0) @binding({3 + i}) var albedo{i}: texture_2d_array<f32>;"
@@ -150,7 +155,9 @@ def _shader(
     # note; es la misma razón por la que los bindings de sombra existen aunque
     # no haya mapa.
     pbr = WGSL_SAMPLING + WGSL_BRDF + wgsl_pbr(group=0, binding=SLOT_PBR)
-    ibl = wgsl_ibl(group=0, binding=SLOT_IBL, divide_by_pi=divide_ibl_by_pi)
+    ibl = wgsl_ibl(group=0, binding=SLOT_IBL, divide_by_pi=divide_ibl_by_pi) + wgsl_ibl_specular(
+        group=0, binding=SLOT_IBL + 2, always_mip0=ibl_always_mip0
+    )
     return f"""
 struct Camera {{
     view_proj: mat4x4f,
@@ -246,13 +253,27 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
         // Con PBR, la irradiancia de cada luz pasa por la BRDF en vez de
         // multiplicar el albedo a pelo.
         let v = normalize(cam.eye.xyz - in.world);
-        // El IBL difuso entra como lo que es: irradiancia repartida por el
-        // albedo. `(1 - metallic)` y NADA más — sin el `(1 - F0)` que llevaría
-        // un difuso acompañado de su especular, porque el especular de entorno
-        // es el subsistema 36 y restar aquí la energía que allí no se devuelve
-        // sería perderla. Con eso, albedo 1 bajo entorno constante `L` da
-        // exactamente `L`, que es el criterio C1.
-        var color = base.rgb * (light_ambient() + (1.0 - metallic) * ibl_diffuse(n));
+        // **El IBL, difuso y especular, con la energía repartida entre los dos.**
+        // La feature es quien junta el mapa prefiltrado (L2, `engine.light`) con
+        // la tabla `E_ss` (L3, `engine.render`): abajo no puede conocer a la
+        // BRDF, y arriba tiene las dos cosas.
+        //
+        // `f0*A + B` es la aproximación de entorno dividido de Karis, la misma
+        // tabla que ya usa el directo. Reusarla —en vez de una segunda LUT— es
+        // lo que hace que el horno blanco de la Fase 10 siga arbitrando esto.
+        let f0_ibl = mix(vec3f(0.04), base.rgb, metallic);
+        let ab_ibl = pbr_lut(max(dot(n, v), 1e-4), roughness);
+        let spec_ibl = f0_ibl * ab_ibl.x + ab_ibl.y;
+        // El difuso se lleva lo que el especular NO devuelve. Esto es lo que
+        // salda la deuda que dejó declarada el subsistema 35: allí el difuso
+        // repartía `(1 - metallic)` a secas porque restar el Fresnel sin tener
+        // quien devolviera esa energía habría sido perderla. Ahora hay quien la
+        // devuelve, y la suma vuelve a ser exacta — bajo entorno constante `L`,
+        // albedo 1 y metalicidad 0, difuso y especular suman `L·(1−S) + L·S = L`
+        // sea cual sea `S`. Sin esta resta, C1 medía **1,64 %** de exceso.
+        let kd_ibl = (1.0 - metallic) * (vec3f(1.0) - spec_ibl);
+        var color = base.rgb * (light_ambient() + kd_ibl * ibl_diffuse(n));
+        color = color + ibl_prefiltered(n, v, roughness) * spec_ibl;
         // El bucle NO recorre «las luces»: recorre las que le tocan a este
         // fragmento. En modo directo la indirección es la identidad, así que
         // esto es el mismo bucle de la Fase 10 (criterio C3).
@@ -786,7 +807,7 @@ class InstancedMeshFeature(RenderFeature):
         # nada — se dibujaba la escena entera con el entorno apagado, que es
         # exactamente el modo de fallo que costó el subsistema 37.
         if self._ibl is None:
-            self._ibl = IrradianceMap.black(gfx)
+            self._ibl = EnvironmentMap.black(gfx)
         self._pbr_ub = gfx.create_buffer(
             size=16,
             usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
@@ -888,6 +909,12 @@ class InstancedMeshFeature(RenderFeature):
                     type=BindingType.SAMPLER,
                     visibility=ShaderStage.FRAGMENT,
                 ),
+                Binding(
+                    slot=SLOT_IBL + 2,
+                    type=BindingType.TEXTURE_2D,
+                    dimension=ViewDimension.CUBE,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
             )
         )
         self._rebuild_bind_group()
@@ -955,8 +982,9 @@ class InstancedMeshFeature(RenderFeature):
                 self._cluster_offsets,
                 self._cluster_indices,
                 self._cluster_params,
-                self._ibl.texture,
+                self._ibl.irradiance,
                 self._ibl.sampler,
+                self._ibl.specular,
             ),
             label="instanced-mesh",
         )
@@ -1028,11 +1056,11 @@ class InstancedMeshFeature(RenderFeature):
         return self._materials
 
     @property
-    def environment(self) -> IrradianceMap:
+    def environment(self) -> EnvironmentMap:
         """El mapa de irradiancia en uso. Nunca es `None`: sin entorno, es negro."""
         return self._ibl
 
-    def set_environment(self, env, *, size: int = 16, env_size: int = 32) -> IrradianceMap:
+    def set_environment(self, env, *, size: int = 16, env_size: int = 32) -> EnvironmentMap:
         """Convoluciona `env` y lo instala como iluminación de entorno difusa.
 
         `env` es el entorno crudo como `(6, n, n, 3)` en numpy —convención de
@@ -1044,11 +1072,11 @@ class InstancedMeshFeature(RenderFeature):
         al vuelo, lo que cambia es qué `IrradianceMap` ya cocinado instala.
         """
         if env is None:
-            self._ibl = IrradianceMap.black(self._gfx)
-        elif isinstance(env, IrradianceMap):
+            self._ibl = EnvironmentMap.black(self._gfx)
+        elif isinstance(env, EnvironmentMap):
             self._ibl = env
         else:
-            self._ibl = IrradianceMap(self._gfx, env, size=size, env_size=env_size)
+            self._ibl = EnvironmentMap(self._gfx, env, size=size, env_size=env_size)
         # El bind group referencia la textura vieja, así que sin esto el cambio
         # no se ve y no falla nada: se sigue dibujando con el entorno anterior.
         # `getattr` y no `is not None`: con `__slots__`, el slot que `build`

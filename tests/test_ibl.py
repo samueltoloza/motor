@@ -1,6 +1,6 @@
-"""Banco del subsistema 35 de la Fase 12 — iluminación por imagen, difusa.
+"""Banco de los subsistemas 35 y 36 de la Fase 12 — iluminación por imagen.
 
-Lo que hace falsable a este subsistema es que tiene **respuesta analítica**: la
+Lo que hace falsables a estos subsistemas es que tienen **respuesta analítica**: la
 irradiancia de un entorno de radiancia constante `L` vale exactamente `π·L`, y
 la radiancia que sale de un lambertiano de albedo 1 bajo ella vale exactamente
 `L`. No hay valor de referencia guardado en un fichero ni imagen dorada; hay una
@@ -14,12 +14,15 @@ import pytest
 
 from engine.light.ibl import (
     FACES,
-    IrradianceMap,
+    EnvironmentMap,
     constant_env,
     cube_directions,
     cube_solid_angles,
+    ggx_prefilter,
     irradiance_cube,
+    prefiltered_chain,
     wgsl_ibl,
+    wgsl_ibl_specular,
 )
 
 ANCHO, ALTO = 256, 256
@@ -322,8 +325,222 @@ class TestMapaEnGpu:
             headless=False,
         )
         try:
-            mapa = IrradianceMap.black(engine.gfx)
+            mapa = EnvironmentMap.black(engine.gfx)
             assert mapa.size == 1
-            assert mapa.texture.array_layers == FACES
+            assert mapa.irradiance.array_layers == FACES
         finally:
             engine.close()
+
+
+def alto_contraste(size: int = 64, ratio: float = 10.0) -> np.ndarray:
+    """El entorno declarado de C2: media esfera a 10:1.
+
+    El panel lo impuso midiendo: con entorno **constante** el sabotaje de C2
+    separa **0,00 %** —cualquier filtrado de algo uniforme da lo mismo— y con
+    gradiente suave, **0,41 %**, por debajo del umbral del 2 %. Sin un salto
+    brusco el criterio no arbitra nada.
+    """
+    env = np.full((FACES, size, size, 3), 1.0 / ratio, dtype=np.float32)
+    env[2] = 1.0  # la cara +Y, o sea el cielo
+    return env
+
+
+class TestC2Convolucion:
+    """**C2, primera mitad.** El prefiltrado a rugosidad 1 converge al difuso.
+
+    **Se mide en CPU y se dice por qué**: la RHI sabe leer una textura, pero no
+    un nivel de mip concreto de ella (`read_texture` toma el nivel 0), así que
+    comparar el último mip especular contra el mapa de irradiancia *desde la
+    GPU* exigiría ampliar la RHI. Queda declarado como deuda del subsistema 36,
+    no recortado en silencio. Lo que sí se comprueba en GPU es la otra mitad: que
+    el shader **elige** el nivel por rugosidad, que es lo que la integración
+    puede romper.
+
+    La convergencia no es una aproximación afortunada, es una identidad: `D_GGX`
+    con α = 1 vale 1/π para todo ángulo —relación máximo/mínimo **1,000**
+    medida—, así que el peso del prefiltrado se queda en `cos·dω`, el núcleo del
+    coseno. Por eso el umbral puede ser estrecho.
+    """
+
+    def test_la_rugosidad_maxima_da_el_difuso(self) -> None:
+        env = alto_contraste()
+        spec = ggx_prefilter(env, roughness=1.0, size=8, env_size=32)
+        dif = irradiance_cube(env, size=8, env_size=32) / math.pi
+        error = float((np.abs(spec - dif) / np.maximum(dif, 1e-6)).max())
+        assert error < 0.02, f"peor error {error:.4%} sobre el umbral del 2 %"
+
+    def test_el_sabotaje_del_mip_cero_separa(self) -> None:
+        """Sin esto, el 2 % de arriba sería un umbral sin nada que arbitrar."""
+        env = alto_contraste()
+        dif = irradiance_cube(env, size=8, env_size=32) / math.pi
+        crudo = prefiltered_chain(env, size=8, mips=2, env_size=32)[0]
+        error = float((np.abs(crudo - dif) / np.maximum(dif, 1e-6)).max())
+        assert error > 0.20, f"el mip 0 solo separa {error:.2%}: el criterio no arbitraría"
+
+    def test_la_rugosidad_cero_es_el_entorno_sin_filtrar(self) -> None:
+        """La otra mitad del enunciado de C2, y aquí es **exacta**.
+
+        El nivel 0 no se integra: se remuestrea y se copia. Con rugosidad 0 el
+        lóbulo GGX es una delta que una rejilla de 64 téxeles por cara no
+        resuelve, así que integrarlo daría un reflejo emborronado justo donde el
+        criterio pide fidelidad.
+        """
+        env = alto_contraste(size=64)
+        nivel0 = prefiltered_chain(env, size=32, mips=3, env_size=64)[0]
+        esperado = env.reshape(FACES, 32, 2, 32, 2, 3).mean(axis=(2, 4))
+        assert float(np.abs(nivel0 - esperado).max()) < 1e-6
+
+    def test_el_entorno_constante_sobrevive_a_cualquier_rugosidad(self) -> None:
+        """La normalización del lóbulo. Sin ella el brillo dependería del nivel
+        de mip y un objeto cambiaría de exposición al pulir su material."""
+        env = constant_env(32, 0.7)
+        for r in (0.2, 0.5, 1.0):
+            p = ggx_prefilter(env, roughness=r, size=4, env_size=16)
+            assert abs(float(p.mean()) - 0.7) / 0.7 < 0.002, f"rugosidad {r}: {p.mean()}"
+
+    def test_la_cadena_tiene_un_nivel_por_mip(self) -> None:
+        niveles = prefiltered_chain(alto_contraste(), size=16, mips=4, env_size=32)
+        assert [n.shape[1] for n in niveles] == [16, 8, 4, 2]
+
+
+class TestWgslEspecular:
+    def test_declara_el_cubo_y_usa_la_rugosidad(self) -> None:
+        src = wgsl_ibl_specular(group=0, binding=9)
+        assert "@binding(9)" in src and "texture_cube<f32>" in src
+        assert "roughness" in src and "reflect(-v, n)" in src
+
+    def test_el_sabotaje_fija_el_nivel_cero(self) -> None:
+        src = wgsl_ibl_specular(always_mip0=True)
+        assert "clamp(roughness" not in src
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestC2Render:
+    """**C2, segunda mitad.** El shader elige el nivel POR rugosidad.
+
+    Es lo que la integración puede romper sin que la matemática se entere: un
+    `lod` mal escalado, una textura sin mips, o el sabotaje declarado del
+    diseño —muestrear siempre el nivel 0— dan todos el mismo resultado que un
+    prefiltrado perfecto que nadie usa.
+    """
+
+    def _esfera(self, roughness: float, *, always_mip0: bool = False) -> np.ndarray:
+        import engine.render.instanced as inst
+        from engine.core import EngineConfig, GcPolicy, RunMode
+        from engine.ecs import component, f32
+        from engine.light import LightSet
+        from engine.platform import WindowConfig
+        from engine.render import (
+            InstancedMeshFeature,
+            OffscreenTarget,
+            PbrParams,
+            look_at,
+            perspective,
+            sphere_mesh,
+        )
+        from engine.render.passes import RenderDestination
+        from engine.rhi import ColorAttachment, DepthAttachment, TextureFormat, TextureUsage
+        from engine.runtime import Engine
+
+        @component
+        class Pos:
+            xyz: tuple[f32, 3]
+
+        engine = Engine(
+            EngineConfig(app_name="c2", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+            window_config=WindowConfig(title="c2", width=ANCHO, height=ALTO),
+            headless=False,
+        )
+        shader_previo = inst.SHADER
+        if always_mip0:
+            inst.SHADER = inst._shader(ibl_always_mip0=True)
+        try:
+            target = OffscreenTarget(
+                engine.gfx, width=ANCHO, height=ALTO, format=TextureFormat.RGBA16_FLOAT
+            )
+            depth = engine.gfx.create_texture(
+                width=ANCHO,
+                height=ALTO,
+                format=TextureFormat.DEPTH32_FLOAT,
+                usage=TextureUsage.RENDER_TARGET,
+                label="c2-depth",
+            )
+            escena = InstancedMeshFeature(
+                engine.gfx, sphere_mesh(64, 32), Pos, lights=LightSet(ambient=(0.0, 0.0, 0.0))
+            )
+            escena.set_environment(alto_contraste(64), size=16, env_size=32)
+            ojo = np.array([0.0, 0.0, 3.2], dtype=np.float32)
+            vista = look_at(ojo, np.zeros(3, np.float32), np.array([0, 1, 0], np.float32))
+            escena.set_camera(
+                vista @ perspective(math.radians(45.0), 1.0, 0.1, 100.0), eye=ojo, view=vista
+            )
+            # **Metal puro**: sin difuso, lo único que se ve es el reflejo del
+            # entorno. Con un dieléctrico, el difuso —que no depende de la
+            # rugosidad— dominaría y taparía justo lo que este banco mide.
+            escena.set_pbr(PbrParams(metallic=1.0, roughness=roughness), eye=ojo)
+            engine.start(scene=lambda w: w.spawn_batch(1, Pos(xyz=np.zeros((1, 3), np.float32))))
+            escena.build(
+                engine.world,
+                RenderDestination(
+                    color_formats=(TextureFormat.RGBA16_FLOAT,),
+                    depth=TextureFormat.DEPTH32_FLOAT,
+                    width=ANCHO,
+                    height=ALTO,
+                ),
+            )
+            for _ in range(2):
+                frame = engine.gfx.begin_frame()
+                escena.extract(frame)
+                rp = frame.render_pass(
+                    colors=(ColorAttachment(target=target.texture, clear_value=(0, 0, 0, 1)),),
+                    depth=DepthAttachment(texture=depth, clear_value=1.0),
+                    label="c2",
+                )
+                escena.render(rp)
+                rp.end()
+                frame.finish()
+            imagen = np.asarray(target.read(), dtype=np.float32).copy()
+        finally:
+            inst.SHADER = shader_previo
+            engine.close()
+        return imagen
+
+    @staticmethod
+    def _contraste(imagen: np.ndarray) -> tuple[float, int]:
+        """Dispersión del reflejo sobre la esfera, y cuántos píxeles la forman.
+
+        La **media** no sirve para esta comparación: el prefiltrado conserva la
+        energía, así que pulida y rugosa tienen medias parecidas por diseño. Lo
+        que cambia es cuánto varía el reflejo de un píxel a otro — un espejo
+        copia el salto 10:1 del entorno, y una superficie rugosa lo promedia.
+        """
+        rojo = imagen[:, :, 0]
+        mascara = rojo > 1e-3
+        return float(rojo[mascara].std()), int(mascara.sum())
+
+    def test_la_rugosidad_cambia_el_reflejo(self, capsys) -> None:
+        pulida, n0 = self._contraste(self._esfera(0.0))
+        rugosa, n1 = self._contraste(self._esfera(1.0))
+        sabotaje, _ = self._contraste(self._esfera(1.0, always_mip0=True))
+        with capsys.disabled():
+            print(
+                f"\nC2 - esfera metalica, entorno de alto contraste 10:1\n"
+                f"  dispersion del reflejo sobre {n0} pixeles de esfera:\n"
+                f"    rugosidad 0 (espejo): {pulida:.5f}\n"
+                f"    rugosidad 1 (difusa): {rugosa:.5f}"
+                f"  -> {pulida / max(rugosa, 1e-9):.2f}x menos\n"
+                f"    SABOTAJE (siempre mip 0) a rugosidad 1: {sabotaje:.5f}"
+            )
+        assert n0 > ANCHO * ALTO * 0.05 and n1 > ANCHO * ALTO * 0.05
+        # Un espejo copia el salto del entorno; una superficie rugosa lo
+        # promedia. Si el `lod` no se moviera con la rugosidad, estas dos
+        # dispersiones serían la misma.
+        assert pulida > 2.0 * rugosa, (
+            f"pulida {pulida:.5f} contra rugosa {rugosa:.5f}: el nivel no depende de la rugosidad"
+        )
+        # Y el sabotaje declarado del diseño: con el mip 0 forzado, la esfera
+        # rugosa vuelve a comportarse como el espejo.
+        assert sabotaje > 2.0 * rugosa, (
+            f"el sabotaje da {sabotaje:.5f} y la rugosa {rugosa:.5f}: no se distinguen"
+        )
