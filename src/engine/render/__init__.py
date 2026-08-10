@@ -39,6 +39,7 @@ from engine.render.pbr import (
     PbrParams,
     wgsl_pbr,
 )
+from engine.render.point_shadow import PointShadowFeature, PointShadowMap
 from engine.render.post import (
     CURVA_ACES,
     CURVA_REINHARD,
@@ -118,6 +119,8 @@ __all__ = [
     "ParticleFeature",
     "PassSequence",
     "PbrParams",
+    "PointShadowFeature",
+    "PointShadowMap",
     "RenderDestination",
     "RenderFeature",
     "RenderStage",

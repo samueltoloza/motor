@@ -20,6 +20,7 @@ from engine.render.feature import RenderFeature
 from engine.render.materials import MAX_SIZE_CLASSES, MaterialTable
 from engine.render.passes import RenderDestination
 from engine.render.pbr import WGSL_BRDF, WGSL_SAMPLING, BrdfLut, PbrParams, wgsl_pbr
+from engine.render.point_shadow import PointShadowMap, wgsl_point_shadow
 from engine.render.shadow import ShadowMap, shadow_wgsl
 from engine.render.vertex import (
     BASE_LAYOUT,
@@ -43,7 +44,9 @@ from engine.rhi import (
     RenderPass,
     SamplerDesc,
     ShaderStage,
+    TextureFormat,
     TextureSampleType,
+    TextureUsage,
     TextureViewDesc,
     ViewDimension,
 )
@@ -80,6 +83,14 @@ SLOT_CLUSTERS = SLOT_PBR + 4
 #: los dos mapas: los dos son cubos con CLAMP en las tres coordenadas, y dos
 #: samplers idénticos serían dos sitios donde arreglar la misma costura.
 SLOT_IBL = SLOT_CLUSTERS + 3
+#: Los tres de la sombra de punto (subsistema 39): uniforme, atlas de seis caras
+#: y muestreador de comparación. Como todo lo demás, existen SIEMPRE; apagados,
+#: el uniforme lleva `enabled = 0` y el factor sale 1 sin leer la textura.
+SLOT_POINT_SHADOW = SLOT_IBL + 3
+
+#: El uniforme de la sombra de punto cuando no hay ninguna: todo ceros, y con
+#: `enabled` (el índice 126) a cero el factor sale 1 sin leer la textura.
+_POINT_SHADOW_APAGADA = np.zeros(128, dtype=np.float32)
 
 
 def default_light_set() -> LightSet:
@@ -114,6 +125,7 @@ def _shader(
     clustered: bool = False,
     divide_ibl_by_pi: bool = True,
     ibl_always_mip0: bool = False,
+    point_faces_closed: bool = True,
 ) -> str:
     bindings = "\n".join(
         f"@group(0) @binding({3 + i}) var albedo{i}: texture_2d_array<f32>;"
@@ -144,7 +156,9 @@ def _shader(
     # Los bindings de sombra existen SIEMPRE, y con `enabled=0` el factor vale
     # 1: un pipeline y un layout, no dos caminos de shader que diverjan. El mapa
     # de relleno es de 1×1, así que el coste de tenerlo apagado es un téxel.
-    sombra = shadow_wgsl(group=0, binding=SLOT_SHADOW)
+    sombra = shadow_wgsl(group=0, binding=SLOT_SHADOW) + wgsl_point_shadow(
+        group=0, binding=SLOT_POINT_SHADOW, faces_closed=point_faces_closed
+    )
     # La geometría de instancia la emite el LAYOUT, no una constante: es lo que
     # garantiza que el shader declare exactamente los streams que el pipeline
     # enlaza. Ver `engine.render.vertex.InstanceLayout`.
@@ -246,7 +260,10 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
     // extremo opuesto del tronco, o sea sombra nítida a lo lejos y borrosa de
     // cerca, que se lee como «el sesgo está mal» y no como una w invertida.
     let view_z = 1.0 / in.clip.w;
-    let sombra_f = shadow_factor(in.world, n, view_z);
+    // Las dos sombras se multiplican: la direccional y la de punto tapan la
+    // misma luz directa. Sumarlas o quedarse con la menor daría una caja
+    // cerrada iluminada por la sombra que NO la tapa.
+    let sombra_f = shadow_factor(in.world, n, view_z) * point_shadow_factor(in.world, n);
     if (pbr_params.enabled > 0.5) {{
         // El material manda sobre la escena, y la escena es el respaldo. Es la
         // misma instancia y el mismo draw: dos materiales con rugosidades
@@ -554,6 +571,8 @@ class InstancedMeshFeature(RenderFeature):
         "_pbr_ub",
         "_pick_entities",
         "_pipeline",
+        "_point_dummy",
+        "_point_ub",
         "_position_component",
         "_rotation_component",
         "_scale_component",
@@ -564,6 +583,7 @@ class InstancedMeshFeature(RenderFeature):
         "lights",
         "mesh_uploads",
         "pbr",
+        "point_shadow",
         "shadow",
         "tables",
     )
@@ -581,6 +601,7 @@ class InstancedMeshFeature(RenderFeature):
         lights: LightSet | None = None,
         shadow: ShadowMap | None = None,
         clusters: ClusterGrid | None = None,
+        point_shadow: PointShadowMap | None = None,
         pick_entities: bool = False,
     ) -> None:
         """``meshes`` es una malla suelta o una secuencia de ``MeshGroup``.
@@ -641,6 +662,9 @@ class InstancedMeshFeature(RenderFeature):
         # **El IBL (subsistema 35).** `None` hasta que haya `gfx` con el que
         # crear el cubo negro; `set_environment` lo sustituye por el bueno.
         self._ibl = None
+        # **La sombra de punto (subsistema 39).** `None` es «apagada», y el
+        # uniforme se sube igual con `enabled = 0`: un layout, no dos.
+        self.point_shadow = point_shadow
         # Sin sombra, un mapa de 1×1 apagado. Un solo pipeline y un solo layout:
         # dos caminos de shader según haya sombras o no serían dos programas que
         # divergen, y el que menos se ejecuta es el que se rompe sin que nadie
@@ -819,6 +843,21 @@ class InstancedMeshFeature(RenderFeature):
             usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
             label="pbr-params",
         )
+        # 128 floats, esté encendida o no: el layout no depende del estado, que
+        # es lo que evita tener dos pipelines que divergen.
+        self._point_ub = gfx.create_buffer(
+            size=128 * 4,
+            usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
+            label="point-shadow-params",
+        )
+        if self.point_shadow is None:
+            self._point_dummy = gfx.create_texture(
+                width=1,
+                height=1,
+                format=TextureFormat.DEPTH32_FLOAT,
+                usage=TextureUsage.RENDER_TARGET | TextureUsage.SAMPLED,
+                label="point-shadow-apagada",
+            )
         self._shadow_sampler = gfx.create_sampler(
             SamplerDesc(
                 filter=FilterMode.LINEAR,
@@ -921,6 +960,22 @@ class InstancedMeshFeature(RenderFeature):
                     dimension=ViewDimension.CUBE,
                     visibility=ShaderStage.FRAGMENT,
                 ),
+                Binding(
+                    slot=SLOT_POINT_SHADOW,
+                    type=BindingType.UNIFORM_BUFFER,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
+                Binding(
+                    slot=SLOT_POINT_SHADOW + 1,
+                    type=BindingType.TEXTURE_2D,
+                    sample_type=TextureSampleType.DEPTH,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
+                Binding(
+                    slot=SLOT_POINT_SHADOW + 2,
+                    type=BindingType.SAMPLER_COMPARISON,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
             )
         )
         self._rebuild_bind_group()
@@ -991,6 +1046,14 @@ class InstancedMeshFeature(RenderFeature):
                 self._ibl.irradiance,
                 self._ibl.sampler,
                 self._ibl.specular,
+                self._point_ub,
+                (
+                    self.point_shadow.texture
+                    if self.point_shadow is not None
+                    else self._point_dummy,
+                    TextureViewDesc(),
+                ),
+                self._shadow_sampler,
             ),
             label="instanced-mesh",
         )
@@ -1346,6 +1409,15 @@ class InstancedMeshFeature(RenderFeature):
         written += self._despachar_clusters(frame)
         gfx.write_buffer(self._shadow_ub, self.shadow.pack())
         written += int(self.shadow.params.nbytes)
+        # La sombra de punto se sube TAMBIÉN cuando está apagada, con `enabled`
+        # a cero: el uniforme existe en el layout haya luz o no, y dejarlo sin
+        # escribir lo llenaría de basura — matrices sin sentido y un `enabled`
+        # que podría salir distinto de cero.
+        if self.point_shadow is not None:
+            gfx.write_buffer(self._point_ub, self.point_shadow.pack())
+        else:
+            gfx.write_buffer(self._point_ub, _POINT_SHADOW_APAGADA)
+        written += _POINT_SHADOW_APAGADA.nbytes
         if self._pbr_dirty:
             # Los parámetros PBR son de escena y cambian poco: subirlos por
             # frame gastaría un `write_buffer` de 16 B para nada.
