@@ -203,6 +203,21 @@ class RenderPass(ABC):
     def set_index_buffer(self, buffer: Buffer, format: IndexFormat) -> None: ...
 
     @abstractmethod
+    def set_scissor_rect(self, x: int, y: int, width: int, height: int) -> None:
+        """Recorta el pase a un rectángulo, en píxeles del destino.
+
+        Entra en la Fase 12 para el **atlas de cascadas** (subsistema 38), y no
+        es una comodidad: sin recorte, la geometría de una cascada que se sale
+        de su cuadrante en NDC acaba dibujada **en el cuadrante de otra**. La
+        matriz de la cascada la coloca en su sitio, pero no recorta lo que
+        sobra, así que la cascada lejana pisa el mapa de la cercana y la sombra
+        aparece donde no toca sin que nada falle.
+
+        Fuera del atlas es la primitiva estándar de recorte. Sin llamarla, el
+        pase escribe en su destino entero, que es el comportamiento de siempre.
+        """
+
+    @abstractmethod
     def draw(self, vertex_count: int, *, instances: int = 1) -> None: ...
 
     @abstractmethod

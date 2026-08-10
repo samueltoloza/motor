@@ -240,7 +240,13 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
         default: {{}}
     }}
     let n = normalize(in.normal);
-    let sombra_f = shadow_factor(in.world, n);
+    // `1/in.clip.w` y no `in.clip.w`: en el FRAGMENT, `@builtin(position).w` es
+    // el recíproco de la w de clip. Es la misma trampa que costó el subsistema
+    // 37, y aquí se pagaría igual de callada — la cascada elegida sería la del
+    // extremo opuesto del tronco, o sea sombra nítida a lo lejos y borrosa de
+    // cerca, que se lee como «el sesgo está mal» y no como una w invertida.
+    let view_z = 1.0 / in.clip.w;
+    let sombra_f = shadow_factor(in.world, n, view_z);
     if (pbr_params.enabled > 0.5) {{
         // El material manda sobre la escena, y la escena es el respaldo. Es la
         // misma instancia y el mismo draw: dos materiales con rugosidades

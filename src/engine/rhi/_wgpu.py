@@ -337,6 +337,21 @@ class WgpuRenderPass(RenderPass):
         self._native.set_index_buffer(buffer.native, format.value)
         self._frame.calls += 1
 
+    def set_scissor_rect(self, x: int, y: int, width: int, height: int) -> None:
+        # wgpu **aborta el proceso** con un rectángulo de anchura o altura cero
+        # —no lanza, no valida: exit 127—, igual que `bytes_per_row=0` en las
+        # copias. Se comprueba aquí, que es el único sitio donde el error todavía
+        # es una excepción de Python.
+        if width <= 0 or height <= 0:
+            raise RhiValidationError(
+                f"set_scissor_rect({x}, {y}, {width}, {height}): "
+                "anchura y altura han de ser > 0 (un 0 aborta el proceso)"
+            )
+        if x < 0 or y < 0:
+            raise RhiValidationError(f"set_scissor_rect: origen negativo ({x}, {y})")
+        self._native.set_scissor_rect(x, y, width, height)
+        self._frame.calls += 1
+
     def draw(self, vertex_count: int, *, instances: int = 1) -> None:
         self._native.draw(vertex_count, instances)
         self._frame.calls += 1

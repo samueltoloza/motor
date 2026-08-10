@@ -29,6 +29,13 @@ import numpy as np
 
 from engine.ecs import World
 from engine.render.camera import look_to, orthographic
+from engine.render.cascades import (
+    DEFAULT_BLEND,
+    MAX_CASCADES,
+    atlas_grid,
+    atlas_rects,
+    atlas_viewports,
+)
 from engine.render.feature import RenderFeature
 from engine.render.passes import DeclaredPass, RenderDestination, RenderStage
 from engine.render.vertex import BASE_LAYOUT, InstanceLayout, caster_layout
@@ -137,25 +144,68 @@ def shadow_wgsl(*, group: int = 0, binding: int = 0) -> str:
     return f"""
 // --- engine.render.shadow (generado por shadow_wgsl) ---
 struct ShadowParams {{
-    view_proj: mat4x4f,
+    view_proj: array<mat4x4f, {MAX_CASCADES}>,
+    // Rectángulo de cada cascada en el atlas: (u0, v0, u1, v1). Sin él, un
+    // punto que cae fuera del cuadrante de SU cascada lee el cuadrante vecino
+    // en vez de darse por iluminado, y sale una sombra fantasma con la forma
+    // de otra cascada.
+    rect: array<vec4f, {MAX_CASCADES}>,
+    splits: vec4f,
     depth_bias: f32,
     normal_bias: f32,
     enabled: f32,
-    pad: f32,
+    count: f32,
+    blend: f32,
+    pad0: f32,
+    pad1: f32,
+    pad2: f32,
 }}
 @group({group}) @binding({binding}) var<uniform> shadow: ShadowParams;
 @group({group}) @binding({binding + 1}) var shadow_map: texture_depth_2d;
 @group({group}) @binding({binding + 2}) var shadow_cmp: sampler_comparison;
 
-fn shadow_factor(world: vec3f, normal: vec3f) -> f32 {{
-    if (shadow.enabled < 0.5) {{
-        return 1.0;
+// Los cortes se leen con `if` y no con `splits[i]`: indexar un `vec4f` con una
+// variable exige que el compilador lo baje a memoria, y con cuatro cascadas
+// como tope esto es más barato y no depende de ninguna extensión.
+fn shadow_split_at(i: u32) -> f32 {{
+    if (i == 0u) {{ return shadow.splits.x; }}
+    if (i == 1u) {{ return shadow.splits.y; }}
+    if (i == 2u) {{ return shadow.splits.z; }}
+    return shadow.splits.w;
+}}
+
+fn shadow_matrix_at(i: u32) -> mat4x4f {{
+    if (i == 0u) {{ return shadow.view_proj[0]; }}
+    if (i == 1u) {{ return shadow.view_proj[1]; }}
+    if (i == 2u) {{ return shadow.view_proj[2]; }}
+    return shadow.view_proj[3];
+}}
+
+fn shadow_rect_at(i: u32) -> vec4f {{
+    if (i == 0u) {{ return shadow.rect[0]; }}
+    if (i == 1u) {{ return shadow.rect[1]; }}
+    if (i == 2u) {{ return shadow.rect[2]; }}
+    return shadow.rect[3];
+}}
+
+/// La cascada cuyo tramo contiene esa profundidad de vista.
+fn shadow_cascade_of(view_z: f32) -> u32 {{
+    let n = u32(shadow.count);
+    for (var i: u32 = 0u; i + 1u < n; i = i + 1u) {{
+        if (view_z <= shadow_split_at(i)) {{
+            return i;
+        }}
     }}
+    return n - 1u;
+}}
+
+/// Consulta una cascada concreta. 1 = iluminado.
+fn shadow_sample_cascade(index: u32, world: vec3f, normal: vec3f) -> f32 {{
     // Sesgo a lo largo de la normal ANTES de proyectar: mueve el punto de
     // muestreo fuera de la superficie en vez de mover su profundidad, que es lo
     // que despega la sombra sobre superficies casi paralelas a la luz.
     let p = world + normal * shadow.normal_bias;
-    let clip = shadow.view_proj * vec4f(p, 1.0);
+    let clip = shadow_matrix_at(index) * vec4f(p, 1.0);
     let ndc = clip.xyz / clip.w;
     if (ndc.z > 1.0 || ndc.z < 0.0) {{
         // Fuera del volumen de la luz: **iluminado**, no en sombra. Devolver 0
@@ -164,10 +214,39 @@ fn shadow_factor(world: vec3f, normal: vec3f) -> f32 {{
         return 1.0;
     }}
     let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {{
+    let r = shadow_rect_at(index);
+    if (uv.x < r.x || uv.x > r.z || uv.y < r.y || uv.y > r.w) {{
         return 1.0;
     }}
     return textureSampleCompare(shadow_map, shadow_cmp, uv, ndc.z - shadow.depth_bias);
+}}
+
+fn shadow_factor(world: vec3f, normal: vec3f, view_z: f32) -> f32 {{
+    if (shadow.enabled < 0.5) {{
+        return 1.0;
+    }}
+    let c = shadow_cascade_of(view_z);
+    let f = shadow_sample_cascade(c, world, normal);
+    let n = u32(shadow.count);
+    if (c + 1u >= n) {{
+        return f;
+    }}
+    // **La banda de mezcla, que es lo que mide C5.** Cerca del corte se consulta
+    // también la cascada siguiente y se interpola. La costura no la produce un
+    // hueco entre cascadas —no lo hay, los tramos se tocan— sino el SALTO de
+    // mapa: dos mapas distintos redondean el mismo punto a téxeles distintos, y
+    // esa diferencia aparece de golpe en una línea recta que cruza la pantalla.
+    // Con `blend = 0` el salto vuelve, y ese es el sabotaje declarado.
+    let corte = shadow_split_at(c);
+    let ancho = corte * shadow.blend;
+    if (ancho <= 0.0) {{
+        return f;
+    }}
+    let t = clamp((view_z - (corte - ancho)) / ancho, 0.0, 1.0);
+    if (t <= 0.0) {{
+        return f;
+    }}
+    return mix(f, shadow_sample_cascade(c + 1u, world, normal), t);
 }}
 """
 
@@ -181,7 +260,20 @@ class ShadowMap:
     otro es una sombra desplazada que no lanza nada.
     """
 
-    __slots__ = ("depth_bias", "enabled", "normal_bias", "params", "size", "texture", "view_proj")
+    __slots__ = (
+        "blend",
+        "cascades",
+        "depth_bias",
+        "enabled",
+        "normal_bias",
+        "params",
+        "rects",
+        "size",
+        "splits",
+        "texture",
+        "view_projs",
+        "viewports",
+    )
 
     def __init__(
         self,
@@ -190,28 +282,81 @@ class ShadowMap:
         size: int = DEFAULT_SHADOW_SIZE,
         depth_bias: float = DEFAULT_DEPTH_BIAS,
         normal_bias: float = DEFAULT_NORMAL_BIAS,
+        cascades: int = 1,
+        blend: float = DEFAULT_BLEND,
     ) -> None:
+        if cascades < 1 or cascades > MAX_CASCADES:
+            raise ValueError(f"cascades={cascades}: entre 1 y {MAX_CASCADES}")
         self.size = int(size)
+        self.cascades = int(cascades)
         self.depth_bias = float(depth_bias)
         self.normal_bias = float(normal_bias)
+        self.blend = float(blend)
         self.enabled = True
-        self.view_proj = np.eye(4, dtype=np.float32)
-        # 20 floats: la matriz (16) más los tres parámetros y su relleno.
-        self.params = np.zeros(20, dtype=np.float32)
+        self.view_projs = np.stack([np.eye(4, dtype=np.float32)] * MAX_CASCADES)
+        self.rects = np.zeros((MAX_CASCADES, 4), dtype=np.float32)
+        self.rects[: self.cascades] = atlas_rects(self.cascades)
+        self.viewports = atlas_viewports(self.cascades, self.size)
+        # Con una sola cascada el corte es +infinito: nunca se sale de ella, que
+        # es exactamente el comportamiento de la Fase 10.
+        self.splits = np.full(MAX_CASCADES, np.inf, dtype=np.float32)
+        # 92 floats: 4 matrices (64), 4 rectángulos (16), los cortes (4) y los
+        # dos bloques de parámetros (8).
+        self.params = np.zeros(92, dtype=np.float32)
+        cols, rows = atlas_grid(self.cascades)
+        # **El atlas es UNA textura, no un array de capas.** Así las cascadas se
+        # dibujan en un solo pase y la feature sigue declarando un pase, que es
+        # lo que el orquestador de etapas sabe verificar.
         self.texture = gfx.create_texture(
-            width=self.size,
-            height=self.size,
+            width=self.size * cols,
+            height=self.size * rows,
             format=TextureFormat.DEPTH32_FLOAT,
-            usage=TextureUsage.RENDER_TARGET | TextureUsage.SAMPLED,
-            label=f"shadow-{self.size}",
+            # COPY_SRC para poder leer el atlas y comprobar que cada cascada
+            # aterrizó en SU cuadrante. Sin eso, un scissor mal puesto o una Y
+            # invertida solo se ven como una sombra en otro sitio.
+            usage=TextureUsage.RENDER_TARGET | TextureUsage.SAMPLED | TextureUsage.COPY_SRC,
+            label=f"shadow-{self.size}x{self.cascades}",
         )
 
+    @property
+    def view_proj(self) -> np.ndarray:
+        """La matriz de la cascada 0. Es la API de la Fase 10 y sigue viva.
+
+        Con una sola cascada —el caso por defecto— «la matriz de la sombra» y
+        «la matriz de la cascada 0» son lo mismo, y los bancos de la Fase 10 la
+        asignan directamente.
+        """
+        return self.view_projs[0]
+
+    @view_proj.setter
+    def view_proj(self, m) -> None:
+        self.view_projs[0] = np.asarray(m, dtype=np.float32).reshape(4, 4)
+
+    def set_cascades(self, view_projs: np.ndarray, splits: np.ndarray) -> None:
+        """Instala las matrices y los cortes que `cascade_view_projs` calculó."""
+        n = len(view_projs)
+        if n != self.cascades:
+            raise ValueError(f"{n} matrices para un mapa de {self.cascades} cascadas")
+        self.view_projs[:n] = view_projs
+        self.splits[:n] = splits
+        # Los cortes que sobran se quedan en infinito: `shadow_cascade_of` para
+        # en `count`, pero un valor basura ahí sería una bomba si mañana alguien
+        # sube el número de cascadas sin recalcular.
+        self.splits[n:] = np.inf
+
     def pack(self) -> np.ndarray:
-        """Empaqueta matriz y sesgos en el buffer que lee el shader de escena."""
-        self.params[:16] = self.view_proj.reshape(16)
-        self.params[16] = self.depth_bias
-        self.params[17] = self.normal_bias
-        self.params[18] = 1.0 if self.enabled else 0.0
+        """Empaqueta matrices, rectángulos, cortes y sesgos para el shader."""
+        self.params[:64] = self.view_projs.reshape(64)
+        self.params[64:80] = self.rects.reshape(16)
+        # `inf` en un uniforme es legal pero se compara mal en algunos
+        # controladores; un finito enorme hace exactamente lo mismo y es
+        # comparable en todas partes.
+        self.params[80:84] = np.where(np.isfinite(self.splits), self.splits, 3.4e38)
+        self.params[84] = self.depth_bias
+        self.params[85] = self.normal_bias
+        self.params[86] = 1.0 if self.enabled else 0.0
+        self.params[87] = float(self.cascades)
+        self.params[88] = self.blend
         return self.params
 
 
@@ -242,44 +387,56 @@ class ShadowMapFeature(RenderFeature):
     stage = RenderStage.PRE_SCENE
     pass_label = "shadow"
 
-    __slots__ = ("_bind_group", "_caster", "_gfx", "_layout", "_pipeline", "_ub", "draws", "map")
+    __slots__ = ("_bind_groups", "_caster", "_gfx", "_layout", "_pipeline", "_ubs", "draws", "map")
 
     def __init__(self, gfx, caster, shadow_map: ShadowMap) -> None:
         self._gfx = gfx
         self._caster = caster
         self.map = shadow_map
         self._pipeline = None
-        self._bind_group = None
+        self._bind_groups = ()
         self._layout = None
-        self._ub = None
+        self._ubs = ()
         self.draws = 0
 
     def own_destination(self, width: int, height: int) -> RenderDestination:
         # Sin color: el pase escribe profundidad y nada más. El tamaño es el del
-        # mapa, no el del framebuffer — de ahí que el destino lo declare la
-        # feature y no lo invente el Engine.
+        # ATLAS, no el del framebuffer ni el de una cascada — de ahí que el
+        # destino lo declare la feature y no lo invente el Engine.
+        cols, rows = atlas_grid(self.map.cascades)
         return RenderDestination(
             color_formats=(),
             depth=TextureFormat.DEPTH32_FLOAT,
-            width=self.map.size,
-            height=self.map.size,
+            width=self.map.size * cols,
+            height=self.map.size * rows,
         )
 
     def build(self, world: World, destination: RenderDestination) -> None:
         gfx = self._gfx
         if destination.color_formats:
             raise ValueError("el pase de sombra no escribe color; su destino no debe declararlo")
-        self._ub = gfx.create_buffer(
-            size=64,  # una mat4x4f
-            usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
-            label="shadow-cam",
-        )
+        # **Un buffer por cascada, no uno con offsets dinámicos.** Cada cascada
+        # se dibuja con su propia matriz dentro del MISMO pase, así que sus
+        # uniformes tienen que coexistir; un solo buffer reescrito entre draws
+        # daría a todas la última matriz, y el atlas saldría con cuatro copias
+        # del mismo tramo sin que nada falle.
+        self._ubs = [
+            gfx.create_buffer(
+                size=64,  # una mat4x4f
+                usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
+                label=f"shadow-cam-{i}",
+            )
+            for i in range(self.map.cascades)
+        ]
         self._layout = BindGroupLayoutDesc(
             bindings=(
                 Binding(slot=0, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.VERTEX),
             )
         )
-        self._bind_group = gfx.create_bind_group(self._layout, (self._ub,), label="shadow-cam")
+        self._bind_groups = [
+            gfx.create_bind_group(self._layout, (ub,), label=f"shadow-cam-{i}")
+            for i, ub in enumerate(self._ubs)
+        ]
         # El layout sale del CASTER, no de una constante: es la geometría que él
         # va a enlazar en `draw_geometry`, y declarar otra aquí sería declarar
         # una sombra de otra escena.
@@ -309,13 +466,23 @@ class ShadowMapFeature(RenderFeature):
         )
 
     def extract(self, frame: Frame) -> int:
-        self._gfx.write_buffer(self._ub, self.map.view_proj.reshape(16))
-        return 64
+        for i, ub in enumerate(self._ubs):
+            self._gfx.write_buffer(ub, self.map.view_projs[i].reshape(16))
+        return 64 * len(self._ubs)
 
     def render(self, render_pass: RenderPass) -> None:
         render_pass.set_pipeline(self._pipeline)
-        render_pass.set_bind_group(0, self._bind_group)
-        self.draws = self._caster.draw_geometry(render_pass)
+        self.draws = 0
+        for i, bind_group in enumerate(self._bind_groups):
+            # **El scissor no es opcional.** La matriz de la cascada la coloca
+            # en su cuadrante, pero lo que se sale del cuadrante en NDC no
+            # desaparece: cae dentro del atlas, o sea encima de OTRA cascada. Sin
+            # este recorte la cascada lejana pisa el mapa de la cercana y la
+            # sombra aparece donde no toca, sin que nada falle.
+            x, y, w, h = (int(v) for v in self.map.viewports[i])
+            render_pass.set_scissor_rect(x, y, w, h)
+            render_pass.set_bind_group(0, bind_group)
+            self.draws += self._caster.draw_geometry(render_pass)
 
 
 __all__ = [
