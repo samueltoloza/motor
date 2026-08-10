@@ -465,3 +465,227 @@ class TestAtlasEnGpu:
             e4.close()
         distintos = int((np.abs(una - cuatro).max(axis=2) > 1e-6).sum())
         assert distintos > 100, f"solo {distintos} píxeles cambian: las cascadas no llegan"
+
+
+# --- C5: la costura entre cascadas -------------------------------------------
+
+C5_ANCHO, C5_ALTO = 320, 240
+C5_NEAR, C5_FAR = 0.5, 200.0
+C5_LUZ = (-0.30, -0.35, -0.89)  # rasante: maximiza el error de profundidad por texel
+C5_OJO = np.array([0.0, 12.0, 0.0], dtype=np.float32)
+C5_FWD = np.array([0.0, -0.5736, -0.8192], dtype=np.float32)
+C5_FOV = math.radians(55.0)
+C5_MAPA = 256
+
+
+def _filas_de_frontera(cortes) -> list[int]:
+    """Fila de pantalla donde el suelo alcanza cada corte de cascada.
+
+    Se recorre **de abajo arriba**: en una camara que mira al suelo, la fila 0
+    es lo mas LEJANO. Al reves, la busqueda encuentra siempre la fila 0 y las
+    tres fronteras salen en el mismo sitio, que fue literalmente el primer
+    resultado de este banco antes de mirarlo con cuidado.
+    """
+    f = C5_FWD / np.linalg.norm(C5_FWD)
+    r = np.cross(f, np.array([0.0, 1.0, 0.0]))
+    r /= np.linalg.norm(r)
+    u = np.cross(r, f)
+    half_tan = math.tan(C5_FOV * 0.5)
+    filas = []
+    for corte in cortes:
+        for y in range(C5_ALTO - 1, -1, -1):
+            d = f + u * ((1.0 - 2.0 * (y + 0.5) / C5_ALTO) * half_tan)
+            if d[1] >= -1e-6:
+                continue
+            p = C5_OJO + d * (-C5_OJO[1] / d[1])
+            if float(np.dot(p - C5_OJO, f)) >= corte:
+                filas.append(y)
+                break
+    return filas
+
+
+def _suelo_con_cascadas(*, blend: float, depth_fixed=None) -> np.ndarray:
+    """Un suelo plano y NADA mas, bajo luz rasante y cuatro cascadas.
+
+    Sin oclusores a proposito: C5 mide sobre **superficie plana continua**, y un
+    borde de sombra dentro del encuadre daria saltos de luminancia legitimos que
+    tapan el que se busca. Con solo el suelo, cualquier salto es artefacto.
+    """
+    from engine.core import EngineConfig, GcPolicy, RunMode
+    from engine.light import Light, LightKind
+    from engine.platform import WindowConfig
+    from engine.render import (
+        InstancedMeshFeature,
+        MeshGroup,
+        ShadowMap,
+        ShadowMapFeature,
+        TonemapFeature,
+        look_to,
+        perspective,
+    )
+    from engine.runtime import Engine
+
+    engine = Engine(
+        EngineConfig(app_name="c5", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+        window_config=WindowConfig(title="c5", width=C5_ANCHO, height=C5_ALTO),
+        headless=False,
+        scene_hdr=True,
+        scene_clear=(0.0, 0.0, 0.0, 1.0),
+    )
+    try:
+        mapa = ShadowMap(engine.gfx, size=C5_MAPA, cascades=4, blend=blend, normal_bias=0.0)
+        mats, splits = cascade_view_projs(
+            C5_LUZ,
+            eye=C5_OJO,
+            forward=C5_FWD,
+            up=(0.0, 1.0, 0.0),
+            fov_y=C5_FOV,
+            aspect=C5_ANCHO / C5_ALTO,
+            near=C5_NEAR,
+            far=C5_FAR,
+            count=4,
+            depth_fixed=depth_fixed,
+        )
+        mapa.set_cascades(mats, splits)
+        escena = InstancedMeshFeature(
+            engine.gfx, [MeshGroup(mesh=_plano(200.0), tag=Suelo)], Pos, shadow=mapa
+        )
+        escena.lights.clear()
+        escena.lights.ambient = (0.0, 0.0, 0.0)
+        escena.lights.add(
+            Light(kind=LightKind.DIRECTIONAL, direction=C5_LUZ, color=(1, 1, 1), intensity=1.0)
+        )
+        vista = look_to(C5_OJO, C5_FWD, np.array([0.0, 1.0, 0.0], dtype=np.float32))
+        escena.set_camera(
+            vista @ perspective(C5_FOV, C5_ANCHO / C5_ALTO, C5_NEAR, C5_FAR),
+            eye=C5_OJO,
+            view=vista,
+        )
+        engine.add_feature(ShadowMapFeature(engine.gfx, escena, mapa))
+        engine.add_feature(escena)
+        engine.add_feature(TonemapFeature(engine.gfx, engine.scene_target))
+        engine.start(scene=lambda w: w.spawn(Pos(xyz=(0.0, 0.0, 0.0)), Suelo()))
+        for _ in range(3):
+            engine.step(1 / 60, tick=True)
+        return engine.scene_target.read().astype(np.float64)
+    finally:
+        engine.close()
+
+
+def _niveles_en_frontera(img: np.ndarray) -> tuple[float, float]:
+    """Salto de luminancia en las fronteras y el ruido del resto, en niveles/255.
+
+    El perfil es la **media por fila**: promediar las 320 columnas hunde el
+    moteado del acne —que es aleatorio— y deja el escalon sistematico, que es lo
+    que una costura es. Medir pixel a pixel mediria el moteado.
+    """
+    perfil = img[:, :, 0].mean(axis=1)
+    saltos = np.abs(np.diff(perfil))
+    filas = _filas_de_frontera(cascade_splits(C5_NEAR, C5_FAR, 4))
+    cerca = set()
+    for f in filas:
+        cerca.update(k for k in range(f - 2, f + 2) if 0 <= k < len(saltos))
+    resto = [s for k, s in enumerate(saltos) if k not in cerca]
+    en_frontera = max((saltos[k] for k in cerca), default=0.0)
+    return float(en_frontera) * 255.0, float(np.percentile(resto, 99)) * 255.0
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestC5:
+    """**Criterio C5 de la Fase 12.** Las cascadas no tienen costura.
+
+    Salto de luminancia <= **2 niveles de 255** en la frontera, sobre superficie
+    plana continua, con el ruido del propio camino sano publicado.
+
+    **Por que la escena es esta y no otra, medido.** La primera version —suelo
+    con oclusores y el mapa de 1024— daba **0,0 niveles con banda de mezcla y
+    0,0 sin ella**: los dos brazos en cero, o sea un criterio que aprobaria
+    igual un sistema roto. La causa no era el banco: es que esta implementacion
+    **es inmune al acne diferencial por construccion**. El sesgo se aplica en el
+    espacio normalizado de la caja de luz, y como la caja mide `2*radio*margen`
+    mientras el texel mide `2*radio/size`, su cociente vale `1/(size*margen)`
+    —**independiente del radio**—, asi que las cuatro cascadas tienen el mismo
+    sesgo efectivo y no hay escalon que ver.
+
+    Lo que hace medible al criterio es **romper esa invariante**: con la caja de
+    profundidad fija, el sesgo efectivo va de 2,767e-04 a 3,615e-03 entre la
+    primera cascada y la cuarta —13x—, la lejana cria acne mientras la cercana
+    esta limpia, y la frontera se convierte en un escalon. Ese es el sabotaje.
+    """
+
+    UMBRAL = 2.0
+
+    def test_el_camino_sano_no_tiene_costura(self, capsys) -> None:
+        frontera, ruido = _niveles_en_frontera(_suelo_con_cascadas(blend=DEFAULT_BLEND))
+        with capsys.disabled():
+            print(
+                f"\nC5 - suelo plano, 4 cascadas, mapa {C5_MAPA}, luz rasante\n"
+                f"  salto en la frontera: {frontera:.3f} niveles de 255 (umbral {self.UMBRAL})\n"
+                f"  ruido del propio camino sano (p99 fuera de la frontera): {ruido:.3f} niveles"
+            )
+        assert frontera <= self.UMBRAL, f"{frontera:.3f} niveles en la frontera"
+
+    def test_romper_la_invariante_sin_mezcla_si_deja_costura(self, capsys) -> None:
+        """El sabotaje, sin el cual el umbral de 2 niveles no arbitraria nada."""
+        roto, _ = _niveles_en_frontera(_suelo_con_cascadas(blend=0.0, depth_fixed=400.0))
+        sano, _ = _niveles_en_frontera(_suelo_con_cascadas(blend=DEFAULT_BLEND))
+        with capsys.disabled():
+            print(
+                f"\nC5/sabotaje - caja de profundidad FIJA y sin banda de mezcla\n"
+                f"  salto en la frontera: {roto:.3f} niveles (camino sano: {sano:.3f})\n"
+                f"  separacion: {roto / max(sano, 1e-9):.1f}x"
+            )
+        assert roto > self.UMBRAL, f"el sabotaje solo llega a {roto:.3f} niveles: C5 no arbitraria"
+        assert roto > 5.0 * sano, f"sabotaje {roto:.3f} contra sano {sano:.3f}"
+
+    def test_la_mezcla_reparte_el_escalon(self, capsys) -> None:
+        """Con costura que quitar, la banda la reparte. Es lo que `blend` compra,
+        y sin este test el parametro podria estar muerto sin que nadie lo note."""
+        con, _ = _niveles_en_frontera(_suelo_con_cascadas(blend=DEFAULT_BLEND, depth_fixed=400.0))
+        sin, _ = _niveles_en_frontera(_suelo_con_cascadas(blend=0.0, depth_fixed=400.0))
+        with capsys.disabled():
+            print(
+                f"\nC5/mezcla - sobre la invariante rota: con banda {con:.3f} niveles, "
+                f"sin banda {sin:.3f} -> la reduce {sin / max(con, 1e-9):.1f}x"
+            )
+        assert con < sin, f"la banda de mezcla no reduce el escalon ({con:.3f} vs {sin:.3f})"
+
+
+class TestInvarianteDelSesgo:
+    """La propiedad que hace innecesaria la costura. Sin GPU, y es barata."""
+
+    def _sesgo_efectivo(self, *, depth_fixed=None) -> list[float]:
+        """`texel_mundo / profundidad_de_caja` por cascada."""
+        out, start = [], C5_NEAR
+        for corte in cascade_splits(C5_NEAR, C5_FAR, 4):
+            _, radio = bounding_sphere(
+                frustum_corners(
+                    eye=C5_OJO,
+                    forward=C5_FWD,
+                    up=(0.0, 1.0, 0.0),
+                    fov_y=C5_FOV,
+                    aspect=C5_ANCHO / C5_ALTO,
+                    near=start,
+                    far=float(corte),
+                )
+            )
+            texel = 2.0 * radio / C5_MAPA
+            out.append(texel / (depth_fixed if depth_fixed else radio * 2.0 * 4.0))
+            start = float(corte)
+        return out
+
+    def test_el_sesgo_efectivo_es_el_mismo_en_las_cuatro(self) -> None:
+        """**Esta es la razon de fondo de que C5 pase**, y se comprueba aqui
+        porque en CPU cuesta microsegundos y en pantalla cuesta un fotograma.
+
+        Medido: 9,766e-04 en las cuatro cascadas, identico.
+        """
+        s = self._sesgo_efectivo()
+        assert (max(s) - min(s)) / max(s) < 1e-9, s
+
+    def test_con_profundidad_fija_deja_de_serlo(self) -> None:
+        """El control: si esto tambien saliera invariante, el sabotaje de C5 no
+        estaria saboteando nada y los dos brazos medirian lo mismo."""
+        s = self._sesgo_efectivo(depth_fixed=400.0)
+        assert max(s) / min(s) > 10.0, s

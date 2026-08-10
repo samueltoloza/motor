@@ -180,6 +180,7 @@ def cascade_view_projs(
     count: int,
     lambda_: float = DEFAULT_LAMBDA,
     depth_margin: float = 4.0,
+    depth_fixed: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Las matrices de las cascadas y sus cortes.
 
@@ -211,11 +212,25 @@ def cascade_view_projs(
         # proyectar sombra sobre él. `depth_margin` es cuántos radios se añaden
         # por detrás, y un margen corto se ve como sombras que aparecen al
         # acercarse — nunca como un error.
+        #
+        # **Y que la profundidad sea PROPORCIONAL al radio es lo que quita la
+        # costura.** El error de profundidad de un téxel vale
+        # `texel_mundo · tan(θ)`, y el sesgo se aplica en el espacio normalizado
+        # de la caja, así que lo que importa es `texel_mundo / profundidad`. Con
+        # `texel = 2·radio/size` y `profundidad = 2·radio·margen`, eso queda en
+        # `1/(size·margen)`: **independiente del radio**, o sea el mismo sesgo
+        # efectivo en todas las cascadas. Medido con cuatro cascadas y mapa de
+        # 256: 9,766e-04 en las cuatro, idéntico; con profundidad fija, de
+        # 2,767e-04 a 3,615e-03, que son 13× de variación y acné en la lejana
+        # mientras la cercana está limpia — la costura de C5.
+        #
+        # `depth_fixed` existe **solo para el banco**: es esa profundidad
+        # constante, o sea el sabotaje declarado del criterio.
         mats[i] = light_view_proj(
             direction,
             center=tuple(center_ws),
             extent=radius,
-            depth=radius * 2.0 * depth_margin,
+            depth=depth_fixed if depth_fixed is not None else radius * 2.0 * depth_margin,
         ) @ atlas_offset_matrix(i, count)
         # El siguiente tramo arranca donde acaba este. El SOLAPE no se mete
         # aquí: se mete en el shader, mezclando los dos factores en una banda.
