@@ -222,8 +222,24 @@ class TextureSampleType(enum.Enum):
 
 
 class ViewDimension(enum.Enum):
+    """Cómo interpreta un consumidor las capas de una textura.
+
+    `CUBE` y `CUBE_ARRAY` entran en la Fase 12 para el IBL y las sombras de
+    punto. **Son un miembro de enum y nada más**, y eso está verificado: el
+    panel comprobó que `Texture.view_of` ya pasa `dimension.value` tal cual a
+    `create_view`, que el bind group ya deriva la vista del binding, y que
+    wgpu-py 0.31.1 responde en toda la cadena — muestreo cara a cara exacto
+    (`[0 1 2 3 4 5]` sobre las seis caras), mips, `cube-array`, y
+    `texture_depth_cube` con `sampler_comparison`.
+
+    Una textura de cubo es un `2d-array` de **exactamente 6 capas cuadradas**.
+    Esa es toda la diferencia, y por eso `TextureViewDesc` la valida ahí.
+    """
+
     D2 = "2d"
     D2_ARRAY = "2d-array"
+    CUBE = "cube"
+    CUBE_ARRAY = "cube-array"
 
 
 class BindingType(enum.Enum):
@@ -334,6 +350,23 @@ class TextureViewDesc:
         ):
             if valor is not None and valor < 1:
                 raise RhiValidationError(f"{nombre} debe ser ≥ 1 o None, y es {valor}")
+        # Un cubo son SEIS capas, y `cube-array` un múltiplo de seis. Se valida
+        # aquí y no solo en el driver porque el mensaje de wgpu para este caso
+        # habla de `array_layer_count` sin mencionar la dimensión, y con seis
+        # caras de por medio el error se lee como un problema de índices.
+        if self.dimension is ViewDimension.CUBE and self.array_layer_count not in (None, 6):
+            raise RhiValidationError(
+                f"una vista `cube` son exactamente 6 capas y se piden {self.array_layer_count}"
+            )
+        if (
+            self.dimension is ViewDimension.CUBE_ARRAY
+            and self.array_layer_count is not None
+            and self.array_layer_count % 6
+        ):
+            raise RhiValidationError(
+                f"una vista `cube-array` necesita un múltiplo de 6 capas y se piden "
+                f"{self.array_layer_count}"
+            )
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)

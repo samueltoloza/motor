@@ -48,6 +48,7 @@ from engine.rhi.descriptors import (
     TextureFormat,
     TextureUsage,
     TextureViewDesc,
+    ViewDimension,
 )
 
 _log = get_logger("rhi.wgpu")
@@ -217,6 +218,24 @@ class WgpuTexture(Texture):
                 f"vista con base_mip_level={desc.base_mip_level} sobre una textura "
                 f"de {self._mips} niveles"
             )
+        # Lo que `TextureViewDesc` no puede saber solo: cuántas capas hay de
+        # verdad y si son cuadradas. Un cubo exige las dos cosas, y wgpu lo
+        # rechaza con un mensaje sobre `arrayLayerCount` que no menciona ni el
+        # cubo ni la relación de aspecto.
+        if desc.dimension in (ViewDimension.CUBE, ViewDimension.CUBE_ARRAY):
+            disponibles = self._layers - desc.base_array_layer
+            pedidas = desc.array_layer_count or disponibles
+            if pedidas < 6 or pedidas % 6:
+                raise RhiValidationError(
+                    f"vista {desc.dimension.value} sobre una textura de {self._layers} capas "
+                    f"desde la {desc.base_array_layer}: quedan {pedidas}, y hace falta un "
+                    "múltiplo de 6"
+                )
+            if self._width != self._height:
+                raise RhiValidationError(
+                    f"vista {desc.dimension.value} sobre una textura de "
+                    f"{self._width}x{self._height}: las caras de un cubo son cuadradas"
+                )
         cached = self._views.get(desc)
         if cached is None:
             kwargs: dict[str, object] = {

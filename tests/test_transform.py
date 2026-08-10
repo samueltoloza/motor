@@ -26,7 +26,7 @@ import pytest
 from engine.ecs import World, component, f32
 from engine.render import camera
 from engine.render import transform as T
-from engine.render.instanced import InstancedMeshFeature, cube_mesh
+from engine.render.instanced import InstancedMeshFeature, cube_mesh, sphere_mesh
 from engine.render.vertex import LOC_IESCALA, LOC_IQUAT, InstanceLayout
 
 ANCHO, ALTO = 1280, 720
@@ -701,3 +701,104 @@ class TestInversaTraspuesta:
             ]
         )
         assert np.isfinite(salida).all(), f"NaN o infinito en la normal: {salida}"
+
+
+class TestSphereMesh:
+    """**Subsistema 36b de la Fase 12.** La esfera que C1 necesita.
+
+    El panel de diseño encontró que `engine.render` exportaba **un solo**
+    generador de geometría, `cube_mesh`, y que el criterio C1 —la energía del
+    IBL difuso— se mide sobre una esfera lambertiana. Sin esta pieza, C1 no se
+    podía ni montar.
+    """
+
+    def test_es_una_esfera_de_radio_uno(self) -> None:
+        m = sphere_mesh()
+        radio = np.linalg.norm(m.vertices[:, :3], axis=1)
+        assert radio.min() == pytest.approx(1.0, abs=1e-6)
+        assert radio.max() == pytest.approx(1.0, abs=1e-6)
+
+    def test_la_normal_es_la_posicion(self) -> None:
+        """Lo que hace útil a la esfera como banco de iluminación: cada punto
+        de su superficie mira en una dirección distinta, así que una sola imagen
+        cubre el hemisferio entero de normales."""
+        m = sphere_mesh()
+        assert np.allclose(m.vertices[:, 3:6], m.vertices[:, :3], atol=1e-6)
+        n = np.linalg.norm(m.vertices[:, 3:6], axis=1)
+        assert n.min() == pytest.approx(1.0, abs=1e-6)
+
+    def test_el_area_converge_a_la_de_la_esfera(self) -> None:
+        """El test que de verdad verifica la topología.
+
+        Comprobar radio y normales no dice nada del *mallado*: una esfera con
+        los triángulos mal cosidos tiene todos sus vértices a radio 1 y aun así
+        está rota. El área total sí lo ve, porque depende de que cada celda esté
+        cubierta exactamente una vez, y converge a 4π al refinar.
+        """
+        areas = []
+        for seg, ani in ((16, 8), (32, 16), (64, 32), (128, 64)):
+            m = sphere_mesh(seg, ani)
+            tri = m.vertices[m.indices.reshape(-1, 3)][:, :, :3]
+            cruz = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+            areas.append(float(0.5 * np.linalg.norm(cruz, axis=1).sum()))
+
+        esperada = 4.0 * math.pi
+        # Monótona creciente y siempre por debajo: el poliedro inscrito nunca
+        # supera a la esfera. Si algún triángulo se solapara o se contara dos
+        # veces, esta desigualdad se rompería.
+        assert areas == sorted(areas), f"el área no crece al refinar: {areas}"
+        assert all(a < esperada for a in areas), (
+            f"un poliedro inscrito no puede exceder 4π: {areas}"
+        )
+        assert areas[-1] == pytest.approx(esperada, rel=2e-3), (
+            f"con 128x64 el área es {areas[-1]:.4f} y debería acercarse a {esperada:.4f}"
+        )
+
+    def test_sin_triangulos_degenerados(self) -> None:
+        """En los polos, uno de los dos triángulos de la celda sería degenerado.
+
+        No se emite. Un triángulo de área cero no se dibuja pero sí se procesa,
+        y contarlo en `indices` falsearía el recuento que publican los bancos.
+        """
+        for seg, ani in ((8, 4), (32, 16), (7, 3)):
+            m = sphere_mesh(seg, ani)
+            tri = m.vertices[m.indices.reshape(-1, 3)][:, :, :3]
+            cruz = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+            area = 0.5 * np.linalg.norm(cruz, axis=1)
+            assert int((area < 1e-12).sum()) == 0, f"{seg}x{ani} emite degenerados"
+
+    def test_la_costura_tiene_dos_uv_para_el_mismo_punto(self) -> None:
+        """La columna de más cierra la costura: mismo punto, u=0 y u=1.
+
+        Sin ella la textura se comprimiría entera en el último segmento en vez
+        de dar la vuelta, que es un artefacto visible y silencioso.
+        """
+        seg, ani = 16, 8
+        m = sphere_mesh(seg, ani)
+        rejilla = m.vertices.reshape(ani + 1, seg + 1, -1)
+        assert np.allclose(rejilla[:, 0, :3], rejilla[:, -1, :3], atol=1e-6)
+        assert rejilla[:, 0, 6] == pytest.approx(0.0)
+        assert rejilla[:, -1, 6] == pytest.approx(1.0)
+
+    def test_las_uv_estan_normalizadas(self) -> None:
+        m = sphere_mesh()
+        uv = m.vertices[:, 6:8]
+        assert uv.min() >= 0.0 and uv.max() <= 1.0
+
+    def test_una_teselacion_imposible_se_rechaza(self) -> None:
+        for seg, ani in ((2, 8), (8, 1), (0, 0)):
+            with pytest.raises(ValueError, match="esfera"):
+                sphere_mesh(seg, ani)
+
+    def test_cubre_muchas_mas_normales_que_el_cubo(self) -> None:
+        """El control que justifica la pieza: **por qué no vale el cubo**.
+
+        C1 promedia la respuesta sobre las normales visibles. El cubo tiene
+        seis, y con seis muestras la convolución de irradiancia no se puede
+        juzgar. Este test fija ese número por si alguien propone ahorrarse la
+        esfera.
+        """
+        del_cubo = {tuple(n) for n in np.round(cube_mesh().vertices[:, 3:6], 5)}
+        de_la_esfera = {tuple(n) for n in np.round(sphere_mesh().vertices[:, 3:6], 5)}
+        assert len(del_cubo) == 6
+        assert len(de_la_esfera) > 400, len(de_la_esfera)

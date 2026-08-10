@@ -381,6 +381,61 @@ def cube_mesh() -> MeshData:
     return MeshData(vertices=vertices, indices=indices)
 
 
+def sphere_mesh(segments: int = 32, rings: int = 16) -> MeshData:
+    """Esfera UV de radio 1, con normales y UV. **Subsistema 36b de la Fase 12.**
+
+    Existe porque el criterio C1 —la energía del IBL difuso— se mide sobre una
+    **esfera lambertiana**, y hasta esta fase el motor solo sabía generar un
+    cubo: un cubo tiene seis normales y la convolución de irradiancia se juzga
+    mal con seis muestras. El panel de diseño lo encontró contando: en todo
+    `engine.render` había exactamente un generador de geometría.
+
+    La normal **es la posición**, que es lo que hace útil a la esfera como banco
+    de iluminación: cada téxel de su superficie mira en una dirección distinta,
+    así que una sola imagen cubre el hemisferio entero de normales.
+
+    Los polos se generan con vértices **duplicados por columna** en vez de con
+    un vértice compartido. Es deliberado: un polo compartido tendría una sola
+    UV para todos los meridianos y la textura se retorcería en un remolino
+    alrededor de él — el artefacto clásico de las esferas UV, que además no
+    lanza y se diagnostica como «la textura está mal exportada».
+    """
+    if segments < 3 or rings < 2:
+        raise ValueError(f"esfera de {segments}x{rings}: hacen falta ≥3 segmentos y ≥2 anillos")
+
+    # (rings+1) filas × (segments+1) columnas: la columna de más cierra la
+    # costura con u=1, que es el mismo punto que u=0 pero con otra UV.
+    lat = np.linspace(0.0, np.pi, rings + 1, dtype=np.float32)[:, None]
+    lon = np.linspace(0.0, 2.0 * np.pi, segments + 1, dtype=np.float32)[None, :]
+    sin_lat, cos_lat = np.sin(lat), np.cos(lat)
+
+    vertices = np.zeros(((rings + 1) * (segments + 1), VERTEX_FLOATS), dtype=np.float32)
+    pos = vertices[:, :3].reshape(rings + 1, segments + 1, 3)
+    pos[:, :, 0] = sin_lat * np.sin(lon)
+    pos[:, :, 1] = np.broadcast_to(cos_lat, (rings + 1, segments + 1))
+    pos[:, :, 2] = sin_lat * np.cos(lon)
+    vertices[:, 3:6] = vertices[:, :3]  # radio 1: la normal ES la posición
+    uv = vertices[:, 6:8].reshape(rings + 1, segments + 1, 2)
+    uv[:, :, 0] = lon / (2.0 * np.pi)
+    uv[:, :, 1] = lat / np.pi
+
+    # Dos triángulos por celda, menos en las filas polares, donde uno de los dos
+    # sería degenerado: sus tres vértices caen en el mismo punto. Un triángulo
+    # de área cero no se dibuja, pero sí se procesa, y contarlo en `indices`
+    # falsearía el recuento que publican los bancos.
+    quads = []
+    for y in range(rings):
+        for x in range(segments):
+            a = y * (segments + 1) + x
+            b = a + segments + 1
+            if y != 0:
+                quads.append((a, b, a + 1))
+            if y != rings - 1:
+                quads.append((a + 1, b, b + 1))
+    indices = np.array(quads, dtype=np.uint32).reshape(-1)
+    return MeshData(vertices=vertices, indices=indices)
+
+
 class InstancedMeshFeature(RenderFeature):
     """Dibuja mallas una vez por entidad, con la posición leída del ECS.
 

@@ -19,6 +19,7 @@ from engine.render.instanced import (
     MeshGroup,
     MeshLayoutError,
     cube_mesh,
+    sphere_mesh,
 )
 from engine.render.materials import MAX_SIZE_CLASSES, MaterialError, MaterialTable
 from engine.render.particles import ParticleFeature
@@ -142,6 +143,7 @@ __all__ = [
     "reference_for",
     "shadow_wgsl",
     "skin_cpu",
+    "sphere_mesh",
     "srgb_encode",
     "tonemap_reference",
     "tonemap_wgsl",
