@@ -14,6 +14,7 @@ import numpy as np
 from engine.core.log import get_logger
 from engine.ecs import World
 from engine.light import Light, LightKind, LightSet, wgsl_lighting
+from engine.light.clusters import ClusterGrid, wgsl_cluster_build, wgsl_clusters
 from engine.render.feature import RenderFeature
 from engine.render.materials import MAX_SIZE_CLASSES, MaterialTable
 from engine.render.passes import RenderDestination
@@ -32,6 +33,7 @@ from engine.rhi import (
     BindingType,
     BufferUsage,
     CompareFunction,
+    ComputePipelineDesc,
     CullMode,
     DepthState,
     FilterMode,
@@ -62,6 +64,12 @@ MAX_TABLES_PER_STREAM = 8  # cada write_buffer extra cuesta 12–20 µs medidos
 SLOT_LIGHTS = 3 + MAX_SIZE_CLASSES
 SLOT_SHADOW = SLOT_LIGHTS + 1
 SLOT_PBR = SLOT_SHADOW + 3
+#: Los tres del clustering (Fase 12, subsistema 37). Existen SIEMPRE en el
+#: layout, apagados con una rejilla de 1×1×1: un pipeline y un layout, no dos
+#: caminos de shader que diverjan. Es la misma decisión que ya se tomó con la
+#: sombra y con el PBR, y por la misma razón — el camino que menos se ejecuta es
+#: el que se rompe sin que nadie lo note.
+SLOT_CLUSTERS = SLOT_PBR + 4
 
 
 def default_light_set() -> LightSet:
@@ -90,7 +98,7 @@ def default_light_set() -> LightSet:
 # (una rama del switch por clase) y de la RHI (un binding por clase) a la vez.
 # Escribirlo dos veces es escribirlo mal: el día que MAX_SIZE_CLASSES suba, un
 # switch corto no da error, solo materiales blancos.
-def _shader(layout: InstanceLayout = BASE_LAYOUT) -> str:
+def _shader(layout: InstanceLayout = BASE_LAYOUT, *, clustered: bool = False) -> str:
     bindings = "\n".join(
         f"@group(0) @binding({3 + i}) var albedo{i}: texture_2d_array<f32>;"
         for i in range(MAX_SIZE_CLASSES)
@@ -103,7 +111,20 @@ def _shader(layout: InstanceLayout = BASE_LAYOUT) -> str:
     # `MAX_LIGHTS`. Antes esto era **una constante dentro de este string**
     # (`normalize(vec3f(0.4, 0.85, 0.35))`): el motor entero tenía una luz, no
     # tenía buffer de luces, y ninguna caía con la distancia.
-    iluminacion = wgsl_lighting(group=0, binding=SLOT_LIGHTS)
+    # **La indirección de luces visibles se emite UNA vez** (subsistema 37).
+    # WGSL no admite redefinir una función, así que el modo directo y el
+    # clustered no son dos caminos de shader: son el mismo shader con una de las
+    # dos indirecciones. Eso es lo que hace falsable al criterio C3 — compara una
+    # implementación consigo misma, no dos que deberían coincidir.
+    #
+    # El bloque del clúster va ANTES, porque `lighting_direct` lo llama y WGSL
+    # exige declarar antes de usar.
+    iluminacion = wgsl_lighting(group=0, binding=SLOT_LIGHTS, indirection=not clustered)
+    if clustered:
+        iluminacion = (
+            wgsl_clusters(group=0, binding_offsets=SLOT_CLUSTERS, binding_list=SLOT_CLUSTERS + 1)
+            + iluminacion
+        )
     # Los bindings de sombra existen SIEMPRE, y con `enabled=0` el factor vale
     # 1: un pipeline y un layout, no dos caminos de shader que diverjan. El mapa
     # de relleno es de 1×1, así que el coste de tenerlo apagado es un téxel.
@@ -463,6 +484,13 @@ class InstancedMeshFeature(RenderFeature):
     __slots__ = (
         "_bind_group",
         "_camera",
+        "_cluster_grid",
+        "_cluster_indices",
+        "_cluster_offsets",
+        "_cluster_params",
+        "_cluster_pipeline",
+        "_cluster_stats",
+        "_cluster_view",
         "_gfx",
         "_grupos",
         "_layout",
@@ -503,6 +531,7 @@ class InstancedMeshFeature(RenderFeature):
         materials: MaterialTable | None = None,
         lights: LightSet | None = None,
         shadow: ShadowMap | None = None,
+        clusters: ClusterGrid | None = None,
         pick_entities: bool = False,
     ) -> None:
         """``meshes`` es una malla suelta o una secuencia de ``MeshGroup``.
@@ -543,6 +572,23 @@ class InstancedMeshFeature(RenderFeature):
         self._gfx = gfx
         self.lights = lights if lights is not None else default_light_set()
         self._light_buffer = None
+        # **Clustering (subsistema 37).** Sin él, una rejilla de 1×1×1: los tres
+        # bindings existen igual y el shader usa la indirección trivial. Un solo
+        # layout, como con la sombra y el PBR.
+        #
+        # `_cluster_grid` a `None` NO significa «apagado»: significa «no se pidió
+        # el camino clustered», y entonces el shader ni siquiera lo compila.
+        self._cluster_grid = clusters
+        self._cluster_offsets = None
+        self._cluster_indices = None
+        self._cluster_params = None
+        self._cluster_stats = None
+        self._cluster_pipeline = None
+        # La matriz de VISTA, que el compute necesita para meter las luces en el
+        # espacio de los clústeres. No se puede sacar de `view_proj`: invertir la
+        # proyección en cada frame para recuperarla sería trabajo y pérdida de
+        # precisión por no pedir un dato que el llamante ya tiene.
+        self._cluster_view = np.eye(4, dtype=np.float32)
         # Sin sombra, un mapa de 1×1 apagado. Un solo pipeline y un solo layout:
         # dos caminos de shader según haya sombras o no serían dos programas que
         # divergen, y el que menos se ejecuta es el que se rompe sin que nadie
@@ -709,6 +755,7 @@ class InstancedMeshFeature(RenderFeature):
             usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
             label="sombra-params",
         )
+        self._crear_clusters()
         self._pbr_ub = gfx.create_buffer(
             size=16,
             usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
@@ -784,6 +831,21 @@ class InstancedMeshFeature(RenderFeature):
                     type=BindingType.STORAGE_BUFFER_RO,
                     visibility=ShaderStage.FRAGMENT,
                 ),
+                Binding(
+                    slot=SLOT_CLUSTERS,
+                    type=BindingType.STORAGE_BUFFER_RO,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
+                Binding(
+                    slot=SLOT_CLUSTERS + 1,
+                    type=BindingType.STORAGE_BUFFER_RO,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
+                Binding(
+                    slot=SLOT_CLUSTERS + 2,
+                    type=BindingType.UNIFORM_BUFFER,
+                    visibility=ShaderStage.FRAGMENT,
+                ),
             )
         )
         self._rebuild_bind_group()
@@ -793,8 +855,8 @@ class InstancedMeshFeature(RenderFeature):
                 # porque hay bancos que la comparan; cuando la escena declara
                 # rotación o escala, el programa se genera para su layout.
                 shader_wgsl=SHADER
-                if self._layout_inst == BASE_LAYOUT
-                else _shader(self._layout_inst),
+                if self._layout_inst == BASE_LAYOUT and self._cluster_grid is None
+                else _shader(self._layout_inst, clustered=self._cluster_grid is not None),
                 vertex_layouts=self._layout_inst.layouts(),
                 bind_layouts=(self._layout,),
                 color_formats=destino.color_formats,
@@ -848,6 +910,9 @@ class InstancedMeshFeature(RenderFeature):
                 self._lut().sampler,
                 self._pbr_ub,
                 materiales.pbr_table,
+                self._cluster_offsets,
+                self._cluster_indices,
+                self._cluster_params,
             ),
             label="instanced-mesh",
         )
@@ -973,16 +1038,177 @@ class InstancedMeshFeature(RenderFeature):
         """
         return self._camera
 
-    def set_camera(self, view_proj: np.ndarray, eye=None) -> None:
-        """La matriz y, si se da, la posición del ojo (que el PBR necesita).
+    # -- clustering de luces (subsistema 37) ---------------------------------
+
+    def _crear_clusters(self) -> None:
+        """Los recursos del clustering. **Fuera del frame**, como todo lo demás.
+
+        Se crean SIEMPRE, también sin clustering: con una rejilla de 1×1×1 son
+        8 + 4 + 32 bytes, y así el layout es uno solo. Dos layouts según haya
+        clústeres o no serían dos caminos que divergen, y el que menos se
+        ejecuta es el que se rompe sin que nadie lo note — la misma razón por la
+        que la sombra tiene un mapa de 1×1 cuando está apagada.
+        """
+        gfx = self._gfx
+        rejilla = self._cluster_grid or ClusterGrid(width=1, height=1, tile=1, depth_slices=1)
+        # COPY_SRC además de lo obvio: sin él, la rejilla no se puede leer para
+        # diagnosticar, y un clustering que reparte mal se ve como una escena
+        # más oscura sin ninguna forma de mirar por qué.
+        self._cluster_offsets = gfx.create_buffer(
+            size=max(rejilla.count, 1) * 8,
+            usage=BufferUsage.STORAGE | BufferUsage.COPY_DST | BufferUsage.COPY_SRC,
+            label="cluster-offsets",
+        )
+        self._cluster_indices = gfx.create_buffer(
+            size=max(rejilla.index_capacity, 1) * 4,
+            usage=BufferUsage.STORAGE | BufferUsage.COPY_DST,
+            label="cluster-indices",
+        )
+        self._cluster_params = gfx.create_buffer(
+            size=32,
+            usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
+            label="cluster-params",
+        )
+        # Sin clustering, los offsets se dejan a cero UNA vez y no se vuelven a
+        # tocar: el shader no los lee, porque su indirección es la trivial.
+        gfx.write_buffer(self._cluster_offsets, np.zeros(max(rejilla.count, 1) * 2, np.uint32))
+        # **Los OCHO valores, no los cuatro primeros.** El `ClusterParams` del
+        # fragment es `shape: vec4u` + `depth: vec4f`, y escribir solo la forma
+        # deja `near` y `log(far/near)` a CERO: el fragment divide por cero al
+        # calcular su corte de profundidad y acaba leyendo un clúster
+        # arbitrario. Medido: el compute repartía bien —2.857 de 3.840 clústeres
+        # con luces, 13.886 asignaciones, 0 descartes— y la imagen salía
+        # **entera y más oscura**, media 64,8 contra 85,4. Nada fallaba; solo
+        # iluminaba mal.
+        params = np.zeros(8, dtype=np.float32)
+        params[0:4].view(np.uint32)[:] = [
+            rejilla.tiles_x,
+            rejilla.tiles_y,
+            rejilla.depth_slices,
+            rejilla.tile,
+        ]
+        params[4:8] = [
+            rejilla.near,
+            rejilla.far,
+            math.log(rejilla.far / rejilla.near),
+            0.0,
+        ]
+        gfx.write_buffer(self._cluster_params, params)
+        if self._cluster_grid is None:
+            return
+
+        self._cluster_stats = gfx.create_buffer(
+            size=16,
+            usage=BufferUsage.STORAGE | BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
+            label="cluster-stats",
+        )
+        ro, rw = BindingType.STORAGE_BUFFER_RO, BindingType.STORAGE_BUFFER_RW
+        uni = BindingType.UNIFORM_BUFFER
+        layout = BindGroupLayoutDesc(
+            bindings=tuple(
+                Binding(slot=s, type=tipo, visibility=ShaderStage.COMPUTE)
+                for s, tipo in ((0, ro), (1, rw), (2, rw), (3, uni), (4, rw), (5, uni))
+            )
+        )
+        self._cluster_pipeline = (
+            layout,
+            gfx.create_compute_pipeline(
+                ComputePipelineDesc(
+                    shader_wgsl=wgsl_cluster_build(), bind_layouts=(layout,), label="clusters"
+                )
+            ),
+            gfx.create_buffer(
+                size=64, usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST, label="cluster-view"
+            ),
+            gfx.create_buffer(
+                size=64,
+                usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
+                label="cluster-build-params",
+            ),
+        )
+
+    def _despachar_clusters(self, frame: Frame) -> int:
+        """Rellena la rejilla. **Una vez por frame, no una vez por píxel.**
+
+        Devuelve los bytes escritos, como el resto de la extracción: el
+        clustering cuesta ancho de banda y ese coste se publica en vez de
+        esconderse dentro del total.
+        """
+        if self._cluster_grid is None:
+            return 0
+        gfx = self._gfx
+        rejilla = self._cluster_grid
+        layout, pipeline, buf_view, buf_build = self._cluster_pipeline
+
+        params = np.zeros(16, dtype=np.float32)
+        params[0:4].view(np.uint32)[:] = [
+            rejilla.tiles_x,
+            rejilla.tiles_y,
+            rejilla.depth_slices,
+            rejilla.max_per_cluster,
+        ]
+        params[4:8] = [rejilla.near, rejilla.far, math.log(rejilla.far / rejilla.near), 0.0]
+        params[8:12] = [rejilla.tan_x, rejilla.tan_y, float(rejilla.tile), 0.0]
+        params[12:16] = [float(rejilla.width), float(rejilla.height), float(self.lights.count), 0.0]
+        gfx.write_buffer(buf_build, params)
+        gfx.write_buffer(buf_view, self._cluster_view)
+        # Los contadores se ponen a cero por frame: son del frame, no de la
+        # sesión. Acumularlos haría que «cuántas luces se descartaron» dejara de
+        # significar nada al segundo minuto de partida.
+        gfx.write_buffer(self._cluster_stats, np.zeros(4, dtype=np.uint32))
+
+        grupo = gfx.create_bind_group(
+            layout,
+            (
+                self._light_buffer,
+                self._cluster_offsets,
+                self._cluster_indices,
+                buf_build,
+                self._cluster_stats,
+                buf_view,
+            ),
+            label="clusters",
+        )
+        cp = frame.compute_pass(label="clusters")
+        cp.set_pipeline(pipeline)
+        cp.set_bind_group(0, grupo)
+        cp.dispatch(math.ceil(rejilla.count / 64))
+        cp.end()
+        return int(params.nbytes + self._cluster_view.nbytes + 16)
+
+    @property
+    def cluster_stats(self) -> tuple[int, int]:
+        """`(luces descartadas, luces asignadas)` del último frame leído.
+
+        **Es un readback y se paga**, así que no se llama por frame: existe para
+        los bancos y para diagnosticar. Que las descartadas no sean cero
+        significa que algún clúster desbordó su tramo, y eso es un fotograma más
+        oscuro que nadie relacionaría con `max_per_cluster`.
+        """
+        if self._cluster_stats is None:
+            return (0, 0)
+        raw = np.frombuffer(self._gfx.read_buffer(self._cluster_stats), dtype=np.uint32)
+        return (int(raw[0]), int(raw[1]))
+
+    def set_camera(self, view_proj: np.ndarray, eye=None, *, view=None) -> None:
+        """La matriz y, si se dan, la posición del ojo y la matriz de vista.
 
         `eye` es opcional para no romper a los llamantes de antes de la Fase 10;
         con PBR activo y sin ella, el especular se calcularía desde el origen.
         Por eso `enable_pbr` la exige en vez de dejarla en cero.
+
+        `view` es la matriz de vista **sola**, y la necesita el clustering
+        (subsistema 37) para meter las luces en el espacio de los clústeres. No
+        se deriva de `view_proj`: invertir la proyección cada frame sería trabajo
+        y pérdida de precisión por no pedir un dato que el llamante ya tiene.
+        Sin ella, `enable_clusters` lanza en vez de agrupar sobre la identidad —
+        que se vería como luces que se apagan por zonas de la pantalla.
         """
         self._camera[:16] = view_proj.reshape(16)
         if eye is not None:
             self._camera[16:19] = np.asarray(eye, dtype=np.float32)[:3]
+        if view is not None:
+            self._cluster_view[:] = np.asarray(view, dtype=np.float32).reshape(4, 4)
 
     def extract(self, frame: Frame) -> int:
         """Una escritura por tabla, cada una en su offset del mismo buffer.
@@ -1008,6 +1234,7 @@ class InstancedMeshFeature(RenderFeature):
         # falla: ilumina desde donde estaba.
         gfx.write_buffer(self._light_buffer, self.lights.data)
         written += self.lights.nbytes
+        written += self._despachar_clusters(frame)
         gfx.write_buffer(self._shadow_ub, self.shadow.pack())
         written += int(self.shadow.params.nbytes)
         if self._pbr_dirty:

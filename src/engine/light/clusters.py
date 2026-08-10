@@ -100,6 +100,17 @@ class ClusterGrid:
     depth_slices: int = DEPTH_SLICES
     #: Luces por clúster. Es el ancho del tramo fijo de cada uno.
     max_per_cluster: int = MAX_LIGHTS_PER_CLUSTER
+    #: El frustum que se divide. Van AQUÍ y no en la llamada por frame porque la
+    #: rejilla no significa nada sin ellos: los mismos tiles sobre otro frustum
+    #: son otros clústeres, y pasarlos por separado deja abierta la posibilidad
+    #: de agrupar con un frustum y muestrear con otro — que no lanza y apaga
+    #: luces por zonas.
+    near: float = 0.1
+    far: float = 1000.0
+    #: tan(fov/2) horizontal y vertical. `ClusterGrid.from_perspective` los
+    #: deriva de un fov y un aspecto, que es como los tiene el llamante.
+    tan_x: float = 1.0
+    tan_y: float = 1.0
 
     def __post_init__(self) -> None:
         if self.width < 1 or self.height < 1:
@@ -110,6 +121,8 @@ class ClusterGrid:
             raise ValueError(f"depth_slices={self.depth_slices}: al menos un corte")
         if self.max_per_cluster < 1:
             raise ValueError(f"max_per_cluster={self.max_per_cluster}: al menos una luz")
+        if not 0.0 < self.near < self.far:
+            raise ValueError(f"frustum near={self.near} far={self.far}: 0 < near < far")
 
     @property
     def tiles_x(self) -> int:
@@ -136,6 +149,28 @@ class ClusterGrid:
         """Lo que ocupa el array de índices. **Se publica**: es el precio del
         tramo fijo, y lo que decidirá si hay que pasar a reserva atómica."""
         return self.index_capacity * 4
+
+    @classmethod
+    def from_perspective(
+        cls, *, width: int, height: int, fov_y: float, near: float, far: float, **kw
+    ) -> ClusterGrid:
+        """La rejilla de una cámara en perspectiva. `fov_y` en RADIANES.
+
+        Existe para que el llamante no tenga que acordarse de que lo que el
+        compute necesita es `tan(fov/2)` y no el fov: es la clase de conversión
+        que se hace mal una vez y se diagnostica como «las luces se apagan por
+        zonas de la pantalla».
+        """
+        tan_y = math.tan(fov_y * 0.5)
+        return cls(
+            width=width,
+            height=height,
+            near=near,
+            far=far,
+            tan_x=tan_y * (width / height),
+            tan_y=tan_y,
+            **kw,
+        )
 
     def slice_of_depth(self, view_z: float, near: float, far: float) -> int:
         """En qué corte cae una profundidad de vista. **El oráculo del reparto.**
@@ -182,10 +217,17 @@ fn cluster_of(frag: vec4f) -> u32 {{
     let tile = cluster_params.shape.w;
     let tx = min(u32(frag.x) / tile, cluster_params.shape.x - 1u);
     let ty = min(u32(frag.y) / tile, cluster_params.shape.y - 1u);
-    // `frag.w` es la profundidad de VISTA: el vertex la deja ahí al dividir por
-    // w, así que no hace falta invertir la proyección en el fragment.
+    // **`frag.w` es 1/w_clip, no w.** En el fragment, `@builtin(position)` llega
+    // ya dividido por w, y su componente w es el RECÍPROCO — no la profundidad
+    // de vista. Tomarlo como profundidad manda casi todos los píxeles al primer
+    // corte y el fragmento acaba iluminado por las luces de otro sitio.
+    //
+    // El banco lo midió antes de que llegara a ninguna imagen: mismo número de
+    // píxeles no negros (13.842 en los dos caminos) y media de 85,4 contra
+    // 64,8. O sea, la escena se veía **entera y más oscura**, que es
+    // exactamente el modo de fallo que no se diagnostica mirando.
     let near = cluster_params.depth.x;
-    let z = max(frag.w, near);
+    let z = max(1.0 / frag.w, near);
     let k = log(z / near) / cluster_params.depth.z * f32(cluster_params.shape.z);
     let tz = min(u32(max(k, 0.0)), cluster_params.shape.z - 1u);
     return (tz * cluster_params.shape.y + ty) * cluster_params.shape.x + tx;

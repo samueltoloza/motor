@@ -293,6 +293,10 @@ DEUDA: dict[str, list[str]] = {
     "src/engine/platform/input.py": ["_muestra_nueva", "_vistas"],
     "src/engine/render/instanced.py": [
         "_Grupo",
+        # `indices` es plural de `index` **en inglés** además de castellano: el
+        # detector no puede distinguirlos y aquí el nombre es el correcto. Mismo
+        # precedente que `alive_indices` en `ecs/entity.py`.
+        "_cluster_indices",
         "_grupos",
         "_sincronizar_malla",
         "_subir_malla",

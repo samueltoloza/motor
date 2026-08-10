@@ -317,3 +317,386 @@ class TestReparto:
             assert base + cuantas <= grid.index_capacity
             visibles = idx[base : base + cuantas]
             assert np.all(visibles < luces.count), f"clúster {c} apunta fuera: {visibles}"
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestC3:
+    """**Criterio C3 de la Fase 12.** Forward+ da el mismo píxel que el forward.
+
+    El panel midió que este criterio tiene margen infinito: dos corridas
+    idénticas del pase de escena dan **0 bytes distintos de 1.228.800**, así que
+    el umbral de «1 nivel de 255» no lo come el ruido.
+
+    Y hay una razón de fondo por la que se espera identidad exacta y no
+    parecido: el modo directo y el clustered **no son dos implementaciones**.
+    Son el mismo shader con una de las dos indirecciones, y si el clúster
+    contiene todas las luces, el bucle recorre exactamente lo mismo en el mismo
+    orden. Cualquier diferencia sería un fallo del reparto, no redondeo.
+    """
+
+    def _fotograma(self, clusters):
+        import math as _m
+
+        from engine.core import EngineConfig, GcPolicy, RunMode
+        from engine.ecs import World, component, f32
+        from engine.platform import WindowConfig
+        from engine.render import (
+            InstancedMeshFeature,
+            OffscreenTarget,
+            cube_mesh,
+            look_at,
+            perspective,
+        )
+        from engine.render.passes import RenderDestination
+        from engine.rhi import (
+            ColorAttachment,
+            DepthAttachment,
+            TextureFormat,
+            TextureUsage,
+        )
+
+        @component
+        class Pos:
+            xyz: tuple[f32, 3]
+
+        from engine.runtime import Engine
+
+        engine = Engine(
+            EngineConfig(app_name="c3", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+            window_config=WindowConfig(title="c3", width=ANCHO, height=ALTO),
+            headless=False,
+        )
+        try:
+            target = OffscreenTarget(
+                engine.gfx, width=ANCHO, height=ALTO, format=TextureFormat.RGBA8_UNORM
+            )
+            # La feature de escena dibuja SIEMPRE con profundidad —su pipeline
+            # se construye con `DepthState()` sin mirar el destino—, así que el
+            # pase tiene que traer la suya o wgpu rechaza el `set_pipeline`.
+            depth = engine.gfx.create_texture(
+                width=ANCHO,
+                height=ALTO,
+                format=TextureFormat.DEPTH32_FLOAT,
+                usage=TextureUsage.RENDER_TARGET,
+                label="c3-depth",
+            )
+            escena = InstancedMeshFeature(
+                engine.gfx,
+                cube_mesh(),
+                Pos,
+                clusters=clusters,
+            )
+            escena.lights.clear()
+            escena.lights.ambient = (0.02, 0.02, 0.03)
+            rng = np.random.default_rng(5)
+            for _ in range(16):
+                escena.lights.add(
+                    Light(
+                        position=tuple(rng.uniform(-4, 4, 3).astype(float)),
+                        color=tuple(rng.uniform(0.4, 1.0, 3).astype(float)),
+                        intensity=6.0,
+                        range=6.0,
+                    )
+                )
+            ojo = np.array([0.0, 2.0, 9.0], dtype=np.float32)
+            vista = look_at(ojo, np.zeros(3, np.float32), np.array([0, 1, 0], np.float32))
+            proy = perspective(_m.radians(60.0), ANCHO / ALTO, NEAR, FAR)
+            escena.set_camera(vista @ proy, eye=ojo, view=vista)
+
+            def poblar(world: World) -> None:
+                rejilla = np.stack(
+                    np.meshgrid(
+                        np.linspace(-3, 3, 4), np.linspace(-2, 2, 3), np.linspace(-2, 2, 3)
+                    ),
+                    axis=-1,
+                ).reshape(-1, 3)
+                world.spawn_batch(len(rejilla), Pos(xyz=rejilla.astype(np.float32)))
+
+            engine.start(scene=poblar)
+            # **La feature se construye a mano y NO se registra en el Engine.**
+            # `add_feature` la construiría con el destino de escena del motor,
+            # que sí tiene profundidad, y el pipeline quedaría atado a ella: el
+            # pase de este banco no la tiene y wgpu rechaza el `set_pipeline`
+            # con «Incompatible depth-stencil attachment format».
+            escena.build(
+                engine.world,
+                RenderDestination(
+                    color_formats=(TextureFormat.RGBA8_UNORM,),
+                    depth=TextureFormat.DEPTH32_FLOAT,
+                    width=ANCHO,
+                    height=ALTO,
+                ),
+            )
+            for _ in range(2):
+                frame = engine.gfx.begin_frame()
+                escena.extract(frame)
+                rp = frame.render_pass(
+                    colors=(ColorAttachment(target=target.texture, clear_value=(0, 0, 0, 1)),),
+                    depth=DepthAttachment(texture=depth, clear_value=1.0),
+                    label="c3",
+                )
+                escena.render(rp)
+                rp.end()
+                frame.finish()
+            imagen = target.read().copy()
+            descartadas = escena.cluster_stats[0]
+        finally:
+            engine.close()
+        return imagen, descartadas
+
+    def test_el_clustering_da_el_mismo_pixel_que_el_forward(self) -> None:
+        """C3, con las 16 luces que el camino viejo podía expresar."""
+        grid = ClusterGrid.from_perspective(
+            width=ANCHO, height=ALTO, fov_y=math.radians(60.0), near=NEAR, far=FAR
+        )
+        directo, _ = self._fotograma(None)
+        clustered, descartadas = self._fotograma(grid)
+
+        assert descartadas == 0, f"{descartadas} luces descartadas: el tramo se quedó corto"
+        assert directo.shape == clustered.shape
+        # `read()` devuelve **uint8 en [0, 255]**, no float en [0, 1]: hay que
+        # pasar a un entero con signo antes de restar, o la diferencia da la
+        # vuelta y un 250 se lee como 6.
+        a = directo[:, :, :3].astype(np.int16)
+        b = clustered[:, :, :3].astype(np.int16)
+        peor = int(np.abs(a - b).max())
+        distintos = int((np.abs(a - b) > 1).sum())
+        assert peor <= 1, f"peor diferencia {peor} niveles de 255 ({distintos} componentes > 1)"
+
+    def test_el_fotograma_no_esta_vacio(self) -> None:
+        """El control sin el que C3 lo pasaría una pantalla negra.
+
+        Dos imágenes negras coinciden dentro de 1 nivel perfectamente, así que
+        sin este test el criterio lo aprobaría un clustering que apagara todo.
+        """
+        directo, _ = self._fotograma(None)
+        iluminados = int((directo[:, :, :3].max(axis=2) > 25).sum())
+        assert iluminados > ANCHO * ALTO * 0.02, (
+            f"solo {iluminados} píxeles iluminados: la escena de C3 no ilumina nada"
+        )
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestC4:
+    """**Criterio C4 de la Fase 12.** El coste crece con las luces VISIBLES.
+
+    256 luces de las que 8 tocan la vista deben costar **≤ 1,3×** lo que 8
+    declaradas. Lo que hace falsable a este criterio no es el umbral: es el
+    **método**. El arrastre entre dos procesos idénticos es **1,38×** —más que
+    el umbral entero—, así que medir un brazo por proceso mediría el arranque
+    de la máquina, no el clustering. Con A/B **intercalado dentro de un
+    proceso** el suelo de repetibilidad baja a **0,34 %**.
+
+    Las dos guardas del final no son adorno. Sin `timestamp_overflow == 0`, un
+    pase que desborda las ranuras se ejecuta **sin medirse** y el brazo caro
+    sale barato; sin `timings_dropped == 0`, el profiler descarta muestras y la
+    mediana se calcula sobre lo que quedó.
+
+    Y la guarda de píxel es la que impide la trampa evidente: un clustering que
+    descartara las 248 luces lejanas *y también* parte de las 8 cercanas sería
+    rapidísimo y pasaría el umbral. Se exige que los dos brazos den el **mismo
+    fotograma**.
+    """
+
+    RONDAS = 100  # PAR, con inversión de orden: 100 frames por brazo
+    VISIBLES = 8
+    LEJANAS = 248
+
+    def _luces(self, cuantas_lejanas: int) -> LightSet:
+        """Las 8 de siempre, más `cuantas_lejanas` fuera del frustum.
+
+        Las lejanas van a **x = 400 en adelante**, con rango 6: a esa distancia
+        no tocan ni un clúster de la vista, que empieza en el origen. Si un día
+        el reparto las metiera igual, la guarda de asignaciones lo dice.
+        """
+        rng = np.random.default_rng(11)
+        luces = LightSet(capacity=self.VISIBLES + self.LEJANAS)
+        luces.ambient = (0.02, 0.02, 0.03)
+        for _ in range(self.VISIBLES):
+            luces.add(
+                Light(
+                    position=tuple(rng.uniform(-3, 3, 3).astype(float)),
+                    color=tuple(rng.uniform(0.4, 1.0, 3).astype(float)),
+                    intensity=6.0,
+                    range=6.0,
+                )
+            )
+        for i in range(cuantas_lejanas):
+            luces.add(
+                Light(
+                    position=(400.0 + 10.0 * i, 0.0, 0.0),
+                    color=(1.0, 1.0, 1.0),
+                    intensity=6.0,
+                    range=6.0,
+                )
+            )
+        return luces
+
+    def test_el_coste_lo_marcan_las_luces_visibles(self, capsys) -> None:
+        import math as _m
+
+        from engine.core import EngineConfig, GcPolicy, RunMode
+        from engine.ecs import World, component, f32
+        from engine.platform import WindowConfig
+        from engine.render import (
+            InstancedMeshFeature,
+            OffscreenTarget,
+            cube_mesh,
+            look_at,
+            perspective,
+        )
+        from engine.render.passes import RenderDestination
+        from engine.rhi import (
+            ColorAttachment,
+            DepthAttachment,
+            TextureFormat,
+            TextureUsage,
+        )
+        from engine.runtime import Engine
+
+        @component
+        class Pos:
+            xyz: tuple[f32, 3]
+
+        rejilla = ClusterGrid.from_perspective(
+            width=ANCHO, height=ALTO, fov_y=math.radians(60.0), near=NEAR, far=FAR
+        )
+        engine = Engine(
+            EngineConfig(app_name="c4", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+            window_config=WindowConfig(title="c4", width=ANCHO, height=ALTO),
+            headless=False,
+        )
+        try:
+            gfx = engine.gfx
+            target = OffscreenTarget(
+                gfx, width=ANCHO, height=ALTO, format=TextureFormat.RGBA8_UNORM
+            )
+            depth = gfx.create_texture(
+                width=ANCHO,
+                height=ALTO,
+                format=TextureFormat.DEPTH32_FLOAT,
+                usage=TextureUsage.RENDER_TARGET,
+                label="c4-depth",
+            )
+            ojo = np.array([0.0, 2.0, 9.0], dtype=np.float32)
+            vista = look_at(ojo, np.zeros(3, np.float32), np.array([0, 1, 0], np.float32))
+            proy = perspective(_m.radians(60.0), ANCHO / ALTO, NEAR, FAR)
+
+            # Los dos brazos son features **separadas** con la misma escena y la
+            # misma rejilla. Cambiar las luces de una sola entre frames obligaría
+            # a recrear su buffer, y ese coste caería sobre un brazo y no sobre
+            # el otro.
+            brazos = {}
+            for nombre, lejanas in (("muchas", self.LEJANAS), ("pocas", 0)):
+                f = InstancedMeshFeature(
+                    gfx, cube_mesh(), Pos, lights=self._luces(lejanas), clusters=rejilla
+                )
+                f.set_camera(vista @ proy, eye=ojo, view=vista)
+                brazos[nombre] = f
+
+            def poblar(world: World) -> None:
+                malla = np.stack(
+                    np.meshgrid(
+                        np.linspace(-3, 3, 4), np.linspace(-2, 2, 3), np.linspace(-2, 2, 3)
+                    ),
+                    axis=-1,
+                ).reshape(-1, 3)
+                world.spawn_batch(len(malla), Pos(xyz=malla.astype(np.float32)))
+
+            engine.start(scene=poblar)
+            destino = RenderDestination(
+                color_formats=(TextureFormat.RGBA8_UNORM,),
+                depth=TextureFormat.DEPTH32_FLOAT,
+                width=ANCHO,
+                height=ALTO,
+            )
+            for f in brazos.values():
+                f.build(engine.world, destino)
+
+            def dibujar(nombre: str) -> int:
+                f = brazos[nombre]
+                frame = gfx.begin_frame()
+                f.extract(frame)
+                rp = frame.render_pass(
+                    colors=(ColorAttachment(target=target.texture, clear_value=(0, 0, 0, 1)),),
+                    depth=DepthAttachment(texture=depth, clear_value=1.0),
+                    label="c4-escena",
+                )
+                f.render(rp)
+                rp.end()
+                stats = frame.finish()
+                return stats.frame_index
+
+            for _ in range(8):  # calentar los dos caminos, no solo uno
+                dibujar("muchas")
+                dibujar("pocas")
+            gfx.drain_gpu_timings()
+            desbordes_antes = gfx.gpu_timestamp_overflow
+            perdidas_antes = gfx.gpu_timings_dropped
+
+            de_quien: dict[int, str] = {}
+            for ronda in range(self.RONDAS):
+                orden = ("muchas", "pocas") if ronda % 2 == 0 else ("pocas", "muchas")
+                for nombre in orden:
+                    de_quien[dibujar(nombre)] = nombre
+
+            ms: dict[str, list[float]] = {"muchas": [], "pocas": []}
+            # Atribución por `frame_index`, nunca por orden de llegada: el
+            # profiler resuelve con 1–3 frames de latencia y emparejar a ciegas
+            # mezcla los brazos. Lección heredada del banco de picking, donde el
+            # primer intento publicó un delta NEGATIVO.
+            for muestra in gfx.drain_gpu_timings():
+                t = muestra.ms.get("c4-escena")
+                quien = de_quien.get(muestra.frame_index)
+                if t is not None and quien is not None:
+                    ms[quien].append(t)
+
+            desbordes = gfx.gpu_timestamp_overflow - desbordes_antes
+            perdidas = gfx.gpu_timings_dropped - perdidas_antes
+            asignadas = {
+                nombre: int(
+                    np.frombuffer(gfx.read_buffer(f._cluster_offsets), dtype=np.uint32)
+                    .reshape(-1, 2)[:, 1]
+                    .sum()
+                )
+                for nombre, f in brazos.items()
+            }
+            imagenes = {}
+            for nombre in ("muchas", "pocas"):
+                dibujar(nombre)
+                imagenes[nombre] = target.read().copy()
+            descartadas = {n: f.cluster_stats[0] for n, f in brazos.items()}
+        finally:
+            engine.close()
+
+        assert len(ms["muchas"]) >= 90 and len(ms["pocas"]) >= 90, (
+            f"muestras insuficientes: {len(ms['muchas'])} / {len(ms['pocas'])}"
+        )
+        p50 = {k: float(np.median(v)) for k, v in ms.items()}
+        p90 = {k: float(np.percentile(v, 90)) for k, v in ms.items()}
+        razon = p50["muchas"] / p50["pocas"]
+        with capsys.disabled():
+            print(
+                f"\nC4 · pase 'c4-escena' en GPU, A/B intercalado, {self.RONDAS} frames/brazo\n"
+                f"  256 luces (8 visibles): p50 {p50['muchas']:.4f} ms "
+                f"· p90 {p90['muchas']:.4f} ms · n={len(ms['muchas'])}\n"
+                f"    8 luces declaradas : p50 {p50['pocas']:.4f} ms "
+                f"· p90 {p90['pocas']:.4f} ms · n={len(ms['pocas'])}\n"
+                f"  razón p50: {razon:.4f}× (umbral 1,3×)\n"
+                f"  asignaciones a clústeres: {asignadas} · descartadas: {descartadas}\n"
+                f"  timestamp_overflow: {desbordes} · timings_dropped: {perdidas}"
+            )
+        assert desbordes == 0, f"{desbordes} pases se ejecutaron sin medirse"
+        assert perdidas == 0, f"{perdidas} muestras del profiler descartadas"
+        assert descartadas["muchas"] == 0 and descartadas["pocas"] == 0
+        # Las 248 lejanas no pueden tocar ningún clúster: si tocaran, el brazo
+        # caro estaría iterándolas y el criterio mediría otra cosa.
+        assert asignadas["muchas"] == asignadas["pocas"], f"el reparto no las filtró: {asignadas}"
+        a = imagenes["muchas"][:, :, :3].astype(np.int16)
+        b = imagenes["pocas"][:, :, :3].astype(np.int16)
+        assert int(np.abs(a - b).max()) <= 1, (
+            "los brazos no dibujan lo mismo: el barato se ahorra luz de verdad"
+        )
+        assert razon <= 1.3, f"razón {razon:.4f}× sobre el umbral de 1,3×"
