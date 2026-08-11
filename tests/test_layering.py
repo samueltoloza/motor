@@ -72,6 +72,19 @@ _CHECK_SERIAL = (
 )
 
 
+# `engine.terrain` es **L2**: el heightmap, su muestreo y su gradiente son
+# aritmética, y quien los convierte en triángulos es `engine.render` (43b, L3).
+# Si el import arrastrase la RHI, la física con altura dejaría de poder medirse
+# **headless** — y eso no es cosmético: con la iGPU dibujando, la contención de
+# bus multiplica la simulación por ~4 y se mediría la plataforma, no el motor.
+_CHECK_TERRAIN = (
+    "import sys; import engine.terrain; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform', "
+    "'engine.render', 'engine.runtime') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
 # `engine.anim` es **L2**: mezclar clips y anotar contactos es aritmética de
 # esqueleto, y los criterios C7, C8 y C9 de la Fase 12 se miden enteros sin
 # adaptador gráfico. Si el import arrastrase la RHI, esos tres criterios se
@@ -156,6 +169,12 @@ class TestLayering:
         assert _run(_CHECK_LIGHT) == 0, (
             "engine.light (L2) importó L0 o L3: las luces dejarían de poder "
             "empaquetarse sin adaptador gráfico"
+        )
+
+    def test_terrain_no_importa_l0_ni_l3(self) -> None:
+        assert _run(_CHECK_TERRAIN) == 0, (
+            "engine.terrain (L2) importó L0 o L3: la física con altura dejaría "
+            "de poder medirse headless"
         )
 
     def test_anim_no_importa_l0_ni_l3(self) -> None:
