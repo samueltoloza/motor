@@ -1,0 +1,272 @@
+"""Subsistema 41 de la Fase 12 — grafo de estados con transiciones.
+
+Un grafo de animación es poco código y una decisión: **qué avanza durante una
+transición**. Lo demás —estados, aristas, un peso que va de 0 a 1— es
+contabilidad.
+
+## El *stride warping*, que es de lo que trata el criterio C8
+
+Andar dura 1,0 s por ciclo y correr 0,6 s. Si durante la transición cada clip
+avanza **su propia** fase con **su propio** periodo, a los 0,3 s uno va por el
+30 % de su zancada y el otro por el 50 %: se mezcla el pie que apoya con el que
+está en el aire, y el personaje patina. Eso es el sabotaje declarado de C8.
+
+Lo que hace este módulo es lo contrario: hay **una sola fase**, común a los dos
+clips, y lo que se interpola es el **periodo** con el que esa fase avanza. A
+mitad de una transición andar→correr la fase corre a `1/0,8 s`, los dos clips se
+muestrean en el mismo punto de su ciclo, y los pies pisan a la vez.
+
+El panel de diseño lo encontró faltando (hallazgo B4): sin esto, C8 medía 1,099
+contra un umbral de 0,10, y la implementación «correcta» de entonces daba 0,235
+— o sea que **el criterio lo suspendía el código bueno**, porque el código bueno
+no tenía con qué sincronizar.
+
+## Qué NO hace, declarado
+
+Sin colas de transición: pedir un estado nuevo mientras otra transición está en
+curso **reemplaza** el destino y arranca desde la pose actual. Encolar exigiría
+decidir qué pasa con la fase de la transición abandonada, y esa decisión no la
+pide ningún criterio de esta fase.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from engine.anim.blend import blend_poses, sample_blended
+from engine.anim.contacts import ClipContacts
+
+#: Duración por defecto de una transición, en segundos. **0,5 s es el valor que
+#: C8 declara**, y declararlo importa: el panel midió que la duración *decide el
+#: resultado* del criterio —con 2 s cualquier implementación pasa y con 0,1 s no
+#: pasa ninguna—, así que un criterio sin duración declarada no mide el sistema,
+#: mide la duración que eligiera quien corriera el banco.
+DEFAULT_TRANSITION = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class AnimState:
+    """Un estado: un clip y su anotación de contacto.
+
+    Los contactos van **con el estado y no aparte** porque son del clip: un
+    estado con los contactos de otro clip no da ningún error, solo sincroniza
+    por el pie equivocado.
+    """
+
+    name: str
+    clip: object
+    contacts: ClipContacts = field(default_factory=ClipContacts)
+
+    @property
+    def period(self) -> float:
+        return float(self.clip.duration)
+
+
+class AnimGraph:
+    """Estados, transiciones y una fase común.
+
+    La fase es **una sola** para todo el grafo, y ese es el mecanismo del
+    *stride warping*: lo que cambia durante una transición no es la fase de cada
+    clip por su cuenta, sino la velocidad a la que corre la fase compartida.
+    """
+
+    __slots__ = (
+        "_current",
+        "_elapsed",
+        "_phase",
+        "_phase_b",
+        "_skel",
+        "_states",
+        "_sync_node",
+        "_sync_phase",
+        "_target",
+        "_transition",
+    )
+
+    def __init__(self, skel, states, *, sync_phase: bool = True, sync_node: int | None = None):
+        """`sync_phase=False` es el **sabotaje declarado de C8**: cada clip
+        avanza su propia fase con su propio periodo, que es lo que hace patinar.
+
+        `sync_node` es el pie con el que alinear los contactos de dos clips que
+        no compartan parametrización. Con `None` no se alinea nada, que es lo
+        correcto cuando los clips ya vienen en fase — alinear a ciegas metería
+        un desfase donde no lo había.
+        """
+        self._skel = skel
+        self._states = {s.name: s for s in states}
+        if not self._states:
+            raise ValueError("un grafo sin estados no puede reproducir nada")
+        self._current = next(iter(self._states))
+        self._target: str | None = None
+        self._phase = 0.0
+        self._phase_b = 0.0
+        self._elapsed = 0.0
+        self._transition = DEFAULT_TRANSITION
+        self._sync_phase = bool(sync_phase)
+        self._sync_node = sync_node
+
+    # -- consulta --
+
+    @property
+    def current(self) -> str:
+        return self._current
+
+    @property
+    def target(self) -> str | None:
+        """El estado al que se está transicionando, o `None` si no hay ninguna."""
+        return self._target
+
+    @property
+    def phase(self) -> float:
+        return self._phase
+
+    @property
+    def weight(self) -> float:
+        """Cuánto pesa el destino, en [0, 1]. Sin transición en curso, 0."""
+        if self._target is None:
+            return 0.0
+        if self._transition <= 0.0:
+            return 1.0
+        return min(1.0, self._elapsed / self._transition)
+
+    @property
+    def period(self) -> float:
+        """El periodo del ciclo **ahora**, interpolado entre los dos estados.
+
+        Es el corazón del *stride warping*. Sin interpolarlo, la fase correría
+        al ritmo de uno de los dos clips y el otro iría a destiempo justo
+        mientras más se le ve — a mitad de la mezcla, cuando pesa la mitad.
+        """
+        a = self._states[self._current].period
+        if self._target is None:
+            return a
+        b = self._states[self._target].period
+        w = self.weight
+        # **Se interpola la FRECUENCIA, no el periodo.** Lo que avanza la fase
+        # es `1/T`, así que promediar `T` da una velocidad de zancada que no es
+        # la media de las dos: entre 1,0 s y 0,6 s, el punto medio en periodo
+        # (0,80 s) corre a 1,25 pasos/s mientras el punto medio en frecuencia
+        # (0,75 s) corre a 1,33 — que es la media de 1,00 y 1,67. La segunda es
+        # la que mantiene el pie pisando donde toca.
+        if a <= 0.0 or b <= 0.0:
+            return a * (1.0 - w) + b * w
+        return 1.0 / ((1.0 / a) * (1.0 - w) + (1.0 / b) * w)
+
+    @property
+    def support_node(self) -> int | None:
+        """El nodo que apoya ahora, según la anotación del estado dominante.
+
+        **El dominante y no siempre el de origen**: pasada la mitad de la
+        transición manda el destino, y seguir consultando al de origen daría el
+        pie contrario justo en la segunda mitad.
+        """
+        estado = self._states[self._target] if self.weight > 0.5 else self._states[self._current]
+        return estado.contacts.support_at(self._phase)
+
+    # -- mando --
+
+    def play(self, name: str) -> None:
+        """Salta a un estado **sin transición**. Reinicia la fase."""
+        self._require(name)
+        self._current = name
+        self._target = None
+        self._phase = 0.0
+        self._phase_b = 0.0
+        self._elapsed = 0.0
+
+    def request(self, name: str, *, duration: float = DEFAULT_TRANSITION) -> None:
+        """Pide una transición al estado `name`, con su duración declarada.
+
+        Pedir el estado en el que ya se está **no hace nada**: reiniciar la
+        transición cada frame porque el juego repite la orden dejaría al
+        personaje congelado a mitad de mezcla para siempre.
+        """
+        self._require(name)
+        if name == self._current and self._target is None:
+            return
+        if name == self._target:
+            return
+        if duration < 0.0:
+            raise ValueError(f"duration={duration}: una transición no dura menos que nada")
+        self._target = name
+        self._transition = float(duration)
+        self._elapsed = 0.0
+        # El reloj propio del destino, que solo usa el camino saboteado.
+        self._phase_b = 0.0
+
+    def update(self, dt: float) -> None:
+        """Avanza la fase y el peso de la transición."""
+        if dt < 0.0:
+            raise ValueError(f"dt={dt}: el tiempo no va hacia atrás")
+        if self._target is not None:
+            self._elapsed += dt
+        # La fase avanza con el periodo **de ahora**, que es el interpolado. Se
+        # lee después de sumar `_elapsed` para que el peso de este frame sea el
+        # que manda, y antes de cerrar la transición para que el último frame no
+        # dé un salto de ritmo.
+        periodo = self.period
+        if periodo > 0.0:
+            self._phase = (self._phase + dt / periodo) % 1.0
+        if self._target is not None:
+            destino = self._states[self._target].period
+            if destino > 0.0:
+                self._phase_b = (self._phase_b + dt / destino) % 1.0
+        if self._target is not None and self._elapsed >= self._transition:
+            self._current = self._target
+            self._target = None
+            self._elapsed = 0.0
+
+    # -- resultado --
+
+    def pose(self):
+        """La pose local `(t, r, s)` de este instante."""
+        estado_a = self._states[self._current]
+        if self._target is None:
+            from engine.assets.skeleton import sample_clip
+
+            return sample_clip(estado_a.clip, self._skel, self._phase * estado_a.period)
+        estado_b = self._states[self._target]
+        if not self._sync_phase:
+            # **El sabotaje declarado de C8: cada clip con su propio reloj.** El
+            # destino arranca su ciclo desde cero al pedir la transición, que es
+            # lo que hace un grafo que no sincroniza nada. Mientras el origen va
+            # por donde iba, el destino empieza a pisar desde el principio: se
+            # mezcla el pie que apoya con el que vuela.
+            from engine.assets.skeleton import sample_clip
+
+            pose_a = sample_clip(estado_a.clip, self._skel, self._phase * estado_a.period)
+            pose_b = sample_clip(estado_b.clip, self._skel, self._phase_b * estado_b.period)
+            return blend_poses(pose_a, pose_b, self.weight)
+        return sample_blended(
+            estado_a.clip,
+            estado_b.clip,
+            self._skel,
+            phase=self._phase,
+            w=self.weight,
+            phase_offset=self._offset(estado_a, estado_b),
+        )
+
+    def _offset(self, a: AnimState, b: AnimState) -> float:
+        if self._sync_node is None:
+            return 0.0
+        return a.contacts.phase_offset_to(b.contacts, self._sync_node)
+
+    def _require(self, name: str) -> None:
+        if name not in self._states:
+            raise KeyError(f"estado {name!r} desconocido: hay {sorted(self._states)}")
+
+
+def support_world_position(skel, pose, node: int) -> np.ndarray:
+    """Posición en el mundo de un nodo, dada una pose local. `(3,)`.
+
+    La usa el banco de C8 para seguir el pie de apoyo. Vive aquí y no en el
+    banco porque la necesita cualquiera que quiera clavar un pie —el *IK* de
+    apoyo del futuro, sin ir más lejos— y duplicarla sería tener dos
+    convenciones de «dónde está el pie».
+    """
+    from engine.assets.skeleton import global_poses
+
+    t, r, s = pose
+    return np.asarray(global_poses(skel, t=t, r=r, s=s)[node][3, :3], dtype=np.float64)

@@ -30,12 +30,16 @@ from engine.anim.contacts import (
     node_heights,
     phase_of,
 )
+from engine.anim.graph import DEFAULT_TRANSITION, AnimGraph, AnimState, support_world_position
 
 __all__ = [
     "DEFAULT_CONTACT_MARGIN",
     "DEFAULT_HEIGHT_MARGIN",
     "DEFAULT_SAMPLES",
+    "DEFAULT_TRANSITION",
     "SLERP_LINEAR_THRESHOLD",
+    "AnimGraph",
+    "AnimState",
     "ClipContacts",
     "ContactInterval",
     "blend_poses",
@@ -46,4 +50,5 @@ __all__ = [
     "quat_angle_between",
     "sample_blended",
     "slerp_many",
+    "support_world_position",
 ]

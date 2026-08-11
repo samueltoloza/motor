@@ -153,7 +153,23 @@ def clip_de_marcha(
     rodilla_der = amplitud_rodilla * np.maximum(0.0, -np.sin(fase + math.pi))
 
     raiz = np.zeros((LLAVES, 3), dtype=np.float32)
-    raiz[:, 2] = -avance * (tiempos / periodo)  # avanza hacia −Z, que es delante
+    # **El avance sigue la forma del pie, no una recta.** Con la raíz avanzando
+    # linealmente y el pie retrocediendo como `L·sin(θ)` —que es sinusoidal—, el
+    # pie de apoyo empieza y acaba en el mismo sitio pero **oscila ±0,08 m en
+    # medio**: un deslizamiento de **43 %** de la velocidad del personaje, sin
+    # ninguna transición de por medio, contra el 30 % que pide C8. El criterio
+    # lo suspendían los propios clips.
+    #
+    # Para clavar el pie, la raíz tiene que compensar exactamente su movimiento
+    # relativo: media vuelta de forma sinusoidal, y luego la siguiente pierna
+    # continúa desde donde acabó la anterior.
+    fase_ciclo = tiempos / periodo
+    medio = np.floor(2.0 * fase_ciclo)
+    u = fase_ciclo - 0.5 * medio
+    pierna = LONGITUD_PIERNA * np.sin(amplitud_muslo)
+    raiz[:, 2] = -(avance * 0.5) * medio + (
+        LONGITUD_PIERNA * np.sin(amplitud_muslo * np.cos(2.0 * np.pi * u)) - pierna
+    )
     # **La cadera compensa el arco de la pierna de apoyo.** Con la pierna rígida
     # y la cadera fija, un pie clavado obliga a que la cadera baje `L·(1−cos θ)`
     # cuando el muslo se inclina; si no baja, el que se hunde es el pie. Como las
@@ -174,12 +190,29 @@ def clip_de_marcha(
     )
 
 
+def zancada_natural(amplitud_muslo: float) -> float:
+    """Cuánto avanza el personaje por ciclo si el pie **no desliza**.
+
+    El pie de apoyo recorre de `+L·sin(θ)` a `−L·sin(θ)` respecto a la cadera
+    durante su media vuelta, así que la cadera tiene que avanzar `2·L·sin(θ)` en
+    ese medio ciclo para que el pie se quede clavado — el doble por ciclo
+    entero.
+
+    **Se deriva y no se declara**, y esa es la corrección que trajo el
+    subsistema 41. Con el avance puesto a ojo (1,4 m contra los 1,52 que pide la
+    pierna, y 3,0 contra 2,55 al correr) el banco patinaba **48,3 %** andando y
+    **36,6 %** corriendo *sin ninguna transición de por medio*: el criterio C8,
+    que pide ≤ 30 %, lo suspendían los propios clips antes de empezar a medir.
+    """
+    return 4.0 * LONGITUD_PIERNA * math.sin(amplitud_muslo)
+
+
 def clip_andar() -> AnimationClip:
-    """Zancada larga y lenta: 1,0 s por ciclo, 1,4 m de avance."""
+    """Zancada larga y lenta: 1,0 s por ciclo. El avance lo marca la pierna."""
     return clip_de_marcha(
         "andar",
         periodo=1.0,
-        avance=1.4,
+        avance=zancada_natural(math.radians(25.0)),
         amplitud_muslo=math.radians(25.0),
         amplitud_rodilla=math.radians(40.0),
         balanceo=1.0,
@@ -187,16 +220,17 @@ def clip_andar() -> AnimationClip:
 
 
 def clip_correr() -> AnimationClip:
-    """Zancada corta y rápida: 0,6 s por ciclo, 3,0 m de avance.
+    """Zancada corta y rápida: 0,6 s por ciclo. El avance lo marca la pierna.
 
-    Periodo **y** avance distintos de `andar` a propósito: la velocidad pasa de
-    1,4 m/s a 5,0 m/s, así que un `stride warping` que no ajuste la fase deja
-    los pies patinando de forma medible en vez de por un pelo.
+    Periodo **y** amplitud distintos de `andar` a propósito: la velocidad pasa
+    de 1,52 m/s a 4,24 m/s —**2,79×**—, así que un `stride warping` que no
+    ajuste la fase deja los pies patinando de forma medible en vez de por un
+    pelo.
     """
     return clip_de_marcha(
         "correr",
         periodo=0.6,
-        avance=3.0,
+        avance=zancada_natural(math.radians(45.0)),
         amplitud_muslo=math.radians(45.0),
         amplitud_rodilla=math.radians(80.0),
         balanceo=1.0,

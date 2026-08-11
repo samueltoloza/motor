@@ -26,6 +26,7 @@ from anim_fixtures import (
     dos_clips,
     esqueleto_bipedo,
     velocidad,
+    zancada_natural,
 )
 from engine.assets.skeleton import global_poses, sample_clip
 
@@ -77,12 +78,19 @@ class TestLosDosClips:
 
     def test_la_raiz_desplaza_y_a_velocidades_distintas(self) -> None:
         """**Propiedad 2.** C8 mide deslizamiento del pie, y un pie solo desliza
-        si el personaje avanza."""
+        si el personaje avanza.
+
+        Las velocidades **se derivan de la pierna**, no se declaran: el avance
+        que clava el pie es `4·L·sin(θ)`. Con los 1,4 y 3,0 m puestos a ojo que
+        tenía antes este banco, los clips patinaban **48,3 %** y **36,6 %** de
+        su propia velocidad *sin ninguna transición*, y C8 —que pide ≤ 30 %— lo
+        suspendían ellos solos antes de empezar a medir.
+        """
         a, c = clip_andar(), clip_correr()
         va, vc = velocidad(a), velocidad(c)
-        assert va == pytest.approx(1.4, abs=1e-3), va
-        assert vc == pytest.approx(5.0, abs=1e-3), vc
-        assert vc > 3.0 * va, f"andar {va:.2f} m/s contra correr {vc:.2f} m/s"
+        assert va == pytest.approx(zancada_natural(math.radians(25.0)) / 1.0, abs=1e-3), va
+        assert vc == pytest.approx(zancada_natural(math.radians(45.0)) / 0.6, abs=1e-3), vc
+        assert vc > 2.5 * va, f"andar {va:.2f} m/s contra correr {vc:.2f} m/s"
 
     def test_los_dos_animan_exactamente_los_mismos_canales(self) -> None:
         """**Propiedad 3.** Si uno animara la rodilla y el otro no, mezclarlos
