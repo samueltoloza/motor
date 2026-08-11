@@ -31,6 +31,7 @@ from engine.anim.contacts import (
     phase_of,
 )
 from engine.anim.graph import DEFAULT_TRANSITION, AnimGraph, AnimState, support_world_position
+from engine.anim.root_motion import FootLock, RootMotion, root_translation, strip_root
 
 __all__ = [
     "DEFAULT_CONTACT_MARGIN",
@@ -42,13 +43,17 @@ __all__ = [
     "AnimState",
     "ClipContacts",
     "ContactInterval",
+    "FootLock",
+    "RootMotion",
     "blend_poses",
     "detect_contacts",
     "lerp_many",
     "node_heights",
     "phase_of",
     "quat_angle_between",
+    "root_translation",
     "sample_blended",
     "slerp_many",
+    "strip_root",
     "support_world_position",
 ]

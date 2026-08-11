@@ -74,6 +74,7 @@ class AnimGraph:
 
     __slots__ = (
         "_current",
+        "_cycled",
         "_elapsed",
         "_phase",
         "_phase_b",
@@ -106,6 +107,7 @@ class AnimGraph:
         self._transition = DEFAULT_TRANSITION
         self._sync_phase = bool(sync_phase)
         self._sync_node = sync_node
+        self._cycled = False
 
     # -- consulta --
 
@@ -155,6 +157,40 @@ class AnimGraph:
         return 1.0 / ((1.0 / a) * (1.0 - w) + (1.0 / b) * w)
 
     @property
+    def cycled(self) -> bool:
+        """Si la fase dio la vuelta en el último `update`.
+
+        Lo necesita el root motion: en ese frame la raíz del clip salta de su
+        final a su principio, y restar posiciones sin saberlo devuelve el ciclo
+        entero con el signo cambiado — el personaje vuelve de un salto a donde
+        empezó, una vez por zancada.
+        """
+        return self._cycled
+
+    @property
+    def cycle_advance(self) -> np.ndarray:
+        """Desplazamiento de la raíz en un ciclo entero, interpolado. `(3,)`.
+
+        Se toma del **canal de la raíz** de cada clip y no de la diferencia
+        entre su primera y su última pose muestreada: la última llave y la
+        primera son el mismo instante del ciclo, y muestrear las dos daría cero.
+        """
+        advance = self._advance_of(self._states[self._current])
+        if self._target is None:
+            return advance
+        w = self.weight
+        return advance * (1.0 - w) + self._advance_of(self._states[self._target]) * w
+
+    @staticmethod
+    def _advance_of(state: AnimState) -> np.ndarray:
+        clip = state.clip
+        for channel in clip.channels:
+            if channel.path == "translation" and channel.node == 0:
+                values = np.asarray(channel.values, dtype=np.float64)
+                return values[-1] - values[0]
+        return np.zeros(3, dtype=np.float64)
+
+    @property
     def support_node(self) -> int | None:
         """El nodo que apoya ahora, según la anotación del estado dominante.
 
@@ -175,6 +211,7 @@ class AnimGraph:
         self._phase = 0.0
         self._phase_b = 0.0
         self._elapsed = 0.0
+        self._cycled = False
 
     def request(self, name: str, *, duration: float = DEFAULT_TRANSITION) -> None:
         """Pide una transición al estado `name`, con su duración declarada.
@@ -207,8 +244,11 @@ class AnimGraph:
         # que manda, y antes de cerrar la transición para que el último frame no
         # dé un salto de ritmo.
         periodo = self.period
+        self._cycled = False
         if periodo > 0.0:
-            self._phase = (self._phase + dt / periodo) % 1.0
+            avanzada = self._phase + dt / periodo
+            self._cycled = avanzada >= 1.0
+            self._phase = avanzada % 1.0
         if self._target is not None:
             destino = self._states[self._target].period
             if destino > 0.0:
