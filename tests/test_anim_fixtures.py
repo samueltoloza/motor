@@ -177,6 +177,6 @@ class TestLosDosClips:
         for t in np.linspace(0.0, periodo, 101):
             _, r, _ = sample_clip(andar, skel, float(t))
             angulo = 2.0 * math.asin(min(1.0, abs(float(r[MUSLO_IZQ][0]))))
-            exacto = abs(amplitud * math.sin(2.0 * math.pi * t / periodo))
+            exacto = abs(amplitud * math.cos(2.0 * math.pi * t / periodo))
             peor = max(peor, abs(angulo - exacto))
         assert math.degrees(peor) < 0.1, f"error de linealización {math.degrees(peor):.4f}°"

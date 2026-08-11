@@ -72,6 +72,22 @@ _CHECK_SERIAL = (
 )
 
 
+# `engine.anim` es **L2**: mezclar clips y anotar contactos es aritmética de
+# esqueleto, y los criterios C7, C8 y C9 de la Fase 12 se miden enteros sin
+# adaptador gráfico. Si el import arrastrase la RHI, esos tres criterios se
+# volverían tests de hardware que el CI por defecto se salta.
+#
+# **Existe por el hallazgo B8 del panel**: `test_layering` nombra los paquetes
+# uno a uno, así que un paquete nuevo sin su comprobación no dispara ningún
+# test — la frontera no existiría y nadie se enteraría hasta romperla.
+_CHECK_ANIM = (
+    "import sys; import engine.anim; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform', "
+    "'engine.render', 'engine.runtime') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
 # `engine.ui` es **L3 sin GPU**: la resolución de widgets es CPU pura y el
 # criterio C3 mide 200 interacciones sin abrir ventana. Si el import arrastrase
 # la RHI, ese criterio pasaría a ser un test de hardware que el CI por defecto
@@ -140,6 +156,12 @@ class TestLayering:
         assert _run(_CHECK_LIGHT) == 0, (
             "engine.light (L2) importó L0 o L3: las luces dejarían de poder "
             "empaquetarse sin adaptador gráfico"
+        )
+
+    def test_anim_no_importa_l0_ni_l3(self) -> None:
+        assert _run(_CHECK_ANIM) == 0, (
+            "engine.anim (L2) importó L0 o L3: los criterios de animación "
+            "dejarían de poder medirse sin adaptador gráfico"
         )
 
     def test_serial_no_importa_l0_ni_l3(self) -> None:

@@ -31,6 +31,7 @@ import math
 
 import numpy as np
 
+from engine.anim import ClipContacts, ContactInterval
 from engine.assets.skeleton import AnimationClip, Channel, SkeletonAsset
 
 #: Nodos, en **orden topológico por profundidad**, que es lo que
@@ -68,6 +69,10 @@ ROOT = 0
 PIE_IZQ, PIE_DER = 8, 9
 MUSLO_IZQ, MUSLO_DER = 2, 3
 RODILLA_IZQ, RODILLA_DER = 5, 6
+
+#: Longitud de la pierna estirada: los dos segmentos de 0,45 m. Es lo que la
+#: compensación de cadera necesita para clavar el pie de apoyo.
+LONGITUD_PIERNA = 0.90
 
 #: Llaves por ciclo. **49 y no 25**, y el número sale de una cuenta: la
 #: interpolación es LINEAR sobre sinusoides, así que el propio muestreo mete un
@@ -116,7 +121,7 @@ def clip_de_marcha(
     avance: float,
     amplitud_muslo: float,
     amplitud_rodilla: float,
-    balanceo: float = 0.03,
+    balanceo: float = 1.0,
 ) -> AnimationClip:
     """Un ciclo de marcha parametrizado. Un periodo = **dos pasos**.
 
@@ -132,16 +137,30 @@ def clip_de_marcha(
     tiempos = np.linspace(0.0, periodo, LLAVES, dtype=np.float32)
     fase = 2.0 * math.pi * tiempos / periodo
 
-    muslo_izq = amplitud_muslo * np.sin(fase)
-    muslo_der = amplitud_muslo * np.sin(fase + math.pi)
-    # La rodilla solo flexiona en un sentido —no hay rodillas que se doblen
-    # hacia delante— así que su curva es una sinusoide rectificada.
+    # **Coseno y no seno**, y no es cosmético. Con `cos`, cada pierna recorre su
+    # apoyo —de adelante (+A) a atrás (−A)— en una media vuelta limpia, y la
+    # izquierda apoya en [0, π) mientras la derecha lo hace en [π, 2π). Con
+    # `sin`, la pierna pasa por la vertical DOS veces por ciclo y el pie baja en
+    # las dos: el subsistema 40b lo destapó midiendo **dos intervalos de
+    # contacto por pie** y `duty = 0,484`, o sea fases enteras sin ningún pie
+    # apoyado — justo lo que C8 necesita que no pase.
+    muslo_izq = amplitud_muslo * np.cos(fase)
+    muslo_der = amplitud_muslo * np.cos(fase + math.pi)
+    # La rodilla flexiona **durante el vuelo** y solo hacia atrás: mientras la
+    # pierna apoya va estirada, que es lo que permite compensar su arco con la
+    # cadera y dejar el pie clavado.
     rodilla_izq = amplitud_rodilla * np.maximum(0.0, -np.sin(fase))
     rodilla_der = amplitud_rodilla * np.maximum(0.0, -np.sin(fase + math.pi))
 
     raiz = np.zeros((LLAVES, 3), dtype=np.float32)
     raiz[:, 2] = -avance * (tiempos / periodo)  # avanza hacia −Z, que es delante
-    raiz[:, 1] = balanceo * np.sin(2.0 * fase)  # el sube y baja va al doble
+    # **La cadera compensa el arco de la pierna de apoyo.** Con la pierna rígida
+    # y la cadera fija, un pie clavado obliga a que la cadera baje `L·(1−cos θ)`
+    # cuando el muslo se inclina; si no baja, el que se hunde es el pie. Como las
+    # dos piernas alternan y `cos` es par, la compensación es la misma fórmula
+    # para las dos y sale continua. `balanceo` la escala: a 1,0 el pie de apoyo
+    # queda **exactamente** a su altura de reposo.
+    raiz[:, 1] = -balanceo * LONGITUD_PIERNA * (1.0 - np.cos(amplitud_muslo * np.cos(fase)))
 
     return AnimationClip(
         name=nombre,
@@ -163,7 +182,7 @@ def clip_andar() -> AnimationClip:
         avance=1.4,
         amplitud_muslo=math.radians(25.0),
         amplitud_rodilla=math.radians(40.0),
-        balanceo=0.03,
+        balanceo=1.0,
     )
 
 
@@ -180,7 +199,7 @@ def clip_correr() -> AnimationClip:
         avance=3.0,
         amplitud_muslo=math.radians(45.0),
         amplitud_rodilla=math.radians(80.0),
-        balanceo=0.06,
+        balanceo=1.0,
     )
 
 
@@ -194,3 +213,33 @@ def velocidad(clip: AnimationClip) -> float:
 def dos_clips() -> tuple[SkeletonAsset, AnimationClip, AnimationClip]:
     """Lo que piden los bancos de 40, 41 y 42: esqueleto y los dos clips."""
     return esqueleto_bipedo(), clip_andar(), clip_correr()
+
+
+#: Fase en que cada pie empieza y acaba su apoyo, **por construcción**.
+#: `clip_de_marcha` pone el muslo en `A·cos(φ)`, así que la pierna izquierda
+#: recorre su apoyo —de adelante a atrás— en la primera media vuelta y la
+#: derecha en la segunda. No se detecta: se sabe, porque este banco genera los
+#: clips y conoce su parametrización.
+APOYO_IZQ = (0.0, 0.5)
+APOYO_DER = (0.5, 0.0)  # cruza el final del ciclo
+
+
+def contactos_declarados() -> ClipContacts:
+    """La anotación de contacto de los dos clips. Es la misma para ambos.
+
+    Que sea la misma no es casualidad ni descuido: los dos clips salen de
+    `clip_de_marcha` con la misma parametrización de fase, y solo cambian
+    periodo, avance y amplitudes. Eso es justo lo que hace útil el par para el
+    subsistema 41 — la fase es comparable aunque el tiempo no lo sea.
+
+    Se **declara** en vez de detectarse porque este banco conoce su propia
+    parametrización, y porque es como funciona un motor de verdad: el animador
+    marca los fotogramas de contacto. `engine.anim.detect_contacts` existe para
+    los clips que llegan sin esa marca, y el banco lo valida contra esto.
+    """
+    return ClipContacts(
+        (
+            ContactInterval(node=PIE_IZQ, start=APOYO_IZQ[0], end=APOYO_IZQ[1]),
+            ContactInterval(node=PIE_DER, start=APOYO_DER[0], end=APOYO_DER[1]),
+        )
+    )
