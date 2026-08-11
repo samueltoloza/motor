@@ -12,6 +12,14 @@ Que sea L2 no es una etiqueta: es lo que permite que los criterios de animación
 defecto los ejecute en vez de saltárselos.
 """
 
+from engine.anim.blend import (
+    SLERP_LINEAR_THRESHOLD,
+    blend_poses,
+    lerp_many,
+    quat_angle_between,
+    sample_blended,
+    slerp_many,
+)
 from engine.anim.contacts import (
     DEFAULT_CONTACT_MARGIN,
     DEFAULT_HEIGHT_MARGIN,
@@ -27,9 +35,15 @@ __all__ = [
     "DEFAULT_CONTACT_MARGIN",
     "DEFAULT_HEIGHT_MARGIN",
     "DEFAULT_SAMPLES",
+    "SLERP_LINEAR_THRESHOLD",
     "ClipContacts",
     "ContactInterval",
+    "blend_poses",
     "detect_contacts",
+    "lerp_many",
     "node_heights",
     "phase_of",
+    "quat_angle_between",
+    "sample_blended",
+    "slerp_many",
 ]
