@@ -9,12 +9,19 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from engine.assets.database import AssetDatabase, AssetRecord, content_hash
 from engine.assets.errors import AssetError
 from engine.assets.formats import MESH_VERSION, MeshAsset, read_mesh, write_mesh
 from engine.assets.gltf import import_glb
 from engine.assets.handle import AssetState, Handle
+from engine.assets.heightmaps import (
+    HEIGHTMAP_VERSION,
+    import_r16,
+    read_heightmap,
+    write_heightmap,
+)
 from engine.assets.images import TEXTURE_VERSION, TextureAsset, cook_image, read_texture_asset
 from engine.assets.iothread import IOThread
 from engine.assets.skeleton import (
@@ -25,6 +32,12 @@ from engine.assets.skeleton import (
     write_skeleton,
 )
 from engine.core.log import get_logger
+
+if TYPE_CHECKING:
+    # Solo para la anotación del resultado. Importarlo de verdad ataría
+    # `engine.assets` a `engine.terrain` sin necesidad: el servidor no
+    # construye heightmaps, solo devuelve lo que `read_heightmap` le da.
+    from engine.terrain import HeightMap
 
 _log = get_logger("assets")
 
@@ -38,10 +51,19 @@ _KIND_POR_SUFIJO = {
     ".gltf": "mesh",
     ".png": "texture",
     ".tga": "texture",
+    # `.r16` y no `.png`: un PNG en escala de grises ya mapea a `texture`, y un
+    # heightmap no es una textura — se muestrea en CPU, con interpolación
+    # bilineal propia y sin pasar por la GPU.
+    ".r16": "heightmap",
 }
 
 # tipo → sufijo del cocinado.
-_SUFIJO_COCINADO = {"mesh": ".mmesh", "texture": ".mtex", "skeleton": ".mskel"}
+_SUFIJO_COCINADO = {
+    "mesh": ".mmesh",
+    "texture": ".mtex",
+    "skeleton": ".mskel",
+    "heightmap": ".mheight",
+}
 
 
 def _clave(asset_id: str, kind: str) -> str:
@@ -75,6 +97,8 @@ def _version_cocinador(kind: str) -> int:
         return MESH_VERSION
     if kind == "skeleton":
         return SKELETON_VERSION
+    if kind == "heightmap":
+        return HEIGHTMAP_VERSION
     return TEXTURE_VERSION
 
 
@@ -473,7 +497,7 @@ class AssetServer:
             if kind == "mesh":
                 if not cooked_path.is_file():
                     write_mesh(cooked_path, import_glb(source.read_bytes()))
-                asset: MeshAsset | TextureAsset | SkeletonAsset = read_mesh(cooked_path)
+                asset: MeshAsset | TextureAsset | SkeletonAsset | HeightMap = read_mesh(cooked_path)
             elif kind == "skeleton":
                 if not cooked_path.is_file():
                     # **H3.** Aquí ponía `esqueleto, _clips, _piel = ...` y el
@@ -482,6 +506,18 @@ class AssetServer:
                     esqueleto, clips_, piel = import_skeleton(source.read_bytes())
                     write_skeleton(cooked_path, esqueleto, clips_, piel)
                 asset = read_skeleton(cooked_path)
+            elif kind == "heightmap":
+                if not cooked_path.is_file():
+                    # La escala viaja en el `.meta` porque un `.r16` no la lleva
+                    # dentro: sus 65.535 niveles pueden ser 100 m o 4.000, y
+                    # adivinarla daría un terreno plausible y equivocado.
+                    alturas, texel = import_r16(
+                        source.read_bytes(),
+                        texel_size=float(opciones.get("texel_size", 1.0)),
+                        height_scale=float(opciones.get("height_scale", 1.0)),
+                    )
+                    write_heightmap(cooked_path, alturas, texel_size=texel)
+                asset = read_heightmap(cooked_path)
             else:
                 if not cooked_path.is_file():
                     cook_image(source.read_bytes(), cooked_path, comprimir=comprimir)

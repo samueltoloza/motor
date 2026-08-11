@@ -12,6 +12,14 @@ es cosmético — la Constitución fija que la CPU se mide sin iGPU dibujando,
 porque con ella la contención de bus multiplica la simulación por ~4.
 """
 
+from engine.terrain.chunks import DEFAULT_CHUNK, ChunkGrid, chunk_mesh
 from engine.terrain.heightmap import HeightCache, HeightMap, ramp
 
-__all__ = ["HeightCache", "HeightMap", "ramp"]
+__all__ = [
+    "DEFAULT_CHUNK",
+    "ChunkGrid",
+    "HeightCache",
+    "HeightMap",
+    "chunk_mesh",
+    "ramp",
+]
