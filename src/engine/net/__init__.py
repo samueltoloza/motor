@@ -46,6 +46,14 @@ from engine.net.protocol import (
     sequence_distance,
     sequence_newer,
 )
+from engine.net.server import (
+    DEFAULT_MAX_CATCHUP,
+    DEFAULT_TICK_RATE,
+    DEFAULT_TIMEOUT_TICKS,
+    Server,
+    Session,
+    TickReport,
+)
 
 #: `UdpLink` **no se reexporta aquí a propósito.** Importar `engine.net` no puede
 #: arrastrar el socket: quien quiera hablar por la red de verdad escribe
@@ -54,6 +62,9 @@ from engine.net.protocol import (
 
 __all__ = [
     "ACK_WINDOW",
+    "DEFAULT_MAX_CATCHUP",
+    "DEFAULT_TICK_RATE",
+    "DEFAULT_TIMEOUT_TICKS",
     "FIRST_NET_ID",
     "MAX_NET_ID",
     "MAX_PAYLOAD",
@@ -68,6 +79,9 @@ __all__ = [
     "NetIdStatus",
     "ProtocolError",
     "Reassembler",
+    "Server",
+    "Session",
+    "TickReport",
     "sequence_distance",
     "sequence_newer",
 ]
