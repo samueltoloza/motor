@@ -21,12 +21,28 @@ contra un umbral de 0,10, y la implementación «correcta» de entonces daba 0,2
 — o sea que **el criterio lo suspendía el código bueno**, porque el código bueno
 no tenía con qué sincronizar.
 
-## Qué NO hace, declarado
+## Reemplazar una transición a medias: la mezcla se congela, no se tira
 
-Sin colas de transición: pedir un estado nuevo mientras otra transición está en
-curso **reemplaza** el destino y arranca desde la pose actual. Encolar exigiría
-decidir qué pasa con la fase de la transición abandonada, y esa decisión no la
-pide ningún criterio de esta fase.
+Pedir un estado nuevo mientras otra transición está en curso **reemplaza** el
+destino, y lo que queda como origen de la nueva transición no es el estado de
+partida de la vieja sino **la mezcla que sonaba en ese instante**.
+
+Escrito así porque la versión anterior decía «arranca desde la pose actual» y
+hacía lo contrario: al pedir C a mitad de A→B, el peso volvía a 0 y la pose
+saltaba a A de golpe. Medido con el defecto dentro, en un solo frame: **0,2028 m
+de traslación y 17,32° de giro**. Es el defecto que más se ve de todos —un
+personaje que da un tirón cada vez que el jugador cambia de idea a mitad de
+giro— y el único aviso era una frase de la documentación que decía justo lo que
+no pasaba.
+
+Por eso el origen es un `dict` de nombre → peso y no un nombre: congelar la
+mezcla de A y B como origen de la transición a C mantiene la pose continua, y
+el diccionario está **acotado por el número de estados del grafo** aunque el
+jugador cambie de idea cien veces — no crece un nivel por cambio.
+
+Sigue sin haber **colas**: la transición abandonada no se retoma. Encolar
+exigiría decidir qué pasa con su fase, y esa decisión no la pide ningún criterio
+de esta fase.
 """
 
 from __future__ import annotations
@@ -76,6 +92,7 @@ class AnimGraph:
         "_current",
         "_cycled",
         "_elapsed",
+        "_mix",
         "_phase",
         "_phase_b",
         "_skel",
@@ -100,6 +117,11 @@ class AnimGraph:
         if not self._states:
             raise ValueError("un grafo sin estados no puede reproducir nada")
         self._current = next(iter(self._states))
+        #: El ORIGEN de la transición en curso, como mezcla nombre → peso que
+        #: suma 1. Con una transición normal tiene un solo estado y todo se
+        #: comporta como antes; solo se puebla al reemplazar una transición a
+        #: medias, y ahí es lo que evita el tirón.
+        self._mix: dict[str, float] = {self._current: 1.0}
         self._target: str | None = None
         self._phase = 0.0
         self._phase_b = 0.0
@@ -133,28 +155,41 @@ class AnimGraph:
             return 1.0
         return min(1.0, self._elapsed / self._transition)
 
+    def weights(self) -> dict[str, float]:
+        """Los pesos **efectivos** de este instante, nombre → peso, suman 1.
+
+        Es la mezcla de origen escalada por lo que le queda, más el destino con
+        lo que ya ha ganado. Sin transición devuelve la mezcla tal cual, que
+        casi siempre es un solo estado con peso 1.
+        """
+        if self._target is None:
+            return dict(self._mix)
+        w = self.weight
+        out = {name: share * (1.0 - w) for name, share in self._mix.items()}
+        out[self._target] = out.get(self._target, 0.0) + w
+        return out
+
     @property
     def period(self) -> float:
-        """El periodo del ciclo **ahora**, interpolado entre los dos estados.
+        """El periodo del ciclo **ahora**, interpolado entre los estados vivos.
 
         Es el corazón del *stride warping*. Sin interpolarlo, la fase correría
-        al ritmo de uno de los dos clips y el otro iría a destiempo justo
-        mientras más se le ve — a mitad de la mezcla, cuando pesa la mitad.
+        al ritmo de uno de los clips y el otro iría a destiempo justo mientras
+        más se le ve — a mitad de la mezcla, cuando pesa la mitad.
         """
-        a = self._states[self._current].period
-        if self._target is None:
-            return a
-        b = self._states[self._target].period
-        w = self.weight
+        active = self.weights()
+        if len(active) == 1:
+            return self._states[next(iter(active))].period
         # **Se interpola la FRECUENCIA, no el periodo.** Lo que avanza la fase
         # es `1/T`, así que promediar `T` da una velocidad de zancada que no es
         # la media de las dos: entre 1,0 s y 0,6 s, el punto medio en periodo
         # (0,80 s) corre a 1,25 pasos/s mientras el punto medio en frecuencia
         # (0,75 s) corre a 1,33 — que es la media de 1,00 y 1,67. La segunda es
         # la que mantiene el pie pisando donde toca.
-        if a <= 0.0 or b <= 0.0:
-            return a * (1.0 - w) + b * w
-        return 1.0 / ((1.0 / a) * (1.0 - w) + (1.0 / b) * w)
+        periodos = [(self._states[n].period, w) for n, w in active.items()]
+        if any(t <= 0.0 for t, _ in periodos):
+            return sum(t * w for t, w in periodos)
+        return 1.0 / sum((1.0 / t) * w for t, w in periodos)
 
     @property
     def cycled(self) -> bool:
@@ -175,11 +210,10 @@ class AnimGraph:
         entre su primera y su última pose muestreada: la última llave y la
         primera son el mismo instante del ciclo, y muestrear las dos daría cero.
         """
-        advance = self._advance_of(self._states[self._current])
-        if self._target is None:
-            return advance
-        w = self.weight
-        return advance * (1.0 - w) + self._advance_of(self._states[self._target]) * w
+        total = np.zeros(3, dtype=np.float64)
+        for name, w in self.weights().items():
+            total += self._advance_of(self._states[name]) * w
+        return total
 
     @staticmethod
     def _advance_of(state: AnimState) -> np.ndarray:
@@ -198,8 +232,9 @@ class AnimGraph:
         transición manda el destino, y seguir consultando al de origen daría el
         pie contrario justo en la segunda mitad.
         """
-        estado = self._states[self._target] if self.weight > 0.5 else self._states[self._current]
-        return estado.contacts.support_at(self._phase)
+        active = self.weights()
+        dominante = max(active, key=lambda n: active[n])
+        return self._states[dominante].contacts.support_at(self._phase)
 
     # -- mando --
 
@@ -207,6 +242,7 @@ class AnimGraph:
         """Salta a un estado **sin transición**. Reinicia la fase."""
         self._require(name)
         self._current = name
+        self._mix = {name: 1.0}
         self._target = None
         self._phase = 0.0
         self._phase_b = 0.0
@@ -227,6 +263,17 @@ class AnimGraph:
             return
         if duration < 0.0:
             raise ValueError(f"duration={duration}: una transición no dura menos que nada")
+        if self._target is not None:
+            # **Se congela la mezcla que suena AHORA como origen de la nueva.**
+            # Poner el origen viejo devolvería el peso a 0 con la pose ya a
+            # medio camino, y eso es un tirón proporcional a lo que llevara
+            # avanzado: a mitad de A→B pedir C tiraba media mezcla de golpe.
+            self._mix = self.weights()
+            # El nombre de referencia —el que informa `current` y el que ancla
+            # los desfases de contacto— es el dominante de esa mezcla. Se fija
+            # aquí y no se recalcula por frame: un ancla que cambia sola movería
+            # la fase de todos los demás con ella.
+            self._current = max(self._mix, key=lambda n: self._mix[n])
         self._target = name
         self._transition = float(duration)
         self._elapsed = 0.0
@@ -255,6 +302,7 @@ class AnimGraph:
                 self._phase_b = (self._phase_b + dt / destino) % 1.0
         if self._target is not None and self._elapsed >= self._transition:
             self._current = self._target
+            self._mix = {self._current: 1.0}
             self._target = None
             self._elapsed = 0.0
 
@@ -263,10 +311,16 @@ class AnimGraph:
     def pose(self):
         """La pose local `(t, r, s)` de este instante."""
         estado_a = self._states[self._current]
-        if self._target is None:
+        if self._target is None and len(self._mix) == 1:
             from engine.assets.skeleton import sample_clip
 
             return sample_clip(estado_a.clip, self._skel, self._phase * estado_a.period)
+        if len(self._mix) > 1:
+            # Origen con varios estados: solo pasa tras reemplazar una
+            # transición a medias. Se mezcla incrementalmente en el orden del
+            # diccionario, que con dos estados da exactamente lo mismo que la
+            # ruta de siempre — de ahí que C7 y C8 midan lo que medían.
+            return self._blend_mix(self.weights())
         estado_b = self._states[self._target]
         if not self._sync_phase:
             # **El sabotaje declarado de C8: cada clip con su propio reloj.** El
@@ -286,6 +340,42 @@ class AnimGraph:
             phase=self._phase,
             w=self.weight,
             phase_offset=self._offset(estado_a, estado_b),
+        )
+
+    def _blend_mix(self, active: dict[str, float]):
+        """Mezcla N estados muestreados a la MISMA fase, por acumulación.
+
+        `blend_poses(acc, nuevo, w_i / (w_acumulado + w_i))` da el mismo
+        resultado que una media ponderada para traslaciones y escalas, y para
+        las rotaciones es el slerp encadenado que usa todo el mundo. Los pesos
+        nulos se saltan: mezclar con peso 0 no cambia el resultado pero
+        renormaliza el cuaternión, y eso mueve el último bit sin razón.
+        """
+        from engine.assets.skeleton import sample_clip
+
+        acumulado = 0.0
+        pose = None
+        for name, w in active.items():
+            if w <= 0.0:
+                continue
+            estado = self._states[name]
+            fase = (self._phase + self._offset_to(name)) % 1.0
+            sample = sample_clip(estado.clip, self._skel, fase * estado.period)
+            if pose is None:
+                pose, acumulado = sample, w
+            else:
+                pose = blend_poses(pose, sample, w / (acumulado + w))
+                acumulado += w
+        if pose is None:
+            estado = self._states[self._current]
+            return sample_clip(estado.clip, self._skel, self._phase * estado.period)
+        return pose
+
+    def _offset_to(self, name: str) -> float:
+        if self._sync_node is None or name == self._current:
+            return 0.0
+        return self._states[self._current].contacts.phase_offset_to(
+            self._states[name].contacts, self._sync_node
         )
 
     def _offset(self, a: AnimState, b: AnimState) -> float:

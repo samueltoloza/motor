@@ -55,6 +55,10 @@ _FACE_AXES = (
 
 FACES = 6
 
+#: El mayor finito representable en float16, que es el formato de la textura de
+#: entorno. Cualquier radiancia por encima se convierte a `inf` en silencio.
+FLOAT16_MAX = 65504.0
+
 
 def cube_directions(size: int) -> np.ndarray:
     """Direcciones unitarias del centro de cada téxel. Forma `(6, size, size, 3)`.
@@ -380,7 +384,15 @@ class EnvironmentMap:
                 f"la cadena de mips no encaja y el resto del nivel quedaría negro"
             )
         rgba = np.ones((FACES, lado, lado, 4), dtype=np.float16)
-        rgba[..., :3] = data.astype(np.float16)
+        # **Se recorta ANTES de convertir.** La textura es RGBA16F y el mayor
+        # finito que cabe en float16 es 65.504; un sol HDR de 1e5 W/sr/m² —que
+        # es un valor corriente en un `.hdr` de exterior— se convierte a `inf`
+        # sin aviso. Y `inf` no se queda en su téxel: la convolución del difuso
+        # promedia el hemisferio entero, así que un solo téxel infinito deja la
+        # cara completa en `inf`, el shader multiplica por el albedo y sale
+        # `nan`, que en la mayoría de GPUs se dibuja NEGRO. O sea: el síntoma de
+        # un entorno demasiado brillante era un objeto completamente oscuro.
+        rgba[..., :3] = np.clip(data, -FLOAT16_MAX, FLOAT16_MAX).astype(np.float16)
         self._gfx.write_texture(texture, rgba, mip_level=nivel, size=(lado, lado, FACES))
 
     @staticmethod

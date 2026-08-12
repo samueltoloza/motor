@@ -99,10 +99,17 @@ def read_heightmap(path: Path, *, mmap: bool = True):
     """
     from engine.terrain import HeightMap
 
-    data = path.read_bytes()
-    if len(data) < _HEADER.size:
-        raise AssetError(f"{path}: {len(data)} B no llegan ni a la cabecera")
-    magic, version, rows, cols, texel, _lo, _hi = _HEADER.unpack_from(data, 0)
+    # **Solo la cabecera, no el fichero entero.** Leerlo completo y luego
+    # mapearlo pagina los 64 MiB que el `mmap` existía para no pagar: el coste
+    # quedaba idéntico al de `mmap=False` y encima duplicado en memoria, sin que
+    # nada fallara — el parámetro no hacía nada. El tamaño para validar sale de
+    # `stat`, que no lee ni un byte de datos.
+    size_on_disk = path.stat().st_size
+    if size_on_disk < _HEADER.size:
+        raise AssetError(f"{path}: {size_on_disk} B no llegan ni a la cabecera")
+    with path.open("rb") as handle:
+        header = handle.read(_HEADER.size)
+    magic, version, rows, cols, texel, _lo, _hi = _HEADER.unpack(header)
     if magic != _MAGIC:
         raise AssetError(f"{path}: no es un .mheight (magic {magic!r})")
     if version != HEIGHTMAP_VERSION:
@@ -111,15 +118,17 @@ def read_heightmap(path: Path, *, mmap: bool = True):
             "Borra la caché de cocinados para regenerarlo."
         )
     expected = _HEADER.size + rows * cols * 4
-    if len(data) != expected:
-        raise AssetError(f"{path}: {len(data)} B para {rows}×{cols}, se esperaban {expected}")
+    if size_on_disk != expected:
+        raise AssetError(f"{path}: {size_on_disk} B para {rows}×{cols}, se esperaban {expected}")
     if mmap:
-        heights_out = np.memmap(path, dtype=np.float32, mode="r", offset=_HEADER.size).reshape(
-            rows, cols
-        )
+        heights_out = np.memmap(path, dtype=np.float32, mode="r", offset=_HEADER.size)[
+            : rows * cols
+        ].reshape(rows, cols)
     else:
-        heights_out = np.frombuffer(data, dtype=np.float32, offset=_HEADER.size).reshape(rows, cols)
-    return HeightMap(np.asarray(heights_out), texel_size=float(texel))
+        with path.open("rb") as handle:
+            handle.seek(_HEADER.size)
+            heights_out = np.frombuffer(handle.read(), dtype=np.float32).reshape(rows, cols)
+    return HeightMap(heights_out, texel_size=float(texel))
 
 
 def heightmap_bounds(path: Path) -> tuple[float, float]:

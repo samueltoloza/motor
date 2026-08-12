@@ -169,6 +169,29 @@ class TestEmpaquetado:
         assert np.allclose(p[120:123], [1.0, 2.0, 3.0])
         assert p[126] == 1.0
 
+    def test_mover_la_luz_conserva_su_near_y_su_far(self) -> None:
+        """`set_position` tenía `far=50.0` fijo en la firma, así que una luz
+        construida con `far=200` volvía a 50 en cuanto se movía: todo lo que
+        estuviera más lejos salía del volumen de sombra y dejaba de proyectar.
+
+        Se comprueba contra el punto, no contra las matrices: a 150 m de la luz
+        con `far=200` hay que quedar DENTRO del volumen, y con 50 fuera."""
+        m = PointShadowMap(self._GfxFalso(), size=64, near=0.5, far=200.0)
+        m.set_position((0.0, 0.0, 0.0))
+        assert np.allclose(m.view_projs, cube_face_view_projs((0.0, 0.0, 0.0), near=0.5, far=200.0))
+        # Un punto a 150 m sobre +X: cae en la cara 0 y su z de recorte ha de
+        # estar en [0, 1]. Con far=50 sale por encima de 1 y se recorta.
+        c = np.array([150.0, 0.0, 0.0, 1.0], dtype=np.float64) @ m.view_projs[0]
+        assert c[3] > 0.0 and 0.0 <= c[2] / c[3] <= 1.0, f"z_ndc={c[2] / c[3]:.4f}"
+
+    def test_mover_la_luz_admite_cambiar_el_far(self) -> None:
+        m = PointShadowMap(self._GfxFalso(), size=64, near=0.5, far=200.0)
+        m.set_position((0.0, 0.0, 0.0), far=30.0)
+        assert np.allclose(m.view_projs, cube_face_view_projs((0.0, 0.0, 0.0), near=0.5, far=30.0))
+        # Y el cambio PERSISTE: el siguiente movimiento no vuelve a 200.
+        m.set_position((1.0, 0.0, 0.0))
+        assert np.allclose(m.view_projs, cube_face_view_projs((1.0, 0.0, 0.0), near=0.5, far=30.0))
+
     def test_apagarla_se_ve_en_el_uniforme(self) -> None:
         m = PointShadowMap(self._GfxFalso(), size=64)
         m.enabled = False

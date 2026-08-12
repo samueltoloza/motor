@@ -279,7 +279,9 @@ class PointShadowMap:
     """
 
     __slots__ = (
+        "_far",
         "_fov",
+        "_near",
         "depth_bias",
         "enabled",
         "normal_bias",
@@ -311,6 +313,8 @@ class PointShadowMap:
         self.enabled = True
         self.position = np.zeros(3, dtype=np.float32)
         self._fov = fov
+        self._near = float(near)
+        self._far = float(far)
         self.view_projs = cube_face_view_projs((0.0, 0.0, 0.0), near=near, far=far, fov=fov)
         self.rects = atlas_rects()
         self.viewports = atlas_viewports(self.size)
@@ -325,16 +329,30 @@ class PointShadowMap:
             label=f"point-shadow-{self.size}",
         )
 
-    def set_position(self, position, *, near: float = 0.05, far: float = 50.0) -> None:
+    def set_position(
+        self, position, *, near: float | None = None, far: float | None = None
+    ) -> None:
         """Mueve la luz y recalcula sus seis matrices.
 
         Recalcularlas es obligatorio y no una optimización pendiente: las
         matrices llevan la posición dentro, y mover la luz sin tocarlas deja el
         cubo de sombra donde estaba — la luz alumbra desde un sitio y su sombra
         se proyecta desde otro, sin que nada falle.
+
+        `near` y `far` por defecto son **los del constructor**, no los de la
+        firma. Con valores fijos aquí, una luz construida con `far=200` volvía a
+        50 en cuanto se movía: todo lo que estuviera más lejos salía del volumen
+        de sombra y dejaba de proyectar, y el síntoma —sombras que desaparecen
+        al mover la luz— apunta a la posición, que es lo único que se tocó.
         """
         self.position[:] = np.asarray(position, dtype=np.float32).reshape(3)
-        self.view_projs = cube_face_view_projs(self.position, near=near, far=far, fov=self._fov)
+        if near is not None:
+            self._near = float(near)
+        if far is not None:
+            self._far = float(far)
+        self.view_projs = cube_face_view_projs(
+            self.position, near=self._near, far=self._far, fov=self._fov
+        )
 
     def pack(self) -> np.ndarray:
         self.params[:96] = self.view_projs.reshape(96)

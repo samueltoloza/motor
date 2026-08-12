@@ -110,6 +110,7 @@ class TerrainFeature(RenderFeature):
         "_bind",
         "_camera",
         "_chunks",
+        "_corners",
         "_gfx",
         "_grid",
         "_layout",
@@ -124,6 +125,9 @@ class TerrainFeature(RenderFeature):
         self._gfx = gfx
         self._grid = grid
         self._chunks: list[dict] = []
+        # `(n_chunks * 8, 4)`: las ocho esquinas de cada caja, en homogéneas y
+        # armadas UNA vez en `build`. Ver `visible_chunks`.
+        self._corners = np.zeros((0, 4), dtype=np.float32)
         self._pipeline = None
         self._bind = None
         self._layout = None
@@ -179,6 +183,15 @@ class TerrainFeature(RenderFeature):
                         "height": self._grid.height_range(cx, cz),
                     }
                 )
+        # Las esquinas no cambian nunca —la caja de un chunk es su rectángulo y
+        # su rango de alturas, los dos fijos— así que se arman aquí y no por
+        # frame. Ver `visible_chunks`.
+        corners = np.empty((len(self._chunks), 8, 4), dtype=np.float32)
+        for i, ch in enumerate(self._chunks):
+            x0, z0, x1, z1 = ch["bounds"]
+            y0, y1 = ch["height"]
+            corners[i] = [[x, y, z, 1.0] for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
+        self._corners = corners.reshape(-1, 4)
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
                 shader_wgsl=SHADER,
@@ -205,31 +218,33 @@ class TerrainFeature(RenderFeature):
         Se prueban las **ocho esquinas** contra el volumen de recorte. Con solo
         el centro, un chunk cuyo centro cae fuera pero cuyo borde entra se
         descarta y aparece un agujero al mirar de lado.
+
+        **De una sola multiplicación de matrices, no de un bucle de Python.**
+        Esto corre por frame y antes armaba un array de 8×4 por chunk: con 16×16
+        chunks son 256 llamadas a `np.array` con una lista por comprensión
+        dentro, y el culling —que existe para ahorrar tiempo— costaba más que
+        dibujarlo todo. Las esquinas se arman una vez en `build`, y aquí solo
+        queda una `(n·8, 4) @ (4, 4)` y seis comparaciones vectorizadas.
         """
+        n = len(self._chunks)
+        if n == 0:
+            return []
         vp = self._camera[:16].reshape(4, 4)
-        outside = []
-        for i, ch in enumerate(self._chunks):
-            x0, z0, x1, z1 = ch["bounds"]
-            y0, y1 = ch["height"]
-            corners = np.array(
-                [[x, y, z, 1.0] for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)],
-                dtype=np.float32,
-            )
-            clip = corners @ vp
-            w = np.abs(clip[:, 3])
-            # Un chunk se descarta solo si TODAS sus esquinas caen del mismo
-            # lado de un plano. Descartar cuando alguna cae fuera recortaría
-            # todo lo que asome por el borde de la pantalla.
-            if (
-                np.all(clip[:, 0] < -w)
-                or np.all(clip[:, 0] > w)
-                or np.all(clip[:, 1] < -w)
-                or np.all(clip[:, 1] > w)
-                or np.all(clip[:, 2] < 0.0)
-                or np.all(clip[:, 2] > w)
-            ):
-                outside.append(i)
-        return [i for i in range(len(self._chunks)) if i not in set(outside)]
+        clip = (self._corners @ vp).reshape(n, 8, 4)
+        w = np.abs(clip[:, :, 3])
+        x, y, z = clip[:, :, 0], clip[:, :, 1], clip[:, :, 2]
+        # Un chunk se descarta solo si TODAS sus esquinas caen del mismo lado de
+        # un plano. Descartar cuando alguna cae fuera recortaría todo lo que
+        # asome por el borde de la pantalla.
+        fuera = (
+            (x < -w).all(axis=1)
+            | (x > w).all(axis=1)
+            | (y < -w).all(axis=1)
+            | (y > w).all(axis=1)
+            | (z < 0.0).all(axis=1)
+            | (z > w).all(axis=1)
+        )
+        return np.flatnonzero(~fuera).tolist()
 
     def render(self, render_pass) -> None:
         render_pass.set_pipeline(self._pipeline)

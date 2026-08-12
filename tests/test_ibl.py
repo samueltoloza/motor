@@ -654,6 +654,63 @@ class TestEntornosPequenos:
             mapa._subir(_TexturaFalsa(), np.zeros((FACES, 8, 8, 3), dtype=np.float32), 0)
 
 
+class TestEntornoHdrQueDesborda:
+    """**IBL-3**, de la revisión adversarial de la Fase 12.
+
+    La textura de entorno es RGBA16F y el mayor finito de float16 es **65.504**.
+    Un `.hdr` de exterior con el sol dentro pasa de 1e5 W/sr/m² sin esfuerzo, y
+    `data.astype(np.float16)` lo convertía a `inf` sin aviso.
+
+    Y el `inf` no se queda en su téxel: la convolución del difuso promedia el
+    hemisferio, así que **un solo téxel infinito deja la cara entera en `inf`**;
+    el shader lo multiplica por el albedo y sale `nan`, que en la mayoría de
+    GPUs se dibuja negro. El síntoma de un entorno demasiado brillante era, por
+    tanto, un objeto completamente **oscuro** — que es lo contrario de lo que
+    lleva a mirar el brillo.
+    """
+
+    class _GfxCaptura:
+        def __init__(self) -> None:
+            self.subidas: list[np.ndarray] = []
+
+        def write_texture(self, texture, data, **kw) -> None:
+            self.subidas.append(np.asarray(data))
+
+    @staticmethod
+    def _mapa(gfx):
+        mapa = EnvironmentMap.__new__(EnvironmentMap)
+        mapa._gfx = gfx
+        return mapa
+
+    @pytest.mark.parametrize("radiancia", [1e5, 6.5e4, 1e38])
+    def test_una_radiancia_enorme_no_se_convierte_en_infinito(self, radiancia: float) -> None:
+        class _TexturaFalsa:
+            width = 8
+
+        gfx = self._GfxCaptura()
+        datos = np.full((FACES, 8, 8, 3), 1.0, dtype=np.float32)
+        datos[0, 4, 4] = radiancia  # el sol, en un solo téxel
+        self._mapa(gfx)._subir(_TexturaFalsa(), datos, 0)
+        subido = gfx.subidas[0]
+        assert np.isfinite(subido).all(), f"{int((~np.isfinite(subido)).sum())} téxeles a inf"
+        assert float(subido.max()) <= 65504.0
+
+    def test_lo_que_cabe_en_float16_no_se_toca(self) -> None:
+        """El recorte no puede ser un recorte a ciegas: por debajo de 65.504 el
+        valor tiene que llegar tal cual, o estaría comprimiendo el rango
+        dinámico entero para arreglar el extremo."""
+
+        class _TexturaFalsa:
+            width = 4
+
+        gfx = self._GfxCaptura()
+        datos = np.array([1e-4, 1.0, 2048.0, 65504.0], dtype=np.float32)
+        campo = np.tile(datos.reshape(1, 1, 4, 1), (FACES, 4, 1, 3)).astype(np.float32)
+        self._mapa(gfx)._subir(_TexturaFalsa(), campo, 0)
+        subido = gfx.subidas[0][..., :3].astype(np.float32)
+        assert np.allclose(subido, campo.astype(np.float16).astype(np.float32), rtol=0, atol=0)
+
+
 @pytest.mark.gpu
 @pytest.mark.window
 class TestEntornoPequenoEnGpu:

@@ -116,6 +116,131 @@ class TestChunkMesh:
             assert normal[1] > 0.0, "un triángulo mira hacia abajo"
 
 
+class TestCostePorFrameDelCulling:
+    """**T2**, de la revisión adversarial de la Fase 12.
+
+    `visible_chunks()` corre **por frame** y armaba un `np.array` de 8×4 por
+    chunk, con una lista por comprensión dentro. Con 16×16 chunks son 256
+    llamadas a `np.array` para hacer 256 multiplicaciones de 8×4 por 4×4: el
+    culling —que existe para ahorrar tiempo— costaba más que dibujarlo todo.
+    Medido: **2,1804 ms por frame** contra **0,0810** vectorizado, o sea
+    **26,9×**, sobre un presupuesto de simulación de 3 ms enteros.
+
+    Las esquinas no cambian nunca, así que se arman una vez en `build` y aquí
+    solo queda una matriz `(n·8, 4)` y seis comparaciones vectorizadas.
+    """
+
+    CHUNKS = 256
+    #: Presupuesto por frame. El de simulación entero de la Constitución son 3
+    #: ms; un descarte de 256 cajas no puede llevarse ni una vigésima parte.
+    UMBRAL_MS = 0.15
+
+    class _GfxFalso:
+        """Lo mínimo que `TerrainFeature.build` toca. No dibuja nada: esto mide
+        el coste de CPU del culling, y con la iGPU dibujando se mediría la
+        contención de bus en vez del motor."""
+
+        def create_buffer(self, **kw):
+            return kw
+
+        def create_bind_group(self, layout, buffers, label=None):
+            return (layout, buffers)
+
+        def create_pipeline(self, desc):
+            return desc
+
+        def write_buffer(self, buffer, data) -> None:
+            pass
+
+    def _feature(self):
+        from engine.render.passes import RenderDestination
+        from engine.render.terrain import TerrainFeature
+        from engine.rhi import TextureFormat
+
+        # 257 téxeles en chunks de 16 celdas dan 16×16 = 256 chunks, que es la
+        # cuenta que importa: el coste del culling va con el número de chunks y
+        # no con el de téxeles.
+        grid = ChunkGrid(ramp(257, 257, slope=0.15, texel_size=1.0), chunk=16)
+        assert grid.count == self.CHUNKS, grid.count
+        feature = TerrainFeature(self._GfxFalso(), grid)
+        feature.build(
+            None,
+            RenderDestination(
+                color_formats=(TextureFormat.RGBA8_UNORM,),
+                depth=TextureFormat.DEPTH32_FLOAT,
+                width=1280,
+                height=720,
+            ),
+        )
+        return feature
+
+    def test_el_culling_de_256_chunks_cabe_en_el_presupuesto(self, capsys) -> None:
+        import time
+
+        from engine.render import look_at, perspective
+
+        feature = self._feature()
+        ojo = np.array([128.0, 60.0, 320.0], dtype=np.float32)
+        vista = look_at(
+            ojo, np.array([128.0, 10.0, 128.0], np.float32), np.array([0, 1, 0], np.float32)
+        )
+        feature.set_camera(vista @ perspective(math.radians(55.0), 16 / 9, 0.5, 600.0))
+
+        for _ in range(20):  # rodaje: la primera pasada paga la caché de numpy
+            feature.visible_chunks()
+        muestras = []
+        for _ in range(200):
+            t0 = time.perf_counter()
+            visibles = feature.visible_chunks()
+            muestras.append((time.perf_counter() - t0) * 1000.0)
+        p50 = float(np.median(muestras))
+        with capsys.disabled():
+            print(
+                f"\nT2 - culling de {self.CHUNKS} chunks, por frame\n"
+                f"  p50 {p50:.4f} ms · p99 {np.percentile(muestras, 99):.4f} · "
+                f"max {max(muestras):.4f}  (umbral {self.UMBRAL_MS} ms)\n"
+                f"  visibles {len(visibles)} de {self.CHUNKS}"
+            )
+        # Que descarte algo: un culling que no descarta nada mediría el camino
+        # barato y el presupuesto no diría nada del real.
+        assert 0 < len(visibles) < self.CHUNKS
+        assert p50 < self.UMBRAL_MS, f"el culling cuesta {p50:.4f} ms por frame"
+
+    def test_vectorizar_no_cambia_lo_que_descarta(self) -> None:
+        """El mismo veredicto que el bucle de una en una, chunk a chunk. Un
+        culling más rápido que descarte de más deja agujeros en el terreno, y
+        eso no lo delata ningún reloj."""
+        from engine.render import look_at, perspective
+
+        feature = self._feature()
+        for objetivo in (
+            (128.0, 10.0, 128.0),  # de frente
+            (0.0, 0.0, 0.0),  # a una esquina
+            (128.0, 900.0, 900.0),  # al cielo: no entra ninguno
+        ):
+            vista = look_at(
+                np.array([128.0, 60.0, 320.0], np.float32),
+                np.array(objetivo, np.float32),
+                np.array([0, 1, 0], np.float32),
+            )
+            feature.set_camera(vista @ perspective(math.radians(55.0), 16 / 9, 0.5, 600.0))
+            vp = np.asarray(feature._camera[:16], dtype=np.float32).reshape(4, 4)
+            uno_a_uno = []
+            for i in range(feature.chunk_count):
+                clip = feature._corners[i * 8 : i * 8 + 8] @ vp
+                w = np.abs(clip[:, 3])
+                if not (
+                    np.all(clip[:, 0] < -w)
+                    or np.all(clip[:, 0] > w)
+                    or np.all(clip[:, 1] < -w)
+                    or np.all(clip[:, 1] > w)
+                    or np.all(clip[:, 2] < 0.0)
+                    or np.all(clip[:, 2] > w)
+                ):
+                    uno_a_uno.append(i)
+            assert feature.visible_chunks() == uno_a_uno, objetivo
+
+
 class TestC15Cocinado:
     """**43c.** El heightmap como cuarto tipo cocinado.
 
@@ -181,6 +306,30 @@ class TestC15Cocinado:
         lo, hi = heightmap_bounds(destino)
         assert lo == pytest.approx(-3.0, abs=1e-5)
         assert hi == pytest.approx(17.0, abs=1e-5)
+
+    def test_el_mmap_no_pagina_el_fichero_entero(self, monkeypatch) -> None:
+        """`read_heightmap` hacía `path.read_bytes()` y LUEGO memmapeaba.
+
+        O sea que `mmap=True` pagaba los 64 MiB que el `mmap` existía para no
+        pagar, y encima los dejaba duplicados en memoria: el parámetro no hacía
+        nada y nada fallaba. Se comprueba prohibiendo la lectura completa — si
+        vuelve, el test revienta con `AssertionError` en vez de seguir en
+        silencio."""
+        alturas = np.linspace(0.0, 9.0, 64 * 64, dtype=np.float32).reshape(64, 64)
+        destino = Path(tempfile.mkdtemp()) / "t.mheight"
+        write_heightmap(destino, alturas, texel_size=1.0)
+
+        def prohibido(self):
+            raise AssertionError("read_bytes: el mmap no puede leer el fichero entero")
+
+        monkeypatch.setattr(Path, "read_bytes", prohibido)
+        hm = read_heightmap(destino, mmap=True)
+        assert (hm.rows, hm.cols) == (64, 64)
+        assert np.allclose(hm.heights, alturas)
+        # Y sigue siendo un mapeo, no una copia: perder eso convertiría el
+        # `mmap=True` en un `read` con otro nombre.
+        base = hm.heights if isinstance(hm.heights, np.memmap) else hm.heights.base
+        assert isinstance(base, np.memmap), f"heights es {type(hm.heights).__name__}, no un memmap"
 
     def test_un_fichero_ajeno_se_rechaza(self) -> None:
         from engine.assets.formats import AssetError

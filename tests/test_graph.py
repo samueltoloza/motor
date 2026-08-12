@@ -21,6 +21,7 @@ from anim_fixtures import (
     velocidad,
     zancada_natural,
 )
+from engine.anim.blend import quat_angle_between
 from engine.anim.graph import (
     DEFAULT_TRANSITION,
     AnimGraph,
@@ -140,6 +141,119 @@ class TestGrafo:
         g.play("a")
         g.update(0.25)  # fase 0,25: apoya el izquierdo
         assert g.support_node is not None
+
+
+class TestReemplazarUnaTransicionAMedias:
+    """**A3.** Pedir un estado nuevo con otra transición en curso.
+
+    El módulo declaraba «arranca desde la pose actual» y hacía lo contrario: el
+    peso volvía a 0 con la mezcla a medio camino, así que la pose saltaba al
+    estado de partida de golpe. Es el defecto más visible de la fase —un tirón
+    cada vez que el jugador cambia de idea a mitad de giro— y su único aviso era
+    una frase de la documentación que decía justo lo que no pasaba.
+    """
+
+    @staticmethod
+    def _tres_estados() -> AnimGraph:
+        contactos = contactos_declarados()
+        trotar = clip_de_marcha(
+            "trotar",
+            periodo=0.8,
+            avance=zancada_natural(math.radians(35.0)),
+            amplitud_muslo=math.radians(35.0),
+            amplitud_rodilla=math.radians(60.0),
+        )
+        return AnimGraph(
+            esqueleto_bipedo(),
+            [
+                AnimState("a", clip_andar(), contactos),
+                AnimState("b", clip_correr(), contactos),
+                AnimState("c", trotar, contactos),
+            ],
+        )
+
+    @staticmethod
+    def _salto(antes, despues) -> tuple[float, float]:
+        """`(mayor salto de traslación en m, mayor giro en grados)`."""
+        ta, ra, _ = antes
+        tb, rb, _ = despues
+        desplazamiento = float(np.abs(np.asarray(tb) - np.asarray(ta)).max())
+        giro = float(np.degrees(quat_angle_between(ra, rb)).max())
+        return desplazamiento, giro
+
+    def test_la_pose_no_da_un_tiron(self, capsys) -> None:
+        """El instante del reemplazo es continuo: la pose justo después de
+        `request` es la misma que justo antes, porque el peso del destino nuevo
+        arranca en 0 y el origen es **la mezcla que sonaba**, no el estado de
+        partida de la transición que se abandona."""
+        g = self._tres_estados()
+        g.play("a")
+        g.request("b", duration=0.5)
+        g.update(0.25)
+        assert g.weight == pytest.approx(0.5, abs=1e-9)
+        antes = g.pose()
+        g.request("c", duration=0.5)
+        despues = g.pose()
+        desplazamiento, giro = self._salto(antes, despues)
+        with capsys.disabled():
+            print(
+                f"\nA3 - reemplazar A->B al 50 % por A->C\n"
+                f"  salto de traslacion {desplazamiento:.6f} m · de giro {giro:.4f}°\n"
+                f"  pesos tras el reemplazo: "
+                f"{ {k: round(v, 4) for k, v in g.weights().items()} }"
+            )
+        # El umbral es el suelo de `quat_angle_between` en float32 (0,056°), no
+        # una tolerancia elegida: por debajo de eso el ángulo mide su propio
+        # ruido. Con el defecto dentro, medido: **0,2028 m y 17,32°** de golpe
+        # en un frame — tres órdenes de magnitud por encima.
+        assert desplazamiento < 1e-4, f"la pose salta {desplazamiento:.6f} m"
+        assert giro < 0.06, f"la pose gira {giro:.4f}° de golpe"
+
+    def test_el_origen_congelado_conserva_los_dos_estados(self) -> None:
+        g = self._tres_estados()
+        g.play("a")
+        g.request("b", duration=0.5)
+        g.update(0.25)
+        g.request("c", duration=0.5)
+        pesos = g.weights()
+        assert set(pesos) == {"a", "b", "c"}
+        assert pesos["a"] == pytest.approx(0.5) and pesos["b"] == pytest.approx(0.5)
+        assert pesos["c"] == pytest.approx(0.0)
+        assert sum(pesos.values()) == pytest.approx(1.0)
+
+    def test_la_mezcla_no_crece_con_los_cambios_de_idea(self) -> None:
+        """Acotada por el número de estados del grafo y no por el número de
+        veces que el jugador cambia de idea: si creciera un nivel por cambio,
+        el coste de `pose()` subiría sin techo durante una partida."""
+        g = self._tres_estados()
+        g.play("a")
+        for i in range(60):
+            g.request(("a", "b", "c")[i % 3], duration=0.5)
+            g.update(0.05)
+            assert len(g.weights()) <= 3
+        assert sum(g.weights().values()) == pytest.approx(1.0)
+
+    def test_al_completarse_la_mezcla_se_colapsa(self) -> None:
+        g = self._tres_estados()
+        g.play("a")
+        g.request("b", duration=0.5)
+        g.update(0.25)
+        g.request("c", duration=0.5)
+        g.update(0.5)
+        assert g.current == "c" and g.target is None
+        assert g.weights() == {"c": 1.0}
+
+    def test_pedir_a_donde_ya_se_va_sigue_sin_reiniciar(self) -> None:
+        """La guarda de siempre, ahora que hay más caminos por los que colarse:
+        repetir la orden cada frame no puede congelar al personaje."""
+        g = self._tres_estados()
+        g.play("a")
+        g.request("b", duration=0.5)
+        g.update(0.25)
+        for _ in range(5):
+            g.request("b", duration=0.5)
+        assert g.weight == pytest.approx(0.5, abs=1e-9)
+        assert set(g.weights()) == {"a", "b"}
 
 
 class TestStrideWarping:
