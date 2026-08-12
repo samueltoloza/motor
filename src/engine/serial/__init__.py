@@ -4,6 +4,11 @@ Capa L2: no toca GPU ni ventana. La partida se vuelca desde `World.snapshot()`,
 que es la deuda que la Fase 6 dejó nombrada y esta fase paga.
 """
 
+from engine.serial.arena import (
+    ScratchArena,
+    ScratchArenaMismatch,
+    block_nbytes,
+)
 from engine.serial.formato import (
     MAGIC,
     MAGICS_LEGIBLES,
@@ -27,7 +32,10 @@ __all__ = [
     "ModuleScratch",
     "SaveError",
     "SaveInfo",
+    "ScratchArena",
+    "ScratchArenaMismatch",
     "ScratchMismatch",
+    "block_nbytes",
     "checksum",
     "load",
     "registered",
