@@ -390,3 +390,63 @@ class TestC14:
         cache.update(x, z)
         assert cache.resampled == 4
         assert np.allclose(cache.heights, hm.sample(x, z), atol=5e-3)
+
+
+class TestC11EnRelieveReal:
+    """**T3**, de la revisión adversarial: C11 se medía solo sobre rampas.
+
+    Sobre una rampa la superficie es plana, así que su gradiente es constante y
+    **cada triángulo tiene exactamente esa misma normal**: el sabotaje que el
+    diseño declara —usar la normal del triángulo— separa **0,000°**, y el
+    criterio lo pasaba sin poder distinguirlo de la implementación correcta.
+
+    Medido sobre relieve con ruido: **p50 4,66°, p95 29,98°, máximo 68,63°**, del
+    orden de los 50,3° de p95 que el panel había publicado.
+    """
+
+    def test_sobre_rampa_el_sabotaje_no_separa(self) -> None:
+        """La demostración de por qué el criterio necesitaba otro terreno."""
+        from engine.terrain import triangle_slope
+
+        hm = ramp(64, 64, slope=math.tan(math.radians(25.0)), texel_size=TEXEL)
+        rng = np.random.default_rng(11)
+        x = rng.uniform(2.0, 60.0, 2000)
+        z = rng.uniform(2.0, 60.0, 2000)
+        dif = np.abs(np.degrees(hm.slope(x, z)) - np.degrees(triangle_slope(hm, x, z)))
+        assert float(dif.max()) < 1e-6, (
+            f"sobre rampa el sabotaje separa {dif.max():.4f}°: la premisa de este "
+            f"test es falsa y C11 sí arbitraría con rampas"
+        )
+
+    def test_sobre_relieve_real_el_gradiente_y_el_triangulo_difieren(self, capsys) -> None:
+        """Y aquí el criterio sí arbitra."""
+        from engine.terrain import triangle_slope
+
+        rng = np.random.default_rng(11)
+        hm = HeightMap(rng.uniform(0.0, 5.0, (64, 64)).astype(np.float32), texel_size=TEXEL)
+        x = rng.uniform(2.0, 60.0, 4000)
+        z = rng.uniform(2.0, 60.0, 4000)
+        dif = np.abs(np.degrees(hm.slope(x, z)) - np.degrees(triangle_slope(hm, x, z)))
+        with capsys.disabled():
+            print(
+                f"\nC11/relieve - gradiente bilineal contra normal del triangulo\n"
+                f"  p50 {np.median(dif):.3f}° · p95 {np.percentile(dif, 95):.3f}° · "
+                f"max {dif.max():.3f}°  (sobre rampa: 0,000°)"
+            )
+        assert float(np.percentile(dif, 95)) > 10.0, (
+            "el sabotaje no separa ni sobre relieve: C11 no arbitraría en ningún terreno"
+        )
+
+    def test_el_gradiente_sigue_siendo_el_de_la_bilineal_en_relieve(self) -> None:
+        """Y el que el motor usa es el bueno: se comprueba contra la derivada
+        numérica de `sample`, que es la superficie sobre la que se camina."""
+        rng = np.random.default_rng(12)
+        hm = HeightMap(rng.uniform(0.0, 5.0, (64, 64)).astype(np.float32), texel_size=TEXEL)
+        x = rng.integers(2, 60, 500) + rng.uniform(0.2, 0.8, 500)
+        z = rng.integers(2, 60, 500) + rng.uniform(0.2, 0.8, 500)
+        h = 1e-2
+        dx_num = (hm.sample(x + h, z) - hm.sample(x - h, z)) / (2 * h)
+        dz_num = (hm.sample(x, z + h) - hm.sample(x, z - h)) / (2 * h)
+        dx, dz = hm.gradient(x, z)
+        assert np.abs(dx - dx_num).max() < 5e-3
+        assert np.abs(dz - dz_num).max() < 5e-3

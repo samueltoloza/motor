@@ -13,7 +13,7 @@ porque con ella la contención de bus multiplica la simulación por ~4.
 """
 
 from engine.terrain.chunks import DEFAULT_CHUNK, ChunkGrid, chunk_mesh
-from engine.terrain.heightmap import HeightCache, HeightMap, ramp
+from engine.terrain.heightmap import HeightCache, HeightMap, ramp, triangle_slope
 
 __all__ = [
     "DEFAULT_CHUNK",
@@ -22,4 +22,5 @@ __all__ = [
     "HeightMap",
     "chunk_mesh",
     "ramp",
+    "triangle_slope",
 ]

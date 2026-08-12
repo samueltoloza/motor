@@ -377,3 +377,33 @@ class HeightCache:
         self._iz[:] = np.nan
         for c in self._corners:
             c[:] = 0.0
+
+
+def triangle_slope(heightmap: HeightMap, x, z) -> np.ndarray:
+    """Pendiente por la normal del **triángulo**, no del gradiente bilineal.
+
+    **Existe solo como sabotaje declarado de C11.** El diseño lo nombra como el
+    error a batir, y el panel midió que separa p95 50,3° y máximo 72,9° de la
+    pendiente real. El problema es que sobre una **rampa** —el único terreno con
+    el que C11 se medía— las dos coinciden **exactamente**: la superficie es
+    plana, así que su gradiente es constante y cada triángulo tiene esa misma
+    normal. Medido: 0,000° de separación sobre rampa contra p95 29,98° y máximo
+    68,63° sobre relieve con ruido.
+
+    De ahí que C11 necesite un terreno no lineal: con rampas el criterio no
+    puede distinguir la implementación correcta de la que descalifica.
+    """
+    cx, cz, tx, tz = heightmap._cell(x, z)
+    h = heightmap.heights
+    t = heightmap.texel_size
+    h00 = h[cz, cx].astype(np.float64)
+    h10 = h[cz, cx + 1].astype(np.float64)
+    h01 = h[cz + 1, cx].astype(np.float64)
+    h11 = h[cz + 1, cx + 1].astype(np.float64)
+    # Cada celda son dos triángulos partidos por la diagonal; la normal es la
+    # del triángulo en que cae el punto, y por eso es **discontinua** en la
+    # diagonal — que es justo lo que la hace mala para decidir por dónde se anda.
+    bajo = tx + tz < 1.0
+    dx = np.where(bajo, h10 - h00, h11 - h01) / t
+    dz = np.where(bajo, h01 - h00, h11 - h10) / t
+    return np.arctan(np.hypot(dx, dz))

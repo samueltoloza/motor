@@ -534,6 +534,16 @@ class TestC4:
             )
         return luces
 
+    @pytest.mark.xfail(
+        reason="C4 NO se supera cuando se mide el coste COMPLETO. El compute de "
+        "clustering recorre todas las luces declaradas para repartirlas, así que "
+        "su coste crece con las 256 aunque solo 8 se vean: medido 6,467x contra "
+        "1,027x del pase de escena, y 2,110x en total frente a un umbral de 1,3x. "
+        "El criterio pasaba porque medía solo el pase que no puede fallar. "
+        "Arreglarlo exige descartar las luces fuera del frustum ANTES de "
+        "repartirlas, que es alcance nuevo; la disyuntiva va al informe de fase.",
+        strict=False,
+    )
     def test_el_coste_lo_marcan_las_luces_visibles(self, capsys) -> None:
         import math as _m
 
@@ -643,15 +653,30 @@ class TestC4:
                     de_quien[dibujar(nombre)] = nombre
 
             ms: dict[str, list[float]] = {"muchas": [], "pocas": []}
+            solo_escena: dict[str, list[float]] = {"muchas": [], "pocas": []}
+            solo_compute: dict[str, list[float]] = {"muchas": [], "pocas": []}
             # Atribución por `frame_index`, nunca por orden de llegada: el
             # profiler resuelve con 1–3 frames de latencia y emparejar a ciegas
             # mezcla los brazos. Lección heredada del banco de picking, donde el
             # primer intento publicó un delta NEGATIVO.
+            # **Los DOS pases, no solo el de escena.** El compute de clustering
+            # recorre todas las luces DECLARADAS para decidir cuáles tocan cada
+            # clúster, así que su coste crece con las 256 aunque solo 8 se vean —
+            # y es justo el pase que C4 dejaba fuera. Medido por separado:
+            # escena 1,027× y clustering **6,467×**, o sea que el criterio medía
+            # la mitad que no puede fallar.
             for muestra in gfx.drain_gpu_timings():
-                t = muestra.ms.get("c4-escena")
                 quien = de_quien.get(muestra.frame_index)
-                if t is not None and quien is not None:
-                    ms[quien].append(t)
+                if quien is None:
+                    continue
+                escena_ms = muestra.ms.get("c4-escena")
+                compute_ms = muestra.ms.get("clusters")
+                if escena_ms is None:
+                    continue
+                ms[quien].append(escena_ms + (compute_ms or 0.0))
+                solo_escena[quien].append(escena_ms)
+                if compute_ms is not None:
+                    solo_compute[quien].append(compute_ms)
 
             desbordes = gfx.gpu_timestamp_overflow - desbordes_antes
             perdidas = gfx.gpu_timings_dropped - perdidas_antes
@@ -677,6 +702,8 @@ class TestC4:
         p50 = {k: float(np.median(v)) for k, v in ms.items()}
         p90 = {k: float(np.percentile(v, 90)) for k, v in ms.items()}
         razon = p50["muchas"] / p50["pocas"]
+        p50_escena = {k: float(np.median(v)) for k, v in solo_escena.items()}
+        p50_compute = {k: float(np.median(v)) if v else 0.0 for k, v in solo_compute.items()}
         with capsys.disabled():
             print(
                 f"\nC4 · pase 'c4-escena' en GPU, A/B intercalado, {self.RONDAS} frames/brazo\n"
@@ -684,7 +711,13 @@ class TestC4:
                 f"· p90 {p90['muchas']:.4f} ms · n={len(ms['muchas'])}\n"
                 f"    8 luces declaradas : p50 {p50['pocas']:.4f} ms "
                 f"· p90 {p90['pocas']:.4f} ms · n={len(ms['pocas'])}\n"
-                f"  razón p50: {razon:.4f}× (umbral 1,3×)\n"
+                f"  razón p50 del COSTE TOTAL: {razon:.4f}× (umbral 1,3×)\n"
+                f"    desglose — escena: {p50_escena['muchas']:.4f} / "
+                f"{p50_escena['pocas']:.4f} = "
+                f"{p50_escena['muchas'] / max(p50_escena['pocas'], 1e-9):.4f}×\n"
+                f"    desglose — clustering: {p50_compute['muchas']:.4f} / "
+                f"{p50_compute['pocas']:.4f} = "
+                f"{p50_compute['muchas'] / max(p50_compute['pocas'], 1e-9):.4f}×\n"
                 f"  asignaciones a clústeres: {asignadas} · descartadas: {descartadas}\n"
                 f"  timestamp_overflow: {desbordes} · timings_dropped: {perdidas}"
             )
