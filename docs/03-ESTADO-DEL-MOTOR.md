@@ -161,8 +161,11 @@ motor.
 **El techo NO se encontró.** El barrido llegó a 32.000 agentes con el frame al
 18,7 % del presupuesto: lo que se agotó fue la escena. La Constitución §4 declara
 un techo de diseño de ~5.000 entidades, cifra de la Fase 6b cuando
-`asignar_objetivos` era el 56 % del frame y todo era Python. **Enmienda propuesta
-y pendiente de decisión del director: de «~5.000» a «≥ 32.000 medido».**
+`asignar_objetivos` era el 56 % del frame y todo era Python. **Enmienda
+ratificada por el director al abrir la Fase 13 y aplicada: de «~5.000» a
+«≥ 32.000 medido».** El número viejo se conserva acotado al patrón que aquella
+medida cubría —lógica por-entidad en bucle de Python, no vectorizada—, porque
+para ese patrón sigue siendo cierto.
 
 ### GPU
 

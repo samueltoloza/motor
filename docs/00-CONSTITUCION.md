@@ -69,7 +69,8 @@ Presupuesto jerárquico único — resuelve la contradicción detectada en la in
 
 Presupuestos de escala (órdenes de magnitud razonados, **pendientes de validación empírica en Fase 1**):
 
-- Lógica por-entidad en Python puro: techo de diseño **~5.000 entidades activas**.
+- Entidades activas: **≥ 32.000 medido** (enmienda de Fase 11, ratificada por el director al abrir la Fase 13). El barrido M1 llegó a 32.000 con el frame al **18,7 %** del presupuesto y **no encontró el techo**: el número que se escribe es hasta dónde se midió, no hasta dónde se cree que llega. El «~5.000 entidades en Python puro» que decía esta línea era de la Fase 6b, cuando `asignar_objetivos` era el 56 % del frame y todo era Python; sigue siendo cierto **para lógica por-entidad en bucle de Python**, que es lo que aquella medida cubría, y por eso se conserva abajo en vez de borrarse. Citar el techo global sin la enmienda produce una escala autoimpuesta por una cita invertida — el error que el panel de la Fase 11 rechazó.
+- Lógica por-entidad **en bucle de Python puro** (no vectorizada): techo de diseño **~5.000 entidades activas**. Es el número de la Fase 6b y solo aplica a ese patrón.
 - Sistemas vectorizados (numpy SoA): **10⁵–10⁶ elementos**.
 - Llamadas a la API gráfica por frame: **centenares, no decenas de miles** (arquitectura GPU-driven obligatoria).
 

@@ -222,7 +222,7 @@ post-proceso, iluminación}` comparte pipeline y no se puede partir.
 
 **Diecinueve piezas entregadas, ninguna diferida. Veintiún criterios obtenidos y dos que NO ARBITRAN** —C16 y C22—: no fallan, es que su sabotaje no separa de su camino sano. La predicción falsable de la §9 del diseño («si el historial manda, U3 cae entera y la fase cierra con 15 piezas o menos») **se cumplió al revés**: el historial no mandó.
 
-C1 pasa de **8,0971 a 4,83–5,39 ms** y el techo **no se encontró**: el barrido llegó a 32.000 agentes con el frame al 19 % del presupuesto. Enmienda propuesta a la Constitución §4 —de «~5.000» a «≥ 32.000 medido»— pendiente de decisión del director.
+C1 pasa de **8,0971 a 4,83–5,39 ms** y el techo **no se encontró**: el barrido llegó a 32.000 agentes con el frame al 19 % del presupuesto. Enmienda a la Constitución §4 —de «~5.000» a «≥ 32.000 medido»— **ratificada por el director al abrir la Fase 13** y ya aplicada. El «~5.000» se conserva acotado a lógica por-entidad en bucle de Python, que es lo que aquella medida cubría.
 
 Revisión adversarial: 23 defectos, **todos cerrados**. 1.024 tests.
 
