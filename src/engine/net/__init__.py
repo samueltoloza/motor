@@ -33,11 +33,41 @@ from engine.net.identity import (
     NetIdRegistry,
     NetIdStatus,
 )
+from engine.net.link import LinkStats, LocalLink
+from engine.net.protocol import (
+    ACK_WINDOW,
+    MAX_PAYLOAD,
+    MTU,
+    PROTOCOL_ID,
+    Connection,
+    Header,
+    ProtocolError,
+    Reassembler,
+    sequence_distance,
+    sequence_newer,
+)
+
+#: `UdpLink` **no se reexporta aquí a propósito.** Importar `engine.net` no puede
+#: arrastrar el socket: quien quiera hablar por la red de verdad escribe
+#: `from engine.net.udp import UdpLink` y con eso deja dicho en su propio import
+#: que está cruzando a L0.
 
 __all__ = [
+    "ACK_WINDOW",
     "FIRST_NET_ID",
     "MAX_NET_ID",
+    "MAX_PAYLOAD",
+    "MTU",
+    "PROTOCOL_ID",
+    "Connection",
+    "Header",
+    "LinkStats",
+    "LocalLink",
     "NetIdExhausted",
     "NetIdRegistry",
     "NetIdStatus",
+    "ProtocolError",
+    "Reassembler",
+    "sequence_distance",
+    "sequence_newer",
 ]
