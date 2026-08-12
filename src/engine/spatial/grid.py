@@ -328,6 +328,111 @@ class SpatialGrid:
                     output[destino] = elegidas[mejora]
         return output
 
+    def within_radius(
+        self,
+        queries_xz: np.ndarray,
+        targets_xz: np.ndarray,
+        radius: float,
+    ) -> tuple[np.ndarray, np.ndarray, int]:
+        """Para cada consulta, **todos** los objetivos dentro de `radius`.
+
+        Devuelve `(offsets, indices, candidatos)` en forma CSR: los objetivos de
+        la consulta `i` son `indices[offsets[i]:offsets[i+1]]`. Y el tercero es
+        cuántos candidatos hubo que mirar, que es el instrumento del desperdicio
+        —ver abajo— y no un adorno.
+
+        **Existe porque la Fase 13 la necesita y no estaba.** El panel de la
+        Fase 12 lo dejó anotado en el expediente de red: `SpatialGrid` solo sabía
+        responder «el más cercano, k=1», y el interés por cliente pregunta lo
+        contrario. El panel de la Fase 13 midió que **sí cabe aquí**, en la
+        rejilla, y no en un subsistema propio.
+
+        El bucle va sobre las **(2r+1)² celdas del anillo**, con todas las
+        consultas a la vez — igual que `nearest`. Con celda de 12 m y radio 24
+        son 25 iteraciones para cualquier número de clientes; hacerlo al revés,
+        un bucle por cliente, es el patrón cuyo techo la Constitución §4 fija en
+        ~5.000, y aquí los clientes son el eje que se quiere escalar.
+
+        **El desperdicio está medido y se publica.** La rejilla responde por
+        celdas y el radio es un círculo, así que se miran más candidatos de los
+        que entran: el panel midió **2,2×** a radio 24 y **11,3×** a radio 6.
+        Ese cociente es el que dice cuándo el tamaño de celda está mal elegido, y
+        por eso sale de la función en vez de quedarse dentro.
+        """
+        queries_xz = np.asarray(queries_xz, dtype=np.float32).reshape(-1, 2)
+        targets_xz = np.asarray(targets_xz, dtype=np.float32).reshape(-1, 2)
+        if len(targets_xz) != self.n_indexed:
+            raise RhiGridDesincronizada(
+                f"la rejilla indexo {self.n_indexed} objetivos y la consulta trae "
+                f"{len(targets_xz)}: llama a `rebuild` antes de consultar"
+            )
+        k = len(queries_xz)
+        if k == 0 or self.n_indexed == 0:
+            return np.zeros(k + 1, dtype=np.int64), np.zeros(0, dtype=np.int32), 0
+        if radius <= 0.0:
+            raise ValueError(f"radius={radius}: un radio no positivo no ve nada")
+
+        rings = int(np.ceil(radius / self.cell_size))
+        cx = ((queries_xz[:, 0] - self.origin[0]) / self.cell_size).astype(np.int64)
+        cz = ((queries_xz[:, 1] - self.origin[1]) / self.cell_size).astype(np.int64)
+        np.clip(cx, 0, self.cells_x - 1, out=cx)
+        np.clip(cz, 0, self.cells_z - 1, out=cz)
+
+        r2 = np.float32(radius * radius)
+        owners: list[np.ndarray] = []
+        neighbours: list[np.ndarray] = []
+        candidates = 0
+        order = self.order
+        for dz in range(-rings, rings + 1):
+            for dx in range(-rings, rings + 1):
+                vx, vz = cx + dx, cz + dz
+                inside = (vx >= 0) & (vx < self.cells_x) & (vz >= 0) & (vz < self.cells_z)
+                if not inside.any():
+                    continue
+                rows = np.flatnonzero(inside)
+                celdas = vz[rows] * self.cells_x + vx[rows]
+                run_start = self._start[celdas].astype(np.int64)
+                run_len = self._counts[celdas].astype(np.int64)
+                total = int(run_len.sum())
+                if not total:
+                    continue
+                candidates += total
+                # Recorrido de tramos de longitud variable **sin bucle**: se
+                # repite el inicio de cada tramo y se le suma un contador que se
+                # reinicia en cada uno. Es lo mismo que haría un bucle anidado y
+                # cuesta dos llamadas a numpy.
+                base = np.repeat(run_start, run_len)
+                running = np.zeros(len(run_len) + 1, dtype=np.int64)
+                np.cumsum(run_len, out=running[1:])
+                offset_local = np.arange(total, dtype=np.int64) - np.repeat(running[:-1], run_len)
+                cand = order[base + offset_local]
+                owner = np.repeat(rows, run_len)
+                delta = targets_xz[cand] - queries_xz[owner]
+                inside_circle = (delta[:, 0] ** 2 + delta[:, 1] ** 2) <= r2
+                if not inside_circle.any():
+                    continue
+                owners.append(owner[inside_circle])
+                neighbours.append(cand[inside_circle])
+
+        if not owners:
+            return np.zeros(k + 1, dtype=np.int64), np.zeros(0, dtype=np.int32), candidates
+        owners_flat = np.concatenate(owners)
+        neighbours_flat = np.concatenate(neighbours)
+        # Estable, y la razón **no** es que el inestable varíe entre corridas —
+        # `quicksort` es determinista con la misma entrada, así que esa
+        # explicación sería falsa y ningún test la sostendría. La razón es que
+        # con estable el orden dentro de una consulta **es el del anillo de
+        # celdas**, que está definido por este código; con inestable es el que
+        # elija la implementación de numpy, y entonces dos máquinas con versiones
+        # distintas mandarían los mismos datos en otro orden. Sobre un cable eso
+        # no se ve hasta que alguien compara paquetes byte a byte.
+        sort_order = np.argsort(owners_flat, kind="stable")
+        owners_flat = owners_flat[sort_order]
+        neighbours_flat = neighbours_flat[sort_order].astype(np.int32)
+        offsets = np.zeros(k + 1, dtype=np.int64)
+        np.cumsum(np.bincount(owners_flat, minlength=k), out=offsets[1:])
+        return offsets, neighbours_flat, candidates
+
 
 def sin_objetivo(indices: np.ndarray) -> int:
     """Cuántas consultas se quedaron sin candidato. **Instrumento del fallback.**
