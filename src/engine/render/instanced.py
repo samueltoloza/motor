@@ -126,6 +126,7 @@ def _shader(
     divide_ibl_by_pi: bool = True,
     ibl_always_mip0: bool = False,
     point_faces_closed: bool = True,
+    ibl_split: float | None = None,
 ) -> str:
     bindings = "\n".join(
         f"@group(0) @binding({3 + i}) var albedo{i}: texture_2d_array<f32>;"
@@ -169,6 +170,11 @@ def _shader(
     # note; es la misma razón por la que los bindings de sombra existen aunque
     # no haya mapa.
     pbr = WGSL_SAMPLING + WGSL_BRDF + wgsl_pbr(group=0, binding=SLOT_PBR)
+    # `ibl_split` fuerza el reparto difuso/especular a una constante. Es el
+    # sabotaje declarado de C1b: bajo entorno CONSTANTE el reparto se cancela
+    # algebraicamente —`L·(1−S) + L·S = L` para cualquier S— así que C1 no
+    # puede arbitrarlo, y hace falta un entorno con contraste para verlo.
+    expr_split = "f0_ibl * ab_ibl.x + ab_ibl.y" if ibl_split is None else f"vec3f({ibl_split})"
     ibl = wgsl_ibl(group=0, binding=SLOT_IBL, divide_by_pi=divide_ibl_by_pi) + wgsl_ibl_specular(
         group=0, binding=SLOT_IBL + 2, always_mip0=ibl_always_mip0
     )
@@ -286,7 +292,7 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
         // lo que hace que el horno blanco de la Fase 10 siga arbitrando esto.
         let f0_ibl = mix(vec3f(0.04), base.rgb, metallic);
         let ab_ibl = pbr_lut(max(dot(n, v), 1e-4), roughness);
-        let spec_ibl = f0_ibl * ab_ibl.x + ab_ibl.y;
+        let spec_ibl = {expr_split};
         // El difuso se lleva lo que el especular NO devuelve. Esto es lo que
         // salda la deuda que dejó declarada el subsistema 35: allí el difuso
         // repartía `(1 - metallic)` a secas porque restar el Fresnel sin tener
@@ -556,6 +562,7 @@ class InstancedMeshFeature(RenderFeature):
         "_cluster_pipeline",
         "_cluster_stats",
         "_cluster_view",
+        "_cluster_view_puesta",
         "_gfx",
         "_grupos",
         "_ibl",
@@ -659,6 +666,12 @@ class InstancedMeshFeature(RenderFeature):
         # proyección en cada frame para recuperarla sería trabajo y pérdida de
         # precisión por no pedir un dato que el llamante ya tiene.
         self._cluster_view = np.eye(4, dtype=np.float32)
+        # **Si el clustering está encendido, la identidad NO vale como vista.**
+        # Agrupar con ella mete las luces en coordenadas de mundo en vez de en
+        # las del clúster: el reparto sale mal y no lanza nada — la escena
+        # simplemente se ilumina peor por zonas. `set_camera(view=...)` lo pone,
+        # y `_despachar_clusters` comprueba que alguien lo hizo.
+        self._cluster_view_puesta = False
         # **El IBL (subsistema 35).** `None` hasta que haya `gfx` con el que
         # crear el cubo negro; `set_environment` lo sustituye por el bueno.
         self._ibl = None
@@ -1308,6 +1321,16 @@ class InstancedMeshFeature(RenderFeature):
         """
         if self._cluster_grid is None:
             return 0
+        if not self._cluster_view_puesta:
+            # Lanzar y no seguir con la identidad: agrupar en coordenadas de
+            # mundo no da ningún error visible, solo un reparto de luces malo
+            # que se diagnostica como «el clustering no funciona» tres
+            # subsistemas más allá.
+            raise RuntimeError(
+                "clustering encendido sin `set_camera(..., view=...)`: sin la matriz "
+                "de vista las luces se agrupan en coordenadas de MUNDO y el reparto "
+                "sale mal sin lanzar nada"
+            )
         gfx = self._gfx
         rejilla = self._cluster_grid
         layout, pipeline, buf_view, buf_build = self._cluster_pipeline
@@ -1381,6 +1404,7 @@ class InstancedMeshFeature(RenderFeature):
             self._camera[16:19] = np.asarray(eye, dtype=np.float32)[:3]
         if view is not None:
             self._cluster_view[:] = np.asarray(view, dtype=np.float32).reshape(4, 4)
+            self._cluster_view_puesta = True
 
     def extract(self, frame: Frame) -> int:
         """Una escritura por tabla, cada una en su offset del mismo buffer.

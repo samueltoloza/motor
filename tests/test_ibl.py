@@ -415,6 +415,74 @@ class TestWgslEspecular:
         assert "clamp(roughness" not in src
 
 
+class TestRugosidadIntermedia:
+    """**IBL-2**, de la revisión adversarial: los mips 1-4 no los medía nada.
+
+    El banco tocaba el nivel 0 (una copia), el 5 (la identidad con el difuso) y
+    entornos constantes —donde la normalización `(w@L)/w.sum()` devuelve la
+    constante **para cualquier peso no negativo**—. Ningún test miraba las
+    rugosidades intermedias, y la revisión lo demostró con dos mutantes
+    independientes que pasaban el fichero entero con **números bit a bit
+    idénticos**: uno que llamaba a `ggx_prefilter` con `roughness=1.0` siempre,
+    y otro que usaba `α = rugosidad` en vez de `α = rugosidad²`.
+
+    El oráculo aquí no es un valor cerrado sino una **propiedad monótona**: sobre
+    un entorno con contraste, filtrar más borroso baja la dispersión. Un
+    prefiltrado que ignore la rugosidad da la misma dispersión en todos los
+    niveles y se cae.
+    """
+
+    RUGOSIDADES = (0.2, 0.4, 0.6, 0.8, 1.0)
+
+    def test_mas_rugosidad_difumina_mas(self, capsys) -> None:
+        env = alto_contraste(size=64)
+        dispersiones = [
+            float(ggx_prefilter(env, roughness=r, size=8, env_size=32).std())
+            for r in self.RUGOSIDADES
+        ]
+        with capsys.disabled():
+            print(
+                "\nIBL-2 - dispersion del prefiltrado por rugosidad, entorno 10:1\n"
+                + "".join(
+                    f"  rugosidad {r:.1f}: {d:.5f}\n"
+                    for r, d in zip(self.RUGOSIDADES, dispersiones, strict=True)
+                )
+            )
+        assert all(a > b for a, b in itertools.pairwise(dispersiones)), dispersiones
+        # Y que el recorrido sea grande: si todos los niveles fueran casi
+        # iguales, la monotonía la cumpliría también el ruido numérico.
+        assert dispersiones[0] > 1.5 * dispersiones[-1], dispersiones
+
+    def test_un_prefiltrado_que_ignora_la_rugosidad_se_cae(self) -> None:
+        """El mutante de la revisión, ejecutado aquí para que el criterio no
+        pueda volver a perderlo."""
+        env = alto_contraste(size=64)
+        constante = [
+            float(ggx_prefilter(env, roughness=1.0, size=8, env_size=32).std())
+            for _ in self.RUGOSIDADES
+        ]
+        assert not all(a > b for a, b in itertools.pairwise(constante)), (
+            "un prefiltrado que ignora la rugosidad pasaría el test de monotonía"
+        )
+
+    def test_alfa_es_rugosidad_al_cuadrado(self) -> None:
+        """El otro mutante: `α = rugosidad` en vez de `α = rugosidad²`.
+
+        Con `α = r` el lóbulo es más ancho a rugosidades bajas, así que difumina
+        de más. Se compara contra la convolución con el α correcto a media
+        rugosidad, que es donde los dos más se separan.
+        """
+        env = alto_contraste(size=64)
+        r = 0.5
+        bien = float(ggx_prefilter(env, roughness=r, size=8, env_size=32).std())
+        # `roughness=sqrt(r)` da `α = r`, que es justo lo que hace el mutante.
+        mal = float(ggx_prefilter(env, roughness=math.sqrt(r), size=8, env_size=32).std())
+        assert abs(bien - mal) / bien > 0.10, (
+            f"α = r y α = r² apenas se separan ({bien:.5f} contra {mal:.5f}): "
+            f"el criterio no distinguiría el error clásico"
+        )
+
+
 @pytest.mark.gpu
 @pytest.mark.window
 class TestC2Render:
@@ -612,3 +680,149 @@ class TestEntornoPequenoEnGpu:
         finally:
             engine.close()
         assert ceros == 0.0, f"{ceros:.3f} del mip 0 quedó a cero con un entorno de {lado}"
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestC1bReparto:
+    """**IBL-4**, de la revisión adversarial: C1 no arbitra el reparto.
+
+    C1 mide una esfera bajo entorno **constante**, y ahí el reparto entre difuso
+    y especular se cancela algebraicamente: con `ibl_diffuse = L` y
+    `prefiltered = L`, el color vale `L·(1−S) + L·S = L` **para cualquier S**. Un
+    `spec_ibl` equivocado —o directamente una constante— pasa C1 con el mismo
+    0,0163 % de error.
+
+    Lo que falta es un entorno donde el difuso y el especular **no coincidan**,
+    que es cualquiera con contraste: ahí el peso de cada uno sí decide el píxel.
+    """
+
+    def _esfera_contraste(self, *, split=None) -> np.ndarray:
+        import engine.render.instanced as inst
+        from engine.core import EngineConfig, GcPolicy, RunMode
+        from engine.ecs import component, f32
+        from engine.light import LightSet
+        from engine.platform import WindowConfig
+        from engine.render import (
+            InstancedMeshFeature,
+            OffscreenTarget,
+            PbrParams,
+            look_at,
+            perspective,
+            sphere_mesh,
+        )
+        from engine.render.passes import RenderDestination
+        from engine.rhi import ColorAttachment, DepthAttachment, TextureFormat, TextureUsage
+        from engine.runtime import Engine
+
+        @component
+        class Pos:
+            xyz: tuple[f32, 3]
+
+        engine = Engine(
+            EngineConfig(app_name="c1b", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+            window_config=WindowConfig(title="c1b", width=ANCHO, height=ALTO),
+            headless=False,
+        )
+        previo = inst.SHADER
+        if split is not None:
+            inst.SHADER = inst._shader(ibl_split=split)
+        try:
+            target = OffscreenTarget(
+                engine.gfx, width=ANCHO, height=ALTO, format=TextureFormat.RGBA16_FLOAT
+            )
+            depth = engine.gfx.create_texture(
+                width=ANCHO,
+                height=ALTO,
+                format=TextureFormat.DEPTH32_FLOAT,
+                usage=TextureUsage.RENDER_TARGET,
+                label="c1b-depth",
+            )
+            escena = InstancedMeshFeature(
+                engine.gfx, sphere_mesh(64, 32), Pos, lights=LightSet(ambient=(0.0, 0.0, 0.0))
+            )
+            escena.set_environment(alto_contraste(64), size=16, env_size=32)
+            ojo = np.array([0.0, 0.0, 3.2], dtype=np.float32)
+            vista = look_at(ojo, np.zeros(3, np.float32), np.array([0, 1, 0], np.float32))
+            escena.set_camera(
+                vista @ perspective(math.radians(45.0), 1.0, 0.1, 100.0), eye=ojo, view=vista
+            )
+            escena.set_pbr(PbrParams(metallic=0.0, roughness=0.5), eye=ojo)
+            engine.start(scene=lambda w: w.spawn_batch(1, Pos(xyz=np.zeros((1, 3), np.float32))))
+            escena.build(
+                engine.world,
+                RenderDestination(
+                    color_formats=(TextureFormat.RGBA16_FLOAT,),
+                    depth=TextureFormat.DEPTH32_FLOAT,
+                    width=ANCHO,
+                    height=ALTO,
+                ),
+            )
+            for _ in range(2):
+                frame = engine.gfx.begin_frame()
+                escena.extract(frame)
+                rp = frame.render_pass(
+                    colors=(ColorAttachment(target=target.texture, clear_value=(0, 0, 0, 1)),),
+                    depth=DepthAttachment(texture=depth, clear_value=1.0),
+                    label="c1b",
+                )
+                escena.render(rp)
+                rp.end()
+                frame.finish()
+            return np.asarray(target.read(), dtype=np.float32).copy()
+        finally:
+            inst.SHADER = previo
+            engine.close()
+
+    def test_el_reparto_decide_el_pixel_con_entorno_de_contraste(self, capsys) -> None:
+        sano = self._esfera_contraste()
+        roto = self._esfera_contraste(split=0.5)
+        mascara = sano[:, :, 0] > 1e-3
+        assert int(mascara.sum()) > ANCHO * ALTO * 0.05, "la esfera no se dibuja"
+        dif = float(np.abs(sano[:, :, 0][mascara] - roto[:, :, 0][mascara]).mean())
+        rel = dif / float(sano[:, :, 0][mascara].mean())
+        with capsys.disabled():
+            print(
+                f"\nC1b - reparto difuso/especular, entorno de contraste 10:1\n"
+                f"  media de la esfera: sano {sano[:, :, 0][mascara].mean():.5f} · "
+                f"con el reparto forzado a 0,5 {roto[:, :, 0][mascara].mean():.5f}\n"
+                f"  diferencia relativa: {rel:.2%}"
+            )
+        assert rel > 0.05, (
+            f"forzar el reparto a 0,5 solo cambia el {rel:.2%}: el criterio no lo arbitraría"
+        )
+
+    def test_con_entorno_constante_el_reparto_es_invisible(self, capsys) -> None:
+        """**La demostración de por qué C1 no basta**, ejecutada.
+
+        Bajo entorno constante `L·(1−S) + L·S = L` para cualquier S, así que el
+        mismo sabotaje que arriba cambia el 0 %. Este test no comprueba que el
+        motor esté bien: comprueba que **C1 es ciego a esto**, para que nadie
+        vuelva a dar por cubierto el reparto con el criterio de la energía.
+        """
+        from engine.light.ibl import constant_env
+
+        antes = alto_contraste(64)
+        try:
+            globals()["alto_contraste"] = lambda size=64, ratio=10.0: constant_env(size, 0.6)
+            sano = self._esfera_contraste()
+            roto = self._esfera_contraste(split=0.5)
+        finally:
+            globals()["alto_contraste"] = _alto_contraste_real
+        mascara = sano[:, :, 0] > 1e-3
+        rel = float(np.abs(sano[:, :, 0][mascara] - roto[:, :, 0][mascara]).mean()) / float(
+            sano[:, :, 0][mascara].mean()
+        )
+        with capsys.disabled():
+            print(
+                f"\nC1b/ceguera - el mismo sabotaje bajo entorno CONSTANTE\n"
+                f"  diferencia relativa: {rel:.4%}  (con contraste separaba)"
+            )
+        assert antes is not None
+        assert rel < 0.01, (
+            "bajo entorno constante el reparto sí se nota: la premisa de este "
+            "test es falsa y C1b habría que replantearlo"
+        )
+
+
+_alto_contraste_real = alto_contraste

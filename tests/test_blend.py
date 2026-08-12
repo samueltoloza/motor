@@ -118,6 +118,56 @@ class TestC7:
         # Sin esto, el umbral de la parte (b) no arbitraría nada.
         assert peor_mal < 1.0 - 1e-6, "el sabotaje conserva la norma: C7(b) no separa"
 
+    def test_c_la_mezcla_recorre_de_verdad_el_camino(self, capsys) -> None:
+        """**Parte (c), y existe porque el criterio no la tenía.**
+
+        C7 medía identidad (a) y norma (b), y la revisión adversarial demostró
+        que las dos las pasa entera una mezcla que **ignora el segundo clip y el
+        peso**: devolver `a` siempre da 0 ULP en (a) y norma 1 en (b).
+
+        Lo que falta es exigir que la mezcla llegue a algún sitio: con `w = ½`,
+        el resultado tiene que estar a la **mitad del ángulo** entre A y B, y los
+        extremos tienen que dar A y B exactos.
+        """
+        a = _cuaterniones_aleatorios(200, semilla=21)
+        b = _cuaterniones_aleatorios(200, semilla=22)
+        total = quat_angle_between(a, b)
+        # Solo pares con separación de verdad: con dos rotaciones casi iguales
+        # «la mitad del camino» no distingue nada.
+        util = total > math.radians(20.0)
+        assert int(util.sum()) > 100, "el banco no genera pares bien separados"
+        peor = 0.0
+        for w in (0.25, 0.5, 0.75):
+            medio = slerp_many(a, b, w)
+            recorrido = quat_angle_between(a, medio)[util]
+            esperado = total[util] * w
+            peor = max(peor, float(np.abs(recorrido - esperado).max()))
+        with capsys.disabled():
+            print(
+                f"\nC7(c) - la mezcla recorre el camino, {int(util.sum())} pares "
+                f"separados >20 grados\n"
+                f"  peor desviacion de la fraccion recorrida: "
+                f"{math.degrees(peor):.4f} grados"
+            )
+        assert math.degrees(peor) < 0.5, f"{math.degrees(peor):.4f} grados"
+
+    def test_una_mezcla_que_ignora_el_peso_falla_la_parte_c(self) -> None:
+        """El sabotaje de la parte (c): devolver A siempre.
+
+        Pasa (a) con 0 ULP y (b) con norma exacta, y aquí se cae — que es lo que
+        convierte a C7 en un criterio y no en dos comprobaciones amables.
+        """
+        a = _cuaterniones_aleatorios(64, semilla=21)
+        b = _cuaterniones_aleatorios(64, semilla=22)
+        total = quat_angle_between(a, b)
+        util = total > math.radians(20.0)
+        # El «mezclador» roto: ignora `b` y `w`.
+        recorrido = quat_angle_between(a, a)[util]
+        esperado = total[util] * 0.5
+        assert float(np.abs(recorrido - esperado).max()) > math.radians(0.5), (
+            "el sabotaje pasaría la parte (c): no arbitraría"
+        )
+
     def test_el_sabotaje_pasaria_la_parte_a(self) -> None:
         """**La razón de que C7 tenga dos partes**, y está medida aquí.
 
