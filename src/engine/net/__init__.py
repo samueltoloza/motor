@@ -54,6 +54,13 @@ from engine.net.server import (
     Session,
     TickReport,
 )
+from engine.net.wire import (
+    WIRE_VERSION,
+    FieldSpec,
+    WireError,
+    WirePacket,
+    WireSchema,
+)
 
 #: `UdpLink` **no se reexporta aquí a propósito.** Importar `engine.net` no puede
 #: arrastrar el socket: quien quiera hablar por la red de verdad escribe
@@ -70,7 +77,9 @@ __all__ = [
     "MAX_PAYLOAD",
     "MTU",
     "PROTOCOL_ID",
+    "WIRE_VERSION",
     "Connection",
+    "FieldSpec",
     "Header",
     "LinkStats",
     "LocalLink",
@@ -82,6 +91,9 @@ __all__ = [
     "Server",
     "Session",
     "TickReport",
+    "WireError",
+    "WirePacket",
+    "WireSchema",
     "sequence_distance",
     "sequence_newer",
 ]
