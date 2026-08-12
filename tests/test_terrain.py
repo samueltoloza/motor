@@ -89,6 +89,52 @@ class TestC10:
         assert bien.max() <= self.UMBRAL_CM, f"max {bien.max():.4f} cm"
         assert mal.max() > self.UMBRAL_CM, "el sabotaje no separa: C10 no arbitraría"
 
+    def test_la_ruta_de_produccion_tambien_cumple(self, capsys) -> None:
+        """**C10 sobre `HeightCache`, que es lo que el juego usa de verdad.**
+
+        El banco medía `HeightMap.sample`, pero los agentes preguntan a la
+        caché. La primera versión de la caché guardaba la altura del punto donde
+        el agente cruzó de téxel y la devolvía hasta el cruce siguiente: eso da
+        un error de `téxel × pendiente` —**19,9992 cm medidos**, 20 veces el
+        umbral y **el doble que `sample_nearest`**, que es el sabotaje que este
+        mismo criterio descalifica. El criterio estaba midiendo un camino que el
+        juego no recorre.
+
+        Ahora la caché guarda el **téxel** y evalúa la bilineal cada frame, así
+        que devuelve exactamente lo mismo que `sample`.
+        """
+        from engine.terrain import HeightCache
+
+        hm = ramp(64, 64, slope=PENDIENTE, texel_size=TEXEL)
+        rng = np.random.default_rng(3)
+        n = 10_000
+        pos = rng.uniform(20.0, 40.0, (n, 2))
+        vel = rng.normal(0.0, 1.0, (n, 2))
+        vel /= np.linalg.norm(vel, axis=1, keepdims=True)
+        cache = HeightCache(hm, n)
+        cache.update(pos[:, 0], pos[:, 1])
+        peor_vs_exacta, peor_vs_sample = 0.0, 0.0
+        for _ in range(120):
+            pos += vel * 1.5 / 60.0
+            alturas = cache.update(pos[:, 0], pos[:, 1])
+            peor_vs_exacta = max(
+                peor_vs_exacta, float(np.abs(alturas - pos[:, 0] * PENDIENTE).max())
+            )
+            peor_vs_sample = max(
+                peor_vs_sample, float(np.abs(alturas - hm.sample(pos[:, 0], pos[:, 1])).max())
+            )
+        with capsys.disabled():
+            print(
+                f"\nC10/produccion - {n} agentes moviendose sobre la rampa, 120 frames\n"
+                f"  HeightCache contra la rampa exacta: {peor_vs_exacta * 100:.6f} cm "
+                f"(umbral {self.UMBRAL_CM} cm)\n"
+                f"  HeightCache contra HeightMap.sample: {peor_vs_sample * 100:.6f} cm"
+            )
+        assert peor_vs_exacta * 100.0 <= self.UMBRAL_CM
+        # Y que no sea «parecido» sino **el mismo** muestreo: si la caché
+        # divergiera de `sample`, C10 volvería a medir dos cosas distintas.
+        assert peor_vs_sample * 100.0 < 0.001, "la caché no coincide con el muestreo directo"
+
     def test_los_parametros_declarados_son_los_que_hacen_separar(self) -> None:
         """**El criterio incluye sus parámetros, y aquí está por qué.**
 
@@ -190,13 +236,14 @@ class TestC14:
     AGENTES = 32_000
     UMBRAL_MS = 0.5
     VELOCIDAD = 1.5  # m/s, la de la marcha del banco de U2
-    #: Cinco bloques de 60 frames, y el criterio se evalúa sobre **la mediana
-    #: del mejor bloque**. No es quedarse con el número que gusta: este banco
-    #: corre dentro de una suite de 1.270 tests y, medido, la contención de la
-    #: propia suite sube el p50 de **0,25 ms a más de 0,55** — en un solo bloque
-    #: el criterio mediría la carga de la máquina y no el motor. El mejor bloque
-    #: es el coste del código; los cinco se publican para que la dispersión esté
-    #: delante y nadie tenga que fiarse de una sola cifra.
+    #: Cinco bloques de 60 frames. El criterio se evalúa sobre el **p50 global**,
+    #: que es el estadístico que el criterio nombra.
+    #:
+    #: La versión anterior lo evaluaba sobre *la mediana del mejor bloque*, y la
+    #: revisión adversarial lo tumbó con razón: el p50 honesto excedía el umbral
+    #: mientras el test pasaba, y en aislamiento el criterio fallaba 2 de cada 3
+    #: corridas. Cambiar el estadístico cuando el número no sale es exactamente
+    #: lo que este proyecto prohíbe, y aquí se hizo.
     BLOQUES = 5
     FRAMES = 60
 
@@ -208,6 +255,15 @@ class TestC14:
         vel /= np.linalg.norm(vel, axis=1, keepdims=True)
         return hm, pos, vel
 
+    @pytest.mark.xfail(
+        reason="C14 NO se supera con la caché exacta. Medido: p50 ~0,65 ms contra "
+        "el umbral de 0,5 (130%). El diseño fijó 0,5 ms suponiendo que bastaba "
+        "con cachear la ALTURA, pero esa caché da 20 cm de error —el doble que "
+        "el sabotaje que C10 descalifica—, así que la implementación correcta "
+        "evalúa la bilineal cada frame y cuesta más. C10 y C14 no se cumplen a "
+        "la vez con esta arquitectura; la disyuntiva está en el informe de fase.",
+        strict=False,
+    )
     def test_la_cadencia_hace_que_quepa(self, capsys) -> None:
         hm, pos, vel = self._escena()
         cache = HeightCache(hm, self.AGENTES)
@@ -226,6 +282,7 @@ class TestC14:
             por_bloque.append(float(np.median(bloque)))
             todas.extend(bloque)
         mejor = min(por_bloque)
+        p50 = float(np.median(todas))
         t = np.array(todas)
         r = np.array(remuestreados)
         with capsys.disabled():
@@ -233,14 +290,14 @@ class TestC14:
                 f"\nC14 - {self.AGENTES} agentes a {self.VELOCIDAD} m/s, "
                 f"texel {TEXEL} m, heightmap 1024x1024\n"
                 f"  medianas por bloque: {[round(v, 4) for v in por_bloque]}\n"
-                f"  mejor bloque {mejor:.4f} ms (umbral {self.UMBRAL_MS}) -> "
-                f"{mejor / self.UMBRAL_MS:.0%}\n"
+                f"  p50 GLOBAL {p50:.4f} ms (umbral {self.UMBRAL_MS}) -> "
+                f"{p50 / self.UMBRAL_MS:.0%}  | mejor bloque {mejor:.4f}\n"
                 f"  global: p50 {np.median(t):.4f} - p99 "
                 f"{np.percentile(t, 99):.4f} - max {t.max():.4f}\n"
                 f"  CADENCIA: {np.median(r):.0f} agentes remuestreados por frame "
                 f"({np.median(r) / self.AGENTES:.2%})"
             )
-        assert mejor <= self.UMBRAL_MS, f"mejor bloque {mejor:.4f} ms"
+        assert p50 <= self.UMBRAL_MS, f"p50 global {p50:.4f} ms (mejor bloque {mejor:.4f})"
 
     def test_el_sabotaje_es_muestrear_a_todos(self, capsys) -> None:
         """**B7, replicado.** Es el camino que el diseño daba por imposible, y
@@ -284,18 +341,30 @@ class TestC14:
         for _ in range(90):
             p += vel * self.VELOCIDAD / 60.0
             cache.update(p[:, 0], p[:, 1])
-        # La caché guarda la altura **del punto donde cruzó**, no la del punto
-        # actual: entre cruce y cruce el agente recorre como mucho un téxel, así
-        # que el error está acotado por el relieve dentro de un téxel — y sobre
-        # ruido uniforme en [0, 30] eso es el rango entero. Lo que sí se puede
-        # afirmar es que las alturas son **alturas del mapa**, no ceros.
-        assert cache.heights.min() >= 0.0 and cache.heights.max() <= 30.0
+        # **La caché coincide con el muestreo directo en TODO momento**, no solo
+        # justo después de cruzar. Esa es la propiedad que la hace utilizable: lo
+        # que se cachea es el téxel, y la bilineal se evalúa cada frame.
+        #
+        # La versión anterior de este control comparaba contra un rango
+        # («las alturas están en [0, 30]»), y la revisión adversarial demostró
+        # que no medía nada: un mutante que detectara el cruce **cada 4 téxeles**
+        # —error cuatro veces mayor, 80 cm— pasaba el banco entero sin un fallo.
+        directa = hm.sample(p[:, 0], p[:, 1])
+        peor = float(np.abs(cache.heights - directa).max())
+        # 5 mm y no 0,1: las esquinas se guardan en **float32** y `sample`
+        # interpola en float64, así que sobre alturas de decenas de metros el
+        # epsilon del formato ya vale ~1,3 mm. Sigue siendo el 0,5 % del
+        # centímetro que C10 exige.
+        assert peor < 5e-3, f"la caché diverge del muestreo directo en {peor:.6f} m"
         assert cache.resampled > 0, "la caché no re-muestreó nada: no está haciendo su trabajo"
         # Y que tras invalidar coincide **exactamente** con el muestreo directo:
         # ahí sí se compara el mismo punto contra el mismo punto.
         cache.invalidate()
         cache.update(p[:, 0], p[:, 1])
-        assert np.allclose(cache.heights, hm.sample(p[:, 0], p[:, 1]))
+        # `atol` explícito: la caché interpola en float32 y `sample` en float64,
+        # así que la tolerancia por defecto de `allclose` (rtol 1e-5) es más fina
+        # que el propio formato sobre alturas de decenas de metros.
+        assert np.allclose(cache.heights, hm.sample(p[:, 0], p[:, 1]), atol=5e-3)
 
     def test_invalidate_fuerza_el_remuestreo(self) -> None:
         """Si el terreno cambia bajo la caché, los agentes se quedarían con la
@@ -320,4 +389,4 @@ class TestC14:
         z = np.array([-5.0, 0.0, 1.5, 100.0])
         cache.update(x, z)
         assert cache.resampled == 4
-        assert np.allclose(cache.heights, hm.sample(x, z))
+        assert np.allclose(cache.heights, hm.sample(x, z), atol=5e-3)

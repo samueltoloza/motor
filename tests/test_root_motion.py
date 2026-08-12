@@ -119,11 +119,25 @@ class TestC9:
         assert np.allclose(root_translation(pose), antes)
 
 
-def deslizamiento(a, b, *, foot_lock: bool, sync_phase: bool = True) -> float:
-    """Mediana del barrido de fases, en % de la velocidad del personaje."""
+def deslizamiento(a, b, *, foot_lock: bool, sync_phase: bool = True) -> tuple[float, float]:
+    """Deslizamiento del pie de apoyo, en % de la velocidad del personaje.
+
+    Devuelve `(residual, tapado)`, los dos como mediana del barrido de fases:
+
+    - **residual**: cuánto se mueve el pie de apoyo respecto al suelo. Es lo que
+      ve el jugador y lo que C8 acota.
+    - **tapado**: cuánto tiene que corregir el `FootLock` **en el plano** para
+      dejarlo clavado. Es la salud del sistema, y sin él el criterio no puede
+      distinguir «no patina» de «patina y alguien lo está escondiendo».
+
+    Hacen falta los dos. Medido: con el root motion duplicado en el plano —100 %
+    de patinaje inyectado— el residual solo sube de 2,07 % a 8,05 %, porque el
+    lock corrige cada frame y el residual únicamente refleja la deriva de uno.
+    El tapado, en cambio, es proporcional al patinaje real.
+    """
     skel, _, _ = dos_clips()
     va, vb = velocidad(a), velocidad(b)
-    por_fase = []
+    por_fase, tapado_por_fase = [], []
     for rodaje in FASES:
         g = _grafo(a, b, sync_phase=sync_phase)
         g.play("a")
@@ -133,7 +147,7 @@ def deslizamiento(a, b, *, foot_lock: bool, sync_phase: bool = True) -> float:
             g.update(DT)
             rm.advance(g.pose(), cycled=g.cycled, cycle_advance=g.cycle_advance)
         g.request("b", duration=0.5)
-        ratios, previo = [], None
+        ratios, correcciones, previo = [], [], None
         for _ in range(int(0.5 / DT)):
             g.update(DT)
             pose = g.pose()
@@ -142,17 +156,31 @@ def deslizamiento(a, b, *, foot_lock: bool, sync_phase: bool = True) -> float:
             if nodo is None:
                 previo = None
                 continue
-            pie = support_world_position(skel, strip_root(pose), nodo) + rm.position
-            if foot_lock:
-                correccion = fl.correction(pie, nodo)
-                rm.position = rm.position + correccion
-                pie = pie + correccion
+            # **El pie SIN corregir es el que se mide.** Guardar el corregido
+            # como referencia del frame siguiente compara el ancla consigo misma:
+            # en el plano la diferencia sale **idénticamente 0,000e+00**, y no
+            # por estar bien. Medido con la versión anterior: inyectando una
+            # deriva lateral de hasta 60 m/s —40× la velocidad del personaje— el
+            # número seguía dando 1,892 %, y un mutante que duplicaba el root
+            # motion solo en el plano —100 % de patinaje— pasaba C8 con los
+            # mismos dígitos. La sensibilidad era 100 % vertical, justo el eje
+            # que `FootLock` declara no corregir.
+            crudo = support_world_position(skel, strip_root(pose), nodo) + rm.position
             if previo is not None and previo[0] == nodo:
                 v_ahora = va * (1.0 - g.weight) + vb * g.weight
-                ratios.append(float(np.linalg.norm(pie - previo[1]) / DT / v_ahora))
-            previo = (nodo, pie.copy())
+                ratios.append(float(np.linalg.norm(crudo - previo[1]) / DT / v_ahora))
+            previo = (nodo, crudo.copy())
+            if foot_lock:
+                # La corrección se aplica DESPUÉS de medir, para que el frame
+                # siguiente parta de una posición ya clavada — que es lo que el
+                # lock hace en producción.
+                correccion = fl.correction(crudo, nodo)
+                rm.position = rm.position + correccion
+                v_ahora = va * (1.0 - g.weight) + vb * g.weight
+                correcciones.append(float(np.hypot(correccion[0], correccion[2]) / DT / v_ahora))
         por_fase.append(float(np.median(ratios)) * 100.0)
-    return float(np.median(por_fase))
+        tapado_por_fase.append(float(np.median(correcciones)) * 100.0 if correcciones else 0.0)
+    return float(np.median(por_fase)), float(np.median(tapado_por_fase))
 
 
 class TestC8:
@@ -172,17 +200,26 @@ class TestC8:
     #: ser alcanzable **y además es el único que distingue el sabotaje**.
     UMBRAL_ORIGINAL = 10.0
 
+    #: Cuánto puede tapar el `FootLock` sin que se considere que está
+    #: escondiendo un problema, en % de la velocidad del personaje. **Es la
+    #: guarda que faltaba**: sin ella, C8 no distingue «no patina» de «patina y
+    #: alguien lo corrige cada frame», y un mutante que duplica el root motion
+    #: en el plano —100 % de patinaje— pasaba el criterio.
+    UMBRAL_TAPADO = 60.0
+
     def test_c8_con_foot_locking(self, capsys) -> None:
         _, andar, correr = dos_clips()
-        sano = deslizamiento(andar, correr, foot_lock=True)
-        roto = deslizamiento(andar, correr, foot_lock=True, sync_phase=False)
-        sin_lock = deslizamiento(andar, correr, foot_lock=False)
+        sano, tapado = deslizamiento(andar, correr, foot_lock=True)
+        roto, tapado_roto = deslizamiento(andar, correr, foot_lock=True, sync_phase=False)
+        sin_lock, _ = deslizamiento(andar, correr, foot_lock=False)
         with capsys.disabled():
             print(
                 f"\nC8 - deslizamiento del pie de apoyo, transicion 0,5 s, "
                 f"barrido de {len(FASES)} fases\n"
                 f"  con foot locking:  sano {sano:.3f} %  sabotaje {roto:.3f} %  "
                 f"-> separacion {roto / sano:.2f}x\n"
+                f"  lo que el lock TAPA: sano {tapado:.3f} %  sabotaje "
+                f"{tapado_roto:.3f} %  (umbral {self.UMBRAL_TAPADO} %)\n"
                 f"  sin foot locking:  sano {sin_lock:.3f} %  (era lo que dejo el 41)\n"
                 f"  umbral vigente {self.UMBRAL} % · umbral original del diseno "
                 f"{self.UMBRAL_ORIGINAL} %"
@@ -195,6 +232,12 @@ class TestC8:
             f"el sabotaje ({roto:.3f} %) pasa el umbral original: C8 no arbitraría"
         )
         assert sano < sin_lock / 5.0, "el foot locking apenas mejora: no es él quien lo arregla"
+        # **La guarda contra un lock que esconde el problema.** Sin ella, C8 mide
+        # el residual —que el lock deja siempre pequeño— y no el patinaje real.
+        assert tapado <= self.UMBRAL_TAPADO, (
+            f"el lock tapa {tapado:.3f} % de la velocidad del personaje: "
+            f"hay patinaje escondido, no ausencia de patinaje"
+        )
 
 
 class TestFootLock:
