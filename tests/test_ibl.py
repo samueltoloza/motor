@@ -7,6 +7,7 @@ la radiancia que sale de un lambertiano de albedo 1 bajo ella vale exactamente
 integral con solución cerrada, y el banco compara contra ella.
 """
 
+import itertools
 import math
 
 import numpy as np
@@ -544,3 +545,70 @@ class TestC2Render:
         assert sabotaje > 2.0 * rugosa, (
             f"el sabotaje da {sabotaje:.5f} y la rugosa {rugosa:.5f}: no se distinguen"
         )
+
+
+class TestEntornosPequenos:
+    """**IBL-1**, de la revisión adversarial de la Fase 12.
+
+    Un entorno con menos téxeles por cara que `specular_size` dejaba el mip 0
+    del especular **75 % negro**, sin excepción ni aviso: `_downsample` solo sabe
+    reducir, así que devolvía el entorno tal cual y la cadena salía malformada
+    —con 8 téxeles los niveles medían [8, 16, 8, 4, 2, 1], o sea el mip 1 **más
+    grande** que el 0—. La textura se creaba con `specular_size` de todos modos y
+    `write_texture` solo comprueba que la copia quepa en el nivel, no que lo
+    llene.
+
+    Era alcanzable desde la API pública: `set_environment` no expone
+    `specular_size`, así que cualquier entorno de menos de 32 téxeles lo
+    disparaba.
+    """
+
+    @pytest.mark.parametrize("lado", [4, 8, 16, 32, 64])
+    def test_la_cadena_de_mips_siempre_decrece(self, lado: int) -> None:
+        from engine.light.ibl import prefiltered_chain
+
+        env = np.full((FACES, lado, lado, 3), 0.5, dtype=np.float32)
+        lados = [n.shape[1] for n in prefiltered_chain(env, size=32, mips=6, env_size=64)]
+        assert lados[0] == min(32, lado), f"el nivel 0 mide {lados[0]} con un entorno de {lado}"
+        assert all(a >= b for a, b in itertools.pairwise(lados)), lados
+        assert lados[-1] >= 1
+
+    def test_subir_un_nivel_del_tamano_equivocado_lanza(self) -> None:
+        """La guarda que habría cazado el defecto el primer día."""
+        from engine.light.ibl import EnvironmentMap
+
+        class _TexturaFalsa:
+            width = 32
+
+        mapa = EnvironmentMap.__new__(EnvironmentMap)
+        mapa._gfx = None
+        with pytest.raises(ValueError, match="no encaja"):
+            mapa._subir(_TexturaFalsa(), np.zeros((FACES, 8, 8, 3), dtype=np.float32), 0)
+
+
+@pytest.mark.gpu
+@pytest.mark.window
+class TestEntornoPequenoEnGpu:
+    @pytest.mark.parametrize("lado", [8, 16, 32])
+    def test_el_mip_cero_se_llena_entero(self, lado: int) -> None:
+        """Medido antes del arreglo con un entorno de 16: **0,750** de los
+        téxeles del mip 0 a cero, y ni excepción ni aviso."""
+        from engine.core import EngineConfig, GcPolicy, RunMode
+        from engine.light.ibl import EnvironmentMap
+        from engine.platform import WindowConfig
+        from engine.runtime import Engine
+
+        engine = Engine(
+            EngineConfig(app_name="ibl-peq", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
+            window_config=WindowConfig(title="ibl-peq", width=64, height=64),
+            headless=False,
+        )
+        try:
+            mapa = EnvironmentMap(engine.gfx, np.full((FACES, lado, lado, 3), 0.5, np.float32))
+            crudo = np.frombuffer(engine.gfx.read_texture(mapa.specular), dtype=np.float16).reshape(
+                mapa.specular_size, mapa.specular_size, 4
+            )
+            ceros = float((crudo[:, :, 0] == 0).mean())
+        finally:
+            engine.close()
+        assert ceros == 0.0, f"{ceros:.3f} del mip 0 quedó a cero con un entorno de {lado}"

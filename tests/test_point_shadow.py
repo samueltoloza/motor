@@ -358,6 +358,21 @@ def _texeles_fuera(img: np.ndarray, umbral_niveles: float = 2.0) -> int:
     return int((r[mascara] * 255.0 > umbral_niveles).sum())
 
 
+def _luz_dentro(img: np.ndarray) -> float:
+    """Luminancia media DENTRO de la caja, en niveles de 255.
+
+    Es la mitad que a C6 le faltaba. El criterio contaba téxeles iluminados
+    **fuera** de la caja, así que una implementación que devolviera «todo en
+    sombra» daba cero y lo pasaba: la revisión adversarial lo demostró
+    sustituyendo `textureSampleCompare` por `0.0` —conservando struct, bindings,
+    las seis matrices y el recorte— y **los dos tests seguían verdes**.
+
+    Medido: el camino sano ilumina el interior a **15,4 niveles** y el mutante
+    ciego a **0,0**.
+    """
+    return float(img[100:156, 100:156, 0].mean() * 255.0)
+
+
 @pytest.mark.gpu
 @pytest.mark.window
 class TestC6:
@@ -370,19 +385,32 @@ class TestC6:
     """
 
     UMBRAL_TEXELES = 4
+    #: Luminancia mínima dentro de la caja, en niveles de 255. **Es la guarda
+    #: contra una sombra que lo apaga todo**: sin ella, «no sale luz fuera» lo
+    #: cumple igual de bien una caja bien cerrada que un shader que devuelve
+    #: negro. Medido: sano 15,4 niveles, mutante ciego 0,0.
+    UMBRAL_DENTRO = 5.0
 
     def test_la_caja_cerrada_no_deja_salir_la_luz(self, capsys) -> None:
-        con = _texeles_fuera(_escena_c6(con_sombra=True))
+        imagen = _escena_c6(con_sombra=True)
+        con = _texeles_fuera(imagen)
+        dentro = _luz_dentro(imagen)
         sin = _texeles_fuera(_escena_c6(con_sombra=False))
         with capsys.disabled():
             print(
                 f"\nC6 - luz de punto dentro de una caja cerrada, atlas 3x2 de 512\n"
                 f"  texeles fuera por encima de 2 niveles: {con} (umbral {self.UMBRAL_TEXELES})\n"
+                f"  luz DENTRO de la caja: {dentro:.3f} niveles (minimo {self.UMBRAL_DENTRO})\n"
                 f"  control SIN sombra de punto: {sin} texeles"
             )
         # El control primero: si sin sombra tampoco se ilumina nada, la escena
         # no esta midiendo nada y el criterio lo pasaria un motor apagado.
         assert sin > 1000, f"sin sombra solo se iluminan {sin} texeles: la escena no arbitra"
+        # **La guarda de falso-negro, antes que el recuento.** Un shader que
+        # apague la luz entera pasa el recuento de fuera con un cero perfecto.
+        assert dentro >= self.UMBRAL_DENTRO, (
+            f"la caja esta a {dentro:.3f} niveles por dentro: la sombra no cierra, apaga"
+        )
         assert con <= self.UMBRAL_TEXELES, f"{con} texeles iluminados fuera de la caja"
 
     def test_la_rendija_se_abre_al_quitar_el_recorte(self, capsys) -> None:

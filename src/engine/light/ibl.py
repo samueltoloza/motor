@@ -204,6 +204,23 @@ def prefiltered_chain(
     """
     if mips < 1:
         raise ValueError(f"mips={mips}: al menos un nivel")
+    # **La resolución del especular no puede superar la del entorno.** Con un
+    # entorno más pequeño que `size`, `_downsample` lo devolvía tal cual —solo
+    # sabe reducir— y la cadena salía malformada: con 8 téxeles por cara los
+    # niveles medían [8, 16, 8, 4, 2, 1], o sea el mip 1 **más grande** que el 0.
+    # La textura se creaba con `size` de todos modos, así que el mip 0 recibía
+    # un cuadrante de datos y el resto quedaba **negro: 0,75 de los téxeles
+    # medidos**, sin excepción ni aviso. Y era alcanzable desde la API pública,
+    # porque `set_environment` no expone `specular_size`.
+    #
+    # Recortar aquí y no ampliar: ampliar inventaría detalle que el entorno no
+    # tiene, y el tamaño de la cadena es un dato que el llamante puede leer.
+    size = min(int(size), int(env.shape[1]))
+    # Y los NIVELES también se recortan: una textura de 16 téxeles admite 5
+    # mips (16, 8, 4, 2, 1), no 6. Sin esto, recortar solo el tamaño cambiaba el
+    # fallo silencioso por uno ruidoso —wgpu rechaza la textura— pero seguía sin
+    # funcionar con entornos pequeños.
+    mips = min(int(mips), int(size).bit_length())
     return [_downsample(env, size).astype(np.float32)] + [
         ggx_prefilter(env, roughness=i / (mips - 1), size=max(size >> i, 1), env_size=env_size)
         for i in range(1, mips)
@@ -311,6 +328,13 @@ class EnvironmentMap:
         self._subir(self.irradiance, irradiance_cube(env, size=size, env_size=env_size), 0)
 
         niveles = prefiltered_chain(env, size=specular_size, mips=mips, env_size=max(env_size, 32))
+        # El tamaño real lo dice la cadena, no el que se pidió: con un entorno
+        # más pequeño que `specular_size` la cadena se recorta, y crear la
+        # textura con el valor pedido dejaría el primer nivel a medio escribir.
+        specular_size = int(niveles[0].shape[1])
+        mips = len(niveles)
+        self.specular_size = specular_size
+        self.mips = mips
         self.specular = gfx.create_texture(
             width=specular_size,
             height=specular_size,
@@ -346,6 +370,15 @@ class EnvironmentMap:
         dejar cinco negras en silencio.
         """
         lado = data.shape[1]
+        # **La guarda que faltaba.** `write_texture` solo comprueba que la copia
+        # quepa en el nivel, no que lo LLENE, así que una cadena malformada
+        # escribía un cuadrante y dejaba el resto negro sin que nada fallara.
+        esperado = max(texture.width >> nivel, 1)
+        if lado != esperado:
+            raise ValueError(
+                f"el nivel {nivel} mide {lado} y la textura espera {esperado}: "
+                f"la cadena de mips no encaja y el resto del nivel quedaría negro"
+            )
         rgba = np.ones((FACES, lado, lado, 4), dtype=np.float16)
         rgba[..., :3] = data.astype(np.float16)
         self._gfx.write_texture(texture, rgba, mip_level=nivel, size=(lado, lado, FACES))
