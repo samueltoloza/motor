@@ -123,17 +123,26 @@ class TestCostePorFrameDelCulling:
     chunk, con una lista por comprensión dentro. Con 16×16 chunks son 256
     llamadas a `np.array` para hacer 256 multiplicaciones de 8×4 por 4×4: el
     culling —que existe para ahorrar tiempo— costaba más que dibujarlo todo.
-    Medido: **2,1804 ms por frame** contra **0,0810** vectorizado, o sea
-    **26,9×**, sobre un presupuesto de simulación de 3 ms enteros.
+    Medido en su día: **2,1804 ms por frame** contra **0,0810** vectorizado.
+    Medido **pareado en el mismo proceso**, que es como se juzga desde que el
+    panel de la Fase 13 derribó el umbral absoluto: **15,7651 contra 0,2567 ms,
+    o sea 61,41×**. Los dos absolutos suben con la temperatura; el cociente no.
 
     Las esquinas no cambian nunca, así que se arman una vez en `build` y aquí
     solo queda una matriz `(n·8, 4)` y seis comparaciones vectorizadas.
     """
 
     CHUNKS = 256
-    #: Presupuesto por frame. El de simulación entero de la Constitución son 3
-    #: ms; un descarte de 256 cajas no puede llevarse ni una vigésima parte.
-    UMBRAL_MS = 0.15
+    #: **Cociente pareado, no un absoluto en milisegundos.** El umbral era 0,15
+    #: ms y el panel de la Fase 13 enseñó por qué eso no es un criterio: medido
+    #: sobre el mismo código, el culling vectorizado da 0,0810 · 0,1009 · 0,1642
+    #: ms según lo caliente que esté el portátil, o sea que el veredicto lo
+    #: decidía la temperatura y no el motor. La Constitución §4.2 ya prescribe la
+    #: forma correcta —dos magnitudes medidas en el mismo proceso, alternando
+    #: muestra a muestra— y es la que se usa aquí.
+    UMBRAL_RAZON = 5.0
+    #: El absoluto se publica **al lado y como informativo**, nunca como puerta.
+    REFERENCIA_MS = 0.15
 
     class _GfxFalso:
         """Lo mínimo que `TerrainFeature.build` toca. No dibuja nada: esto mide
@@ -174,7 +183,43 @@ class TestCostePorFrameDelCulling:
         )
         return feature
 
-    def test_el_culling_de_256_chunks_cabe_en_el_presupuesto(self, capsys) -> None:
+    @staticmethod
+    def _culling_chunk_a_chunk(feature) -> list[int]:
+        """La implementación que había: un `np.array` de 8×4 por chunk y por
+        frame. Vive en el banco y no en el módulo porque es el sabotaje, y un
+        sabotaje que viviera en producción acabaría llamándose por accidente."""
+        vp = feature._camera[:16].reshape(4, 4)
+        fuera = set()
+        for i, ch in enumerate(feature._chunks):
+            x0, z0, x1, z1 = ch["bounds"]
+            y0, y1 = ch["height"]
+            corners = np.array(
+                [[x, y, z, 1.0] for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)],
+                dtype=np.float32,
+            )
+            clip = corners @ vp
+            w = np.abs(clip[:, 3])
+            if (
+                np.all(clip[:, 0] < -w)
+                or np.all(clip[:, 0] > w)
+                or np.all(clip[:, 1] < -w)
+                or np.all(clip[:, 1] > w)
+                or np.all(clip[:, 2] < 0.0)
+                or np.all(clip[:, 2] > w)
+            ):
+                fuera.add(i)
+        return [i for i in range(len(feature._chunks)) if i not in fuera]
+
+    def test_el_culling_vectorizado_gana_al_de_chunk_en_chunk(self, capsys) -> None:
+        """**Pareado, no absoluto.** Las dos implementaciones en el mismo
+        proceso, alternando muestra a muestra e invirtiendo el orden intra-par,
+        que es lo que la Constitución §4.2 exige para todo overhead.
+
+        El umbral era 0,15 ms de absoluto y el panel de la Fase 13 enseñó por
+        qué eso no arbitra: sobre este mismo código el vectorizado mide 0,0810
+        · 0,1009 · 0,1642 ms según el estado térmico, así que el veredicto lo
+        decidía la temperatura del portátil.
+        """
         import time
 
         from engine.render import look_at, perspective
@@ -188,23 +233,46 @@ class TestCostePorFrameDelCulling:
 
         for _ in range(20):  # rodaje: la primera pasada paga la caché de numpy
             feature.visible_chunks()
-        muestras = []
-        for _ in range(200):
-            t0 = time.perf_counter()
-            visibles = feature.visible_chunks()
-            muestras.append((time.perf_counter() - t0) * 1000.0)
-        p50 = float(np.median(muestras))
+            self._culling_chunk_a_chunk(feature)
+
+        rapido, lento = [], []
+        for i in range(60):
+            if i % 2 == 0:  # orden invertido intra-par, muestra a muestra
+                t0 = time.perf_counter()
+                visibles = feature.visible_chunks()
+                rapido.append((time.perf_counter() - t0) * 1000.0)
+                t0 = time.perf_counter()
+                self._culling_chunk_a_chunk(feature)
+                lento.append((time.perf_counter() - t0) * 1000.0)
+            else:
+                t0 = time.perf_counter()
+                self._culling_chunk_a_chunk(feature)
+                lento.append((time.perf_counter() - t0) * 1000.0)
+                t0 = time.perf_counter()
+                visibles = feature.visible_chunks()
+                rapido.append((time.perf_counter() - t0) * 1000.0)
+
+        p50_rapido, p50_lento = float(np.median(rapido)), float(np.median(lento))
+        razon = p50_lento / p50_rapido
         with capsys.disabled():
             print(
-                f"\nT2 - culling de {self.CHUNKS} chunks, por frame\n"
-                f"  p50 {p50:.4f} ms · p99 {np.percentile(muestras, 99):.4f} · "
-                f"max {max(muestras):.4f}  (umbral {self.UMBRAL_MS} ms)\n"
+                f"\nT2 - culling de {self.CHUNKS} chunks, pareado en el mismo proceso\n"
+                f"  vectorizado  p50 {p50_rapido:.4f} ms · p99 "
+                f"{np.percentile(rapido, 99):.4f}\n"
+                f"  chunk a chunk p50 {p50_lento:.4f} ms · p99 "
+                f"{np.percentile(lento, 99):.4f}\n"
+                f"  RAZON {razon:.2f}x (umbral {self.UMBRAL_RAZON}x)  ·  "
+                f"absoluto informativo: {p50_rapido:.4f} ms contra "
+                f"{self.REFERENCIA_MS} ms de referencia\n"
                 f"  visibles {len(visibles)} de {self.CHUNKS}"
             )
         # Que descarte algo: un culling que no descarta nada mediría el camino
-        # barato y el presupuesto no diría nada del real.
+        # barato y el cociente no diría nada del real.
         assert 0 < len(visibles) < self.CHUNKS
-        assert p50 < self.UMBRAL_MS, f"el culling cuesta {p50:.4f} ms por frame"
+        assert razon > self.UMBRAL_RAZON, (
+            f"el vectorizado solo gana {razon:.2f}× al bucle: o se rompió, o el "
+            f"bucle nunca fue el problema"
+        )
 
     def test_vectorizar_no_cambia_lo_que_descarta(self) -> None:
         """El mismo veredicto que el bucle de una en una, chunk a chunk. Un

@@ -1,0 +1,43 @@
+"""`engine.net` — la red (L2).
+
+**L2 y no L3**: replicar un mundo es aritmética sobre columnas y un formato de
+bytes. Nada de esto necesita adaptador gráfico, y si lo necesitara, los criterios
+de la Fase 13 pasarían a ser tests de hardware que el CI por omisión se salta —
+que es exactamente el daño que la partición del terreno evitó en la Fase 12.
+
+La frontera la verifica `tests/test_layering.py` con `_CHECK_NET`, añadido **en
+el mismo commit que este paquete**. El panel de la Fase 12 midió (hallazgo B8)
+que ese fichero nombra los paquetes uno a uno, así que un paquete nuevo sin su
+comprobación no dispara ningún test: la frontera no existiría y nadie se
+enteraría hasta romperla.
+
+## Lo que `socket` no es
+
+El diseño v1 declaraba `socket` como **cuarta frontera de L0**, junto a `wgpu`,
+`glfw` y el sistema de ficheros. El panel lo derribó ejecutando: `import asyncio`
+mete `socket` en `sys.modules` incondicionalmente, y la Constitución §3 obliga a
+que el transporte viva en el IOThread con asyncio. Hoy ya pasa en el repositorio
+por `engine.assets.iothread`.
+
+O sea que la comprobación por `sys.modules` **no puede separar** el camino
+correcto del saboteado: sin `socket` en la lista de prohibidos pasa el sabotaje,
+y con él falla el camino correcto. La frontera del socket se verifica por **uso**
+—por AST, nunca por expresiones regulares (Constitución §5b)— y es el criterio C8
+de la fase quien lo hace.
+"""
+
+from engine.net.identity import (
+    FIRST_NET_ID,
+    MAX_NET_ID,
+    NetIdExhausted,
+    NetIdRegistry,
+    NetIdStatus,
+)
+
+__all__ = [
+    "FIRST_NET_ID",
+    "MAX_NET_ID",
+    "NetIdExhausted",
+    "NetIdRegistry",
+    "NetIdStatus",
+]

@@ -101,6 +101,26 @@ _CHECK_ANIM = (
 )
 
 
+# `engine.net` es **L2**: replicar un mundo es aritmética sobre columnas y un
+# formato de bytes. Si el import arrastrase la RHI, los criterios de la Fase 13
+# —que se miden enteros headless— pasarían a ser tests de hardware que el CI por
+# omisión se salta.
+#
+# **Ojo con lo que esta comprobación NO puede hacer**: `socket` no está en la
+# lista, y no puede estarlo. El panel de la Fase 13 midió que `import asyncio`
+# mete `socket` en `sys.modules` incondicionalmente, y la Constitución §3 obliga
+# a que el transporte viva en el IOThread con asyncio — hoy ya pasa por
+# `engine.assets.iothread`. Con `socket` en la lista fallaría el camino correcto;
+# sin él pasa el sabotaje. La frontera del socket se verifica por **uso** y por
+# AST, y es el criterio C8 de la fase quien lo hace, no este test.
+_CHECK_NET = (
+    "import sys; import engine.net; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform', "
+    "'engine.render', 'engine.runtime') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
 # `engine.ui` es **L3 sin GPU**: la resolución de widgets es CPU pura y el
 # criterio C3 mide 200 interacciones sin abrir ventana. Si el import arrastrase
 # la RHI, ese criterio pasaría a ser un test de hardware que el CI por defecto
@@ -181,6 +201,12 @@ class TestLayering:
         assert _run(_CHECK_ANIM) == 0, (
             "engine.anim (L2) importó L0 o L3: los criterios de animación "
             "dejarían de poder medirse sin adaptador gráfico"
+        )
+
+    def test_net_no_importa_l0_ni_l3(self) -> None:
+        assert _run(_CHECK_NET) == 0, (
+            "engine.net (L2) importó L0 o L3: los criterios de red dejarían de "
+            "poder medirse headless y el CI por omisión se los saltaría"
         )
 
     def test_serial_no_importa_l0_ni_l3(self) -> None:
