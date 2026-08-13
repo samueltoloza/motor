@@ -26,6 +26,7 @@ y con él falla el camino correcto. La frontera del socket se verifica por **uso
 de la fase quien lo hace.
 """
 
+from engine.net.delta import DeltaEncoder, DeltaStats, apply_packet
 from engine.net.identity import (
     FIRST_NET_ID,
     MAX_NET_ID,
@@ -79,6 +80,8 @@ __all__ = [
     "PROTOCOL_ID",
     "WIRE_VERSION",
     "Connection",
+    "DeltaEncoder",
+    "DeltaStats",
     "FieldSpec",
     "Header",
     "LinkStats",
@@ -94,6 +97,7 @@ __all__ = [
     "WireError",
     "WirePacket",
     "WireSchema",
+    "apply_packet",
     "sequence_distance",
     "sequence_newer",
 ]

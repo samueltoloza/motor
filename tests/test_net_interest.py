@@ -271,9 +271,12 @@ class TestC10:
         "normativos (20.000 entidades, 0,347 ent/m2, radio 24 m) con 50 clientes a "
         "20 Hz salen 15,44 MB/s contra un umbral de 10 — o sea 123 Mbit/s de subida, "
         "que exige centro de datos. El interes ya hace su trabajo: sin el son 500,00 "
-        "MB/s, asi que reduce 32x. Lo que falta es el DELTA del subsistema 48, que es "
-        "el siguiente. El umbral no se mueve; el criterio se vuelve a medir cuando el "
-        "delta este puesto.",
+        "MB/s, asi que reduce 32x. Medido ya con el 48 puesto: el delta baja a 11,61 "
+        "MB/s y TAMPOCO cabe — reduce 1,36x y hacen falta 1,16x mas. Lo que cierra el "
+        "criterio es delta MAS posicion cuantizada a int16: 8,84 MB/s, al precio de 1 "
+        "cm de resolucion. Este banco mide el camino sin cuantizar a proposito, para "
+        "que el coste de la decision siga a la vista; el numero que cierra C10 esta en "
+        "tests/test_net_delta.py::TestC10ConDelta.",
         strict=False,
     )
     def test_el_caudal_de_salida_cabe_en_el_umbral(self, capsys) -> None:

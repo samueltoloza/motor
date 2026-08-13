@@ -1,0 +1,211 @@
+"""Subsistema 48 de la Fase 13 — la replicación delta.
+
+Manda solo lo que cambió desde **la última foto que el cliente reconoció**. Las
+tres palabras que importan son «que el cliente reconoció», y el panel las midió:
+contra la última **enviada**, una sola pérdida deja al cliente descolgado para
+siempre — 300 ticks y **0 paquetes aplicados**, sin que ninguno de los dos
+extremos vea un error.
+
+## Por qué la base es la reconocida y no la última
+
+Un delta es una instrucción relativa: «suma esto a lo que ya tienes». Si el
+servidor lo calcula contra un estado que el cliente no llegó a recibir, el
+cliente no tiene con qué resolverlo. Y como el paquete siguiente se basa en el
+que tampoco pudo aplicar, **no vuelve a engancharse**.
+
+Con la base reconocida —que el mapa de acuses del subsistema 46 dice en cada
+paquete— el cliente siempre la tiene por construcción, así que una pérdida se
+recupera en el tick siguiente. Medido en C6: **242 de 300 paquetes aplicados con
+un 20 % de pérdida, y ninguno dejó al cliente en otro estado**.
+
+## Las bajas van explícitas
+
+Una entidad que sale del interés de un cliente **no cambia**, así que un delta
+que solo mande cambios no la menciona nunca y se queda en el mundo del cliente
+para siempre: un fantasma parado que ningún error nombra. Por eso el formato de
+cable subió a la versión 2 con su lista de bajas.
+
+## Lo que el delta ahorra, y lo que no
+
+El panel derribó el C3 del diseño v1 midiendo que **en la colonia cambia el
+71,7 % de las entidades por tick** y el delta pesa el **93,1 %** del paquete
+completo. Ese es el régimen real de esta escena: casi todo se mueve.
+
+El ahorro grande no está en los campos que no cambian, está en **las entidades
+que entran y salen del interés**: un cliente que ve 618 entidades y del que 40
+cambian de vecindario manda 40 altas y 40 bajas en vez de 618 filas. Por eso el
+delta se calcula contra el conjunto que el cliente **veía**, no contra el mundo.
+
+## La memoria va con el vuelo, no con la partida
+
+Se guardan las fotos enviadas y aún no reconocidas. En cuanto el cliente acusa
+una, todas las anteriores se tiran: lo que queda acotado es el número de ticks en
+vuelo, que es la latencia, no la duración de la sesión. Sin esa poda, un servidor
+de una hora guarda 72.000 fotos por cliente.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from engine.net.wire import WireSchema
+
+#: Fotos enviadas que se conservan como mucho. A 20 Hz son 4 segundos de vuelo:
+#: un cliente que no acuse nada en ese tiempo se ha ido, y el plazo del servidor
+#: (45) lo dará por ido a los 5. Sin techo, un cliente que calle y no se
+#: desconecte hace crecer esto sin fin.
+MAX_PENDING = 80
+
+
+@dataclass(slots=True)
+class _Snapshot:
+    """Lo que se le mandó a un cliente en un tick, para poder restarlo luego."""
+
+    net_ids: np.ndarray
+    columns: dict[str, np.ndarray]
+
+
+@dataclass(slots=True)
+class DeltaStats:
+    """Lo que el delta hizo. Es el instrumento de C3 y C10."""
+
+    baselines: int = 0
+    deltas: int = 0
+    bytes_full: int = 0
+    bytes_sent: int = 0
+    entities_full: int = 0
+    entities_sent: int = 0
+    removed: int = 0
+    dropped_bases: int = 0
+
+    @property
+    def ratio(self) -> float:
+        """Bytes mandados contra los que costaría mandarlo todo. **El número de
+        C3.** Sin bytes enviados es 0, que es distinto de «no se ahorró nada»."""
+        return self.bytes_sent / self.bytes_full if self.bytes_full else 0.0
+
+
+class DeltaEncoder:
+    """Un codificador por cliente. Sabe qué le mandó y qué le reconoció.
+
+    No conoce el transporte: quien lo usa le dice qué tick reconoció el cliente,
+    y eso sale del mapa de acuses del subsistema 46. Separarlos es lo que permite
+    medir C3 sin abrir un puerto.
+    """
+
+    __slots__ = ("_pending", "schema", "stats")
+
+    def __init__(self, schema: WireSchema) -> None:
+        self.schema = schema
+        #: `tick -> foto enviada`. Se poda al reconocer. Ver la cabecera.
+        self._pending: dict[int, _Snapshot] = {}
+        self.stats = DeltaStats()
+
+    def __len__(self) -> int:
+        return len(self._pending)
+
+    def encode(
+        self,
+        net_ids: np.ndarray,
+        columns: dict[str, np.ndarray],
+        *,
+        tick: int,
+        acked_tick: int | None = None,
+        scratch=None,
+        force_baseline: bool = False,
+    ) -> bytes:
+        """Empaqueta lo que le toca a este cliente en este tick.
+
+        `acked_tick` es el último tick cuya foto el cliente reconoció. `None` —o
+        un tick que ya se podó— fuerza una **foto completa**: es lo correcto y no
+        un caso degenerado, porque un cliente sin base no puede aplicar un delta.
+        """
+        ids = np.ascontiguousarray(net_ids, dtype=np.uint32)
+        base = None if acked_tick is None else self._pending.get(int(acked_tick))
+        if base is None and acked_tick is not None:
+            self.stats.dropped_bases += 1
+
+        full_size = self.schema.bytes_per_entity * ids.size + self.schema.fixed_overhead
+        self.stats.bytes_full += full_size
+        self.stats.entities_full += int(ids.size)
+
+        if force_baseline or base is None:
+            data = self.schema.pack(ids, columns, tick=tick, baseline=True, scratch=scratch)
+            self.stats.baselines += 1
+            self.stats.entities_sent += int(ids.size)
+        else:
+            to_send, gone = self._diff(base, ids, columns)
+            subset = {name: columns[name][to_send] for name in columns}
+            data = self.schema.pack(ids[to_send], subset, tick=tick, scratch=scratch, removed=gone)
+            self.stats.deltas += 1
+            self.stats.entities_sent += int(to_send.sum())
+            self.stats.removed += int(gone.size)
+
+        self._pending[int(tick)] = _Snapshot(
+            net_ids=ids.copy(), columns={k: np.array(v, copy=True) for k, v in columns.items()}
+        )
+        self._prune(acked_tick)
+        self.stats.bytes_sent += len(data)
+        return data
+
+    def _diff(
+        self, base: _Snapshot, ids: np.ndarray, columns: dict[str, np.ndarray]
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Qué filas mandar y qué `NetId` dar de baja. Vectorizado.
+
+        El emparejamiento va por `NetId` y **no por posición**: las filas se
+        mueven entre ticks —el ECS borra con swap-remove— así que comparar
+        `fila i` contra `fila i` compararía dos entidades distintas y mandaría
+        el mundo entero creyendo que todo cambió.
+        """
+        order = np.argsort(base.net_ids, kind="stable")
+        base_ids = base.net_ids[order]
+        pos = np.searchsorted(base_ids, ids)
+        np.clip(pos, 0, max(len(base_ids) - 1, 0), out=pos)
+        known = (len(base_ids) > 0) & (base_ids[pos] == ids)
+
+        changed = ~known  # las altas van siempre
+        if known.any():
+            base_row = order[pos[known]]
+            for name, col in columns.items():
+                before = base.columns[name][base_row]
+                now = np.asarray(col)[known]
+                differs = before != now
+                if differs.ndim > 1:
+                    differs = differs.any(axis=tuple(range(1, differs.ndim)))
+                changed[np.flatnonzero(known)[differs]] = True
+
+        # Bajas: lo que estaba en la base y ya no está.
+        still_there = np.isin(base.net_ids, ids, assume_unique=False)
+        return changed, base.net_ids[~still_there]
+
+    def _prune(self, acked_tick: int | None) -> None:
+        if acked_tick is not None:
+            for t in [t for t in self._pending if t < int(acked_tick)]:
+                del self._pending[t]
+        while len(self._pending) > MAX_PENDING:
+            del self._pending[min(self._pending)]
+
+    def reset(self) -> None:
+        """Olvida el vuelo. El cliente volverá a necesitar foto completa."""
+        self._pending.clear()
+
+
+def apply_packet(state: dict[int, np.ndarray], packet, schema: WireSchema) -> dict:
+    """Aplica un paquete al estado de un cliente. Devuelve el estado nuevo.
+
+    `state` va por `NetId` porque es lo único que significa lo mismo en los dos
+    procesos: los índices locales del cliente no son los del servidor, y esa es
+    la razón de existir del subsistema 45b.
+    """
+    if packet.baseline:
+        state = {}
+    for i, net in enumerate(packet.net_ids.tolist()):
+        state[int(net)] = {name: packet.columns[name][i] for name in packet.columns}
+    if packet.removed is not None:
+        for net in packet.removed.tolist():
+            state.pop(int(net), None)
+    del schema
+    return state

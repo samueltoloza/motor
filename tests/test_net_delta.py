@@ -1,0 +1,308 @@
+"""Banco del subsistema 48 de la Fase 13 — la replicación delta.
+
+Aquí vive **C3**, que el panel dejó **flojo a propósito**: el enunciado de la v1
+pedía «≤25 % con el ≤10 % de las entidades cambiando», y en la única escena que
+existe cambia el **71,7 %** y el delta pesa el **93,1 %**. La premisa no se
+cumplía nunca, así que el criterio no se podía ejecutar ni a favor ni en contra.
+
+El umbral nuevo va sobre el número medido —**≤85 %**— y su separación contra el
+sabotaje es **1,07×**. Es floja y se dice en voz alta: un criterio flojo y
+honesto arbitra, uno estricto sobre una escena inexistente no.
+
+Y aquí se vuelve a medir **C10**, que el 47 dejó declarado sin superar con estado
+completo.
+"""
+
+import numpy as np
+import pytest
+
+from engine.net import DeltaEncoder, FieldSpec, WireError, WireSchema, apply_packet
+from engine.net.interest import NORMATIVE_RADIUS, visible
+from engine.spatial import SpatialGrid
+
+ESQUEMA = WireSchema(
+    [
+        FieldSpec("pos", "float32", width=3),
+        FieldSpec("accion", "uint8"),
+        FieldSpec("fatiga", "float16"),
+        FieldSpec("carga", "float16"),
+        FieldSpec("objetivo", "uint32"),
+    ]
+)
+
+#: Los umbrales que la fase declara.
+C3_UMBRAL = 0.85
+C10_MB_POR_SEGUNDO = 10.0
+
+LADO, CELDA = 240.0, 12.0
+TICKS = 60
+
+
+def _columnas(n: int, rng):
+    return {
+        "pos": rng.uniform(-100.0, 100.0, (n, 3)).astype(np.float32),
+        "accion": rng.integers(0, 4, n, dtype=np.uint8),
+        "fatiga": rng.random(n, dtype=np.float32).astype(np.float16),
+        "carga": rng.random(n, dtype=np.float32).astype(np.float16),
+        "objetivo": rng.integers(0, 10_000, n, dtype=np.uint32),
+    }
+
+
+class TestCodificador:
+    """La mecánica: base, altas, bajas y cambios."""
+
+    def test_el_primer_paquete_es_foto_completa(self) -> None:
+        """Un cliente sin base no puede aplicar un delta: no tiene contra qué."""
+        rng = np.random.default_rng(1)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 51, dtype=np.uint32)
+        paquete = ESQUEMA.unpack(enc.encode(ids, _columnas(50, rng), tick=0))
+        assert paquete.baseline and paquete.net_ids.size == 50
+
+    def test_sin_cambios_el_delta_va_vacio(self) -> None:
+        rng = np.random.default_rng(2)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 51, dtype=np.uint32)
+        cols = _columnas(50, rng)
+        enc.encode(ids, cols, tick=0)
+        paquete = ESQUEMA.unpack(enc.encode(ids, cols, tick=1, acked_tick=0))
+        assert not paquete.baseline
+        assert paquete.net_ids.size == 0, "nada cambió y aun así se mandaron filas"
+        assert paquete.removed is None
+
+    def test_solo_lo_que_cambia_viaja(self) -> None:
+        rng = np.random.default_rng(3)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 51, dtype=np.uint32)
+        cols = _columnas(50, rng)
+        enc.encode(ids, cols, tick=0)
+        cols["pos"][7] += 1.0
+        cols["accion"][22] = 3
+        paquete = ESQUEMA.unpack(enc.encode(ids, cols, tick=1, acked_tick=0))
+        assert sorted(paquete.net_ids.tolist()) == [8, 23]
+
+    def test_las_altas_y_las_bajas_viajan(self) -> None:
+        """Una entidad que sale del interés **no cambia**, así que un delta que
+        solo mande cambios no la menciona nunca y se queda de fantasma."""
+        rng = np.random.default_rng(4)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 51, dtype=np.uint32)
+        cols = _columnas(50, rng)
+        enc.encode(ids, cols, tick=0)
+        nuevos = np.concatenate([ids[10:], np.arange(51, 56, dtype=np.uint32)])
+        paquete = ESQUEMA.unpack(
+            enc.encode(
+                nuevos, _columnas(len(nuevos), np.random.default_rng(4)), tick=1, acked_tick=0
+            )
+        )
+        assert set(paquete.removed.tolist()) == set(range(1, 11)), "faltan bajas"
+        assert set(range(51, 56)) <= set(paquete.net_ids.tolist()), "faltan altas"
+
+    def test_el_emparejamiento_va_por_netid_y_no_por_fila(self) -> None:
+        """El ECS borra con swap-remove, así que las filas se mueven entre
+        ticks. Comparar `fila i` contra `fila i` compararía dos entidades
+        distintas y mandaría el mundo entero creyendo que todo cambió."""
+        rng = np.random.default_rng(5)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 51, dtype=np.uint32)
+        cols = _columnas(50, rng)
+        enc.encode(ids, cols, tick=0)
+        permutacion = np.random.default_rng(6).permutation(50)
+        paquete = ESQUEMA.unpack(
+            enc.encode(
+                ids[permutacion],
+                {k: v[permutacion] for k, v in cols.items()},
+                tick=1,
+                acked_tick=0,
+            )
+        )
+        assert paquete.net_ids.size == 0, (
+            "permutar las filas sin cambiar nada mandó "
+            f"{paquete.net_ids.size} entidades: se está comparando por posición"
+        )
+
+    def test_una_base_que_ya_no_existe_fuerza_foto_completa(self) -> None:
+        """Y se **cuenta**: un cliente que pide bases perdidas a menudo está
+        acusando tarde, y eso es información de operación, no un detalle."""
+        rng = np.random.default_rng(7)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 21, dtype=np.uint32)
+        enc.encode(ids, _columnas(20, rng), tick=0)
+        paquete = ESQUEMA.unpack(enc.encode(ids, _columnas(20, rng), tick=1, acked_tick=999))
+        assert paquete.baseline
+        assert enc.stats.dropped_bases == 1
+
+    def test_la_memoria_va_con_el_vuelo_y_no_con_la_partida(self) -> None:
+        """Sin poda, un servidor de una hora guarda 72.000 fotos por cliente."""
+        rng = np.random.default_rng(8)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 21, dtype=np.uint32)
+        cols = _columnas(20, rng)
+        for t in range(500):
+            enc.encode(ids, cols, tick=t, acked_tick=t - 2 if t >= 2 else None)
+        assert len(enc) <= 4, f"{len(enc)} fotos en vuelo con el cliente acusando al día"
+
+    def test_sin_acuses_la_memoria_sigue_acotada(self) -> None:
+        """Un cliente que calla y no se desconecta no puede hacer crecer esto sin
+        fin: el plazo del servidor lo dará por ido, pero antes hay que aguantar."""
+        rng = np.random.default_rng(9)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 21, dtype=np.uint32)
+        cols = _columnas(20, rng)
+        for t in range(500):
+            enc.encode(ids, cols, tick=t, acked_tick=0)
+        from engine.net.delta import MAX_PENDING
+
+        assert len(enc) <= MAX_PENDING
+
+    def test_una_foto_completa_con_bajas_se_rechaza(self) -> None:
+        rng = np.random.default_rng(10)
+        with pytest.raises(WireError, match="foto completa con bajas"):
+            ESQUEMA.pack(
+                np.arange(1, 6, dtype=np.uint32),
+                _columnas(5, rng),
+                baseline=True,
+                removed=np.array([9], dtype=np.uint32),
+            )
+
+
+class TestIdaYVueltaCompleta:
+    """El cliente reconstruye lo que el servidor tiene. Es lo que hace que el
+    delta sea replicación y no compresión."""
+
+    def test_el_cliente_reproduce_el_estado_del_servidor(self) -> None:
+        rng = np.random.default_rng(11)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 101, dtype=np.uint32)
+        cols = _columnas(100, rng)
+        estado: dict[int, np.ndarray] = {}
+        for t in range(20):
+            # Cambia algo, se va alguien, entra alguien.
+            cols["pos"][rng.integers(0, len(ids), 10)] += 0.5
+            if t % 5 == 4:
+                ids = np.concatenate(
+                    [ids[3:], np.arange(ids.max() + 1, ids.max() + 4, dtype=np.uint32)]
+                )
+                cols = {k: np.concatenate([v[3:], v[:3]]) for k, v in cols.items()}
+            data = enc.encode(ids, cols, tick=t, acked_tick=t - 1 if t else None)
+            estado = apply_packet(estado, ESQUEMA.unpack(data), ESQUEMA)
+            assert set(estado) == set(ids.tolist()), f"tick {t}: el conjunto no casa"
+        for i, net in enumerate(ids.tolist()):
+            assert np.array_equal(estado[int(net)]["pos"], cols["pos"][i]), f"NetId {net}"
+
+
+class TestC3:
+    """**Criterio C3 de la Fase 13**, reescrito por el panel.
+
+    La escena es la que existe y el régimen es el que tiene: **casi todo se
+    mueve**. El ahorro grande no está en los campos quietos, está en las
+    entidades que entran y salen del interés.
+    """
+
+    @staticmethod
+    def _partida(*, mover_todo: bool, seed: int, schema: WireSchema = ESQUEMA):
+        """Un cliente que se mueve por el mundo, con interés real.
+
+        `mover_todo` es el **sabotaje declarado**: mandar el paquete completo
+        cada tick, o sea no calcular delta ninguno.
+        """
+        rng = np.random.default_rng(seed)
+        n = 20_000
+        xz = rng.uniform(0.0, LADO, (n, 2)).astype(np.float32)
+        grid = SpatialGrid(origin=(0.0, 0.0), extent=(LADO, LADO), cell_size=CELDA)
+        cols_mundo = _columnas(n, rng)
+        enc = DeltaEncoder(schema)
+        cliente = np.array([[LADO * 0.3, LADO * 0.3]], dtype=np.float32)
+        for t in range(TICKS):
+            # El mundo se mueve: en la colonia cambia el 71,7 % por tick.
+            mueve = rng.random(n) < 0.717
+            xz[mueve] += rng.normal(0.0, 0.5, (int(mueve.sum()), 2)).astype(np.float32)
+            np.clip(xz, 0.0, LADO, out=xz)
+            cols_mundo["pos"][mueve, :2] = xz[mueve]
+            grid.rebuild(xz)
+            # Y el cliente también, que es lo que hace entrar y salir entidades.
+            cliente += np.array([[0.8, 0.4]], dtype=np.float32)
+            np.clip(cliente, NORMATIVE_RADIUS, LADO - NORMATIVE_RADIUS, out=cliente)
+            conjunto = visible(grid, cliente, xz, radius=NORMATIVE_RADIUS)
+            vistos = conjunto.for_client(0)
+            ids = (vistos + 1).astype(np.uint32)
+            sub = {k: v[vistos] for k, v in cols_mundo.items()}
+            enc.encode(
+                ids,
+                sub,
+                tick=t,
+                acked_tick=None if (mover_todo or t == 0) else t - 1,
+                force_baseline=mover_todo,
+            )
+        return enc.stats
+
+    def test_el_delta_pesa_menos_que_la_foto(self, capsys) -> None:
+        sano = self._partida(mover_todo=False, seed=21)
+        roto = self._partida(mover_todo=True, seed=21)
+        with capsys.disabled():
+            print(
+                f"\nC3 - un cliente moviendose, {TICKS} ticks, radio "
+                f"{NORMATIVE_RADIUS} m, 71,7 % del mundo cambiando\n"
+                f"  CORRECTO (delta contra lo reconocido): {sano.ratio:.4f} "
+                f"(umbral {C3_UMBRAL})\n"
+                f"    {sano.baselines} fotos completas · {sano.deltas} deltas · "
+                f"{sano.entities_sent:,} de {sano.entities_full:,} entidades · "
+                f"{sano.removed:,} bajas\n"
+                f"  SABOTAJE (foto completa cada tick): {roto.ratio:.4f}\n"
+                f"  separacion: {roto.ratio / sano.ratio:.3f}x  <- floja, y se dice"
+            )
+        assert sano.ratio <= C3_UMBRAL, f"el delta pesa {sano.ratio:.4f} del completo"
+        assert roto.ratio > C3_UMBRAL, (
+            "el sabotaje cabe en el umbral: si mandar el completo cada tick "
+            "pasara, C3 no arbitraría"
+        )
+
+
+class TestC10ConDelta:
+    """**C10, vuelto a medir.** El 47 lo dejó declarado sin superar con estado
+    completo: 15,44 MB/s contra un umbral de 10. Aquí se ve si el delta lo
+    arregla, que era el arreglo conocido."""
+
+    #: El mismo estado con la posición cuantizada: `int16` con escala 100 da
+    #: **centímetro** de resolución en 2 B por componente, medido en el 48b
+    #: (0,9995 cm de error máximo sobre ±300 m). Baja la entidad de 25 a 19 B.
+    ESQUEMA_CUANTIZADO = WireSchema(
+        [
+            FieldSpec("pos", "int16", width=3, scale=100.0),
+            FieldSpec("accion", "uint8"),
+            FieldSpec("fatiga", "float16"),
+            FieldSpec("carga", "float16"),
+            FieldSpec("objetivo", "uint32"),
+        ]
+    )
+
+    def test_el_caudal_con_delta(self, capsys) -> None:
+        stats = TestC3._partida(mover_todo=False, seed=33)
+        completo = TestC3._partida(mover_todo=True, seed=33)
+        cuantizado = TestC3._partida(mover_todo=False, seed=33, schema=self.ESQUEMA_CUANTIZADO)
+        clientes, tick_rate = 50, 20.0
+
+        def mbs(s):
+            return s.bytes_sent / TICKS * clientes * tick_rate / 1e6
+
+        with capsys.disabled():
+            print(
+                f"\nC10/con delta - 50 clientes a 20 Hz, radio {NORMATIVE_RADIUS} m\n"
+                f"  estado completo cada tick:  {mbs(completo):>6.2f} MB/s  "
+                f"(el 47 midio 15,44 extrapolando)\n"
+                f"  con delta:                  {mbs(stats):>6.2f} MB/s  "
+                f"-> reduce {mbs(completo) / mbs(stats):.2f}x, y SIGUE sin caber\n"
+                f"  delta + posicion cuantizada:{mbs(cuantizado):>6.2f} MB/s  "
+                f"(umbral {C10_MB_POR_SEGUNDO})  <- el arreglo medido\n"
+                f"  precio: 1 cm de resolucion en la posicion (48b: 0,9995 cm)"
+            )
+        assert mbs(stats) < mbs(completo), "el delta tiene que reducir algo"
+        # **El delta solo no cierra C10.** Se deja escrito con el número: quien
+        # venga a subir el umbral o a declararlo cerrado tiene que ver esto.
+        assert mbs(stats) > C10_MB_POR_SEGUNDO, (
+            "si el delta solo cerrara C10, la cuantización sobraría y habría que "
+            "quitarla del esquema en vez de pagarla"
+        )
+        assert mbs(cuantizado) <= C10_MB_POR_SEGUNDO, (
+            f"ni con la posición cuantizada cabe: {mbs(cuantizado):.2f} MB/s"
+        )

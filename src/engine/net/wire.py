@@ -62,13 +62,21 @@ WIRE_MAGIC = 0x4D574952
 #: Sube cuando cambia el **significado** de los bytes. El receptor rechaza lo que
 #: no case: un cliente viejo aplicando un paquete nuevo no da error, da un mundo
 #: con los campos corridos.
-WIRE_VERSION = 1
+#:
+#: **2** desde el subsistema 48: el paquete puede llevar bajas. Sin ellas, una
+#: entidad que sale del interés de un cliente se queda en su mundo para siempre
+#: —el delta solo dice lo que cambió, y lo que se fue no cambia— y el jugador ve
+#: un fantasma parado que ningún error menciona.
+WIRE_VERSION = 2
 
 #: `magic, versión, flags, nº de campos, tick, nº de entidades`.
 WIRE_HEADER = struct.Struct("<IHBBII")
 
 FLAG_BASELINE = 1 << 0
 FLAG_SCRATCH = 1 << 1
+#: El paquete trae bajas: `u32` con cuántas, y luego sus `NetId`.
+FLAG_REMOVED = 1 << 2
+_REMOVED = struct.Struct("<I")
 
 #: Códigos de tipo en el cable. **Se escriben a mano y no se derivan de numpy**:
 #: derivarlos ataría el formato al orden interno de una biblioteca, y una
@@ -135,6 +143,9 @@ class WirePacket:
     net_ids: np.ndarray
     columns: dict[str, np.ndarray]
     scratch: ScratchBlock | None = None
+    #: `NetId` que el cliente tiene que **borrar**. Vacío en una foto completa:
+    #: una baseline dice el mundo entero, así que lo que no viene, no está.
+    removed: np.ndarray | None = None
 
 
 class WireSchema:
@@ -178,17 +189,29 @@ class WireSchema:
         tick: int = 0,
         baseline: bool = False,
         scratch: ScratchBlock | None = None,
+        removed: np.ndarray | None = None,
     ) -> bytes:
         """Empaqueta un estado. Por columnas, no por entidad."""
         ids = np.ascontiguousarray(net_ids, dtype=np.uint32)
         n = int(ids.size)
+        bajas = None if removed is None else np.ascontiguousarray(removed, dtype=np.uint32)
+        if baseline and bajas is not None and bajas.size:
+            raise WireError(
+                "una foto completa con bajas: la baseline dice el mundo entero, "
+                "así que lo que no viene ya no está. Mandar bajas además abre la "
+                "pregunta de qué pasa si se contradicen"
+            )
         missing = [f.name for f in self.fields if f.name not in columns]
         if missing:
             raise WireError(
                 f"el esquema declara {missing} y no vienen en las columnas: mandar "
                 f"el paquete sin ellos dejaría al receptor con los campos corridos"
             )
-        flags = (FLAG_BASELINE if baseline else 0) | (FLAG_SCRATCH if scratch else 0)
+        flags = (
+            (FLAG_BASELINE if baseline else 0)
+            | (FLAG_SCRATCH if scratch else 0)
+            | (FLAG_REMOVED if bajas is not None and bajas.size else 0)
+        )
         parts = [
             WIRE_HEADER.pack(WIRE_MAGIC, self.version, flags, len(self.fields), tick, n),
             ids.tobytes(),
@@ -203,6 +226,9 @@ class WireSchema:
             if f.scale != 1.0:
                 col = col * f.scale
             parts.append(np.ascontiguousarray(col.astype(f.dtype, copy=False)).tobytes())
+        if flags & FLAG_REMOVED:
+            parts.append(_REMOVED.pack(int(bajas.size)))
+            parts.append(bajas.tobytes())
         if scratch:
             parts.append(_pack_scratch(scratch))
         return b"".join(parts)
@@ -237,6 +263,12 @@ class WireSchema:
             else:
                 col = col.copy()
             columns[f.name] = col
+        removed = None
+        if flags & FLAG_REMOVED:
+            (n_removed,) = _REMOVED.unpack_from(data, offset)
+            offset += _REMOVED.size
+            removed = np.frombuffer(data, dtype=np.uint32, count=n_removed, offset=offset).copy()
+            offset += n_removed * 4
         scratch = None
         if flags & FLAG_SCRATCH:
             scratch, offset = _unpack_scratch(data, offset)
@@ -251,6 +283,7 @@ class WireSchema:
             net_ids=ids,
             columns=columns,
             scratch=scratch,
+            removed=removed,
         )
 
 
