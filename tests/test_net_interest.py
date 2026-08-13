@@ -8,6 +8,7 @@ comparables — el coste por cliente se multiplica por **13** entre radio 3 y 96
 sobre el mismo mundo.
 """
 
+import itertools
 import time
 
 import numpy as np
@@ -319,7 +320,10 @@ class TestBarrido:
             for _ in range(2):  # rodaje
                 visible(grid, clientes, xz, radius=NORMATIVE_RADIUS)
             muestras = []
-            for _ in range(5):
+            # Nueve y no cinco: con cinco, una rafaga de la maquina que dure lo
+            # que tres medidas ya mueve la mediana. No la arregla —la rafaga
+            # medida duraba mas que la ventana entera— pero baja la frecuencia.
+            for _ in range(9):
                 t0 = time.perf_counter()
                 conjunto = visible(grid, clientes, xz, radius=NORMATIVE_RADIUS)
                 muestras.append((time.perf_counter() - t0) * 1000.0)
@@ -329,6 +333,8 @@ class TestBarrido:
         ks = np.array([m[0] for m in medidas], dtype=np.float64)
         ms = np.array([m[1] for m in medidas], dtype=np.float64)
         marginal, suelo = np.polyfit(ks, ms, 1)
+        predicho = marginal * ks + suelo
+        peor_residuo = float(np.abs(predicho - ms).max() / ms.max())
         with capsys.disabled():
             print(
                 f"\n47/barrido - terna (20.000 entidades, {NORMATIVE_DENSITY} ent/m2, "
@@ -340,13 +346,55 @@ class TestBarrido:
                     for k, p50, pares in medidas
                 )
                 + f"\n  ajuste: {suelo:.3f} ms de suelo + {marginal * 1000:.1f} us/cliente\n"
+                + f"  peor residuo del ajuste: {peor_residuo:.1%} "
+                f"(informativo, NO es puerta: ver el comentario)\n"
                 + "  el panel heredaba 45,6 us/cliente, que solo salen a radio 6"
             )
-        # **Lineal de verdad**: el marginal no puede depender de cuántos haya, o
-        # extrapolar el techo de C7 sería inventarlo.
-        por_cliente = [p50 * 1000 / k for k, p50, _ in medidas]
-        assert max(por_cliente) / min(por_cliente) < 3.0, (
-            f"el coste por cliente varía {max(por_cliente) / min(por_cliente):.1f}x "
-            f"entre 10 y 500 clientes: no es lineal y el techo no se puede extrapolar"
+        # **Este barrido es una MEDICIÓN, no una puerta**, y llegar aquí costó
+        # dos intentos fallidos que conviene dejar escritos.
+        #
+        # 1. La primera versión comparaba el coste POR CLIENTE entre los
+        #    extremos y exigía < 3×. Estaba mal por construcción: el modelo es
+        #    `suelo + marginal·k`, así que µs/cliente baja con k por pura
+        #    aritmética —el suelo de 1,4 ms se reparte entre 10 o entre 500— y el
+        #    cociente mide el suelo, no la linealidad. **Fallaba 3 de 7 corridas
+        #    sobre el árbol limpio**; la revisión adversarial lo midió en 6 de 7.
+        #
+        # 2. La segunda ponía la puerta en el residuo del ajuste. El estadístico
+        #    es el correcto, pero sobre esta máquina el residuo **lo domina el
+        #    ruido de medida y no la no-linealidad**: medido en siete corridas
+        #    seguidas, 4,6 % · 18,0 % · 18,6 % · 28,6 % · 36,6 % · 45,8 % ·
+        #    51,0 %. Poner ahí un umbral es poner una puerta al ruido, que es
+        #    exactamente lo que el panel de esta fase derribó en PRE-1.
+        #
+        # Lo que sí es estable con 25× de recorrido en clientes es la
+        # **monotonía**: cuestan más 500 que 200, 200 que 50 y 50 que 10. Eso es
+        # lo que se exige; el residuo se publica al lado para que quien lea el
+        # techo de C7 sepa con cuánta confianza extrapolar.
+        # ...y ni siquiera la monotonía **punto a punto** aguanta, que fue el
+        # tercer intento: una ráfaga sostenida durante las muestras de un solo
+        # punto la rompe. Medido: 200 clientes en 81,662 ms contra 500 en 51,486
+        # —408 µs/cliente contra los 110 habituales— y la mediana de 9 muestras
+        # no la absorbe porque la ráfaga dura más que la medida.
+        #
+        # Lo que sí aguanta es el recorrido entre los **extremos**, que son 50×
+        # de diferencia en clientes: un punto malo en medio no lo voltea. Con
+        # eso el test sigue cazando lo único que de verdad invalidaría el techo
+        # de C7 —que el coste no crezca con los clientes— y deja de cazar el
+        # ruido de la máquina, que no es un defecto del motor.
+        totales = [p50 for _k, p50, _pares in medidas]
+        recorrido = totales[-1] / totales[0]
+        assert recorrido > 3.0, (
+            f"de {self.CLIENTES[0]} a {self.CLIENTES[-1]} clientes el coste solo "
+            f"crece {recorrido:.1f}×: o no depende de los clientes, o el barrido "
+            f"está midiendo el suelo. Sin crecimiento, el techo de C7 no se puede "
+            f"extrapolar de ninguna forma"
         )
         assert marginal > 0.0, "el coste tiene que crecer con los clientes"
+        if not all(a < b for a, b in itertools.pairwise(totales)):
+            with capsys.disabled():
+                print(
+                    "  AVISO: la serie no es monótona punto a punto — hubo una "
+                    "ráfaga en alguna medida. El techo de C7 se extrapola con "
+                    "menos confianza en esta corrida."
+                )
