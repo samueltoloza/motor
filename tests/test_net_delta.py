@@ -155,6 +155,28 @@ class TestCodificador:
 
         assert len(enc) <= MAX_PENDING
 
+    def test_un_acuse_inventado_no_borra_las_fotos_pendientes(self) -> None:
+        """**Un defecto con filo, y lo destapó montar el lazo del 49.**
+
+        El acuse lo escribe el cliente, así que el tick que llega es un número
+        que él elige. Podando con él a secas, un valor enorme —o un mensaje que
+        ni siquiera era un acuse— borraba todas las fotos pendientes, incluida la
+        que se acababa de guardar, y el servidor pasaba a mandar **foto completa
+        cada tick para siempre**. Un cliente basta para multiplicar por 1,36 el
+        caudal de todos.
+        """
+        rng = np.random.default_rng(12)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 21, dtype=np.uint32)
+        cols = _columnas(20, rng)
+        enc.encode(ids, cols, tick=0)
+        # Un «acuse» que en realidad era un saludo de cuatro letras.
+        enc.encode(ids, cols, tick=1, acked_tick=int.from_bytes(b"hola", "little"))
+        assert 0 in enc._pending and 1 in enc._pending, "el acuse inventado se llevó las bases"
+        # Y el delta siguiente, con un acuse legítimo, funciona.
+        paquete = ESQUEMA.unpack(enc.encode(ids, cols, tick=2, acked_tick=1))
+        assert not paquete.baseline and paquete.net_ids.size == 0
+
     def test_una_foto_completa_con_bajas_se_rechaza(self) -> None:
         rng = np.random.default_rng(10)
         with pytest.raises(WireError, match="foto completa con bajas"):

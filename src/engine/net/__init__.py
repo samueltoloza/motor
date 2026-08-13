@@ -26,6 +26,7 @@ y con él falla el camino correcto. La frontera del socket se verifica por **uso
 de la fase quien lo hace.
 """
 
+from engine.net.client import Client, ClientStats
 from engine.net.delta import DeltaEncoder, DeltaStats, apply_packet
 from engine.net.identity import (
     FIRST_NET_ID,
@@ -79,6 +80,8 @@ __all__ = [
     "MTU",
     "PROTOCOL_ID",
     "WIRE_VERSION",
+    "Client",
+    "ClientStats",
     "Connection",
     "DeltaEncoder",
     "DeltaStats",

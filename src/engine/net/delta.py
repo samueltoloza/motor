@@ -146,7 +146,14 @@ class DeltaEncoder:
         self._pending[int(tick)] = _Snapshot(
             net_ids=ids.copy(), columns={k: np.array(v, copy=True) for k, v in columns.items()}
         )
-        self._prune(acked_tick)
+        # **Se poda con la base que de verdad se USÓ, no con la que pidieron.**
+        # Podar con el número recibido a secas es un defecto con filo: el acuse
+        # lo escribe el cliente, así que un tick inventado —o simplemente un
+        # mensaje que no era un acuse— borraba todas las fotos pendientes, y
+        # entre ellas la que se acababa de guardar. El servidor pasaba a mandar
+        # foto completa cada tick para siempre. Medido montando el lazo: dos
+        # bases perdidas seguidas con un «hola» de 4 bytes por acuse.
+        self._prune(acked_tick if base is not None else None, keep=int(tick))
         self.stats.bytes_sent += len(data)
         return data
 
@@ -181,12 +188,21 @@ class DeltaEncoder:
         still_there = np.isin(base.net_ids, ids, assume_unique=False)
         return changed, base.net_ids[~still_there]
 
-    def _prune(self, acked_tick: int | None) -> None:
+    def _prune(self, acked_tick: int | None, *, keep: int) -> None:
+        """`keep` es el tick que se acaba de guardar y **nunca se tira**.
+
+        Sin esa salvaguarda, un `acked_tick` mayor que el actual —que el cliente
+        puede mandar, porque el acuse lo escribe él— se lleva por delante la foto
+        del tick en curso y el delta siguiente se queda sin base.
+        """
         if acked_tick is not None:
-            for t in [t for t in self._pending if t < int(acked_tick)]:
+            for t in [t for t in self._pending if t < int(acked_tick) and t != keep]:
                 del self._pending[t]
         while len(self._pending) > MAX_PENDING:
-            del self._pending[min(self._pending)]
+            mas_viejo = min(self._pending)
+            if mas_viejo == keep:
+                break
+            del self._pending[mas_viejo]
 
     def reset(self) -> None:
         """Olvida el vuelo. El cliente volverá a necesitar foto completa."""

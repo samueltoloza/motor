@@ -80,6 +80,10 @@ class Session:
     needs_baseline: bool = True
     bytes_sent: int = 0
     packets_sent: int = 0
+    #: El último mensaje completo que mandó este cliente. El servidor **no lo
+    #: interpreta**: el formato del acuse es del cliente (49), y ponerlo aquí
+    #: además es cómo se acaban teniendo dos formatos que se separan un día.
+    last_message: bytes | None = None
 
 
 @dataclass(slots=True)
@@ -209,7 +213,9 @@ class Server:
             self._sessions[source] = session
         session.last_seen = self.tick
         try:
-            session.connection.receive(datagram)
+            _header, message = session.connection.receive(datagram)
+            if message:
+                session.last_message = message
         except Exception:
             # Un datagrama corrupto o de otro protocolo **no puede tirar el
             # tick**: se descarta y la sesión sigue. Lanzar aquí convertiría a

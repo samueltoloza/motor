@@ -168,7 +168,49 @@ class NetIdRegistry:
         out[dentro] = parcial
         return out
 
+    def live_net_ids(self) -> np.ndarray:
+        """Los `NetId` enlazados ahora. Acotado por lo vivo, no por la historia."""
+        return np.fromiter(self._entity_by_net, dtype=np.int64, count=len(self._entity_by_net))
+
+    def net_ids_to_entities(self, net_ids: np.ndarray) -> np.ndarray:
+        """`(n,)` `NetId` → `(n,)` entidades locales, con **−1** donde no hay.
+
+        El camino inverso de `net_ids_of`, y el que recorre el cliente al aplicar
+        un paquete. El −1 es explícito y no un 0: el 0 es una entidad legítima
+        —índice 0, generación 0— y confundirlos escribiría el estado ajeno
+        encima de la primera entidad del mundo sin que nada fallara.
+        """
+        ids = np.asarray(net_ids, dtype=np.int64).reshape(-1)
+        out = np.full(ids.size, -1, dtype=np.int64)
+        # Bucle sobre el PAQUETE, no sobre el mundo: un delta trae centenares de
+        # entidades, no las 20.000. Vectorizarlo exigiría un array indexado por
+        # `NetId`, que crece con la historia y no con lo vivo — justo lo que este
+        # módulo evita.
+        buscar = self._entity_by_net.get
+        for i, net in enumerate(ids.tolist()):
+            e = buscar(int(net))
+            if e is not None:
+                out[i] = e
+        return out
+
     # -- mando -------------------------------------------------------------
+
+    def retire(self, net_ids) -> None:
+        """Da de baja `NetId` que el servidor declaró idos.
+
+        Es lo que hace el cliente: él no decide quién muere, se lo dicen. Un
+        `NetId` retirado **no se puede readoptar** —`status` lo dirá RETIRADO
+        para siempre— y esa es la propiedad que impide que una orden en vuelo
+        aterrice sobre otra entidad.
+        """
+        for net in np.asarray(net_ids, dtype=np.int64).reshape(-1).tolist():
+            entity = self._entity_by_net.pop(int(net), None)
+            if entity is None:
+                continue
+            index = int(entity) & _INDEX_MASK
+            if index < self._capacity and self._net_by_index[index] == int(net):
+                self._net_by_index[index] = 0
+                self._gen_by_index[index] = -1
 
     def sync(self, entities: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Reconcilia con el conjunto de entidades vivas de este tick.
@@ -241,6 +283,12 @@ class NetIdRegistry:
         net_id = int(net_id)
         if net_id < FIRST_NET_ID:
             raise ValueError(f"NetId {net_id}: el 0 está reservado para «ninguno»")
+        if self.status(net_id) is NetIdStatus.RETIRED:
+            raise ValueError(
+                f"NetId {net_id} está retirado: readoptarlo haría que una orden en "
+                f"vuelo para la entidad muerta aterrizara sobre la nueva, y eso no "
+                f"lanza nada — solo mueve al que no era"
+            )
         vivo = self._entity_by_net.get(net_id)
         if vivo is not None and vivo != int(entity):
             raise ValueError(
