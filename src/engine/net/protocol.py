@@ -177,6 +177,27 @@ class Header:
         return header, data[offset:]
 
 
+def acked_sequences(header: Header) -> list[int]:
+    """Qué secuencias reconoce esta cabecera: la de `ack` y las de su mapa.
+
+    **Esta función existe desde la Fase 14 y es lo que cierra NET-2.** Hasta
+    entonces la aritmética vivía dentro de `Connection._absorb_acks`, o sea que
+    la maquinaria de acuse solo se hablaba a sí misma: se podía vaciar entera sin
+    que cambiara un byte de lo que el servidor manda, y siete mutantes
+    destructivos sobrevivían al banco de producto.
+
+    Sacarla aquí permite que el servidor (51) pregunte **qué datagramas suyos
+    llegaron**, que es de donde deriva la base del delta sin creerse ningún
+    número escrito por el cliente.
+    """
+    if not header.acks_anything:
+        return []
+    bits = int(header.ack_bits)
+    out = [header.ack & 0xFFFF]
+    out.extend((header.ack - 1 - i) & 0xFFFF for i in range(ACK_WINDOW) if bits & (1 << i))
+    return out
+
+
 def fragment(payload: bytes, fragment_id: int) -> list[tuple[int, int, bytes]]:
     """Parte una carga en trozos que quepan. `[(índice, total, trozo)]`.
 
@@ -412,12 +433,7 @@ class Connection:
         return header, self.reassembler.push(header, payload)
 
     def _absorb_acks(self, header: Header) -> None:
-        if not header.acks_anything:
-            return
-        self._acked.add(header.ack & 0xFFFF)
-        for i in range(ACK_WINDOW):
-            if header.ack_bits & (1 << i):
-                self._acked.add((header.ack - 1 - i) & 0xFFFF)
+        self._acked.update(acked_sequences(header))
 
     def _prune(self) -> None:
         """Olvida lo que ya cayó fuera de la ventana de acuse.

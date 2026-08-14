@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from engine.net.identity import NetIdRegistry
-from engine.net.protocol import Connection, sequence_newer
+from engine.net.protocol import Connection, acked_sequences, sequence_newer
 from engine.serial.arena import ScratchArena
 
 #: Ticks por segundo del servidor. 20 Hz es lo que la fase declara.
@@ -58,6 +58,13 @@ DEFAULT_TICK_RATE = 20.0
 #: son 250 ms: bastante para absorber una pausa de GC o un fallo de página, y
 #: poco para que la recuperación no cueste más que el retraso.
 DEFAULT_MAX_CATCHUP = 5
+
+#: Cuántos ticks hacia atrás se guarda el registro de «qué secuencias llevan
+#: este estado». Es el HORIZONTE del acuse (51) y es un parámetro del
+#: subsistema, no un número heredado: tiene que cubrir el viaje de ida y vuelta
+#: —2 ticks normativos— con holgura para el jitter. A 10 fragmentos por tick,
+#: 40 ticks son 400 secuencias por sesión, o sea unos 30 KB con 50 clientes.
+DEFAULT_ACK_HORIZON = 40
 
 #: Ticks sin recibir nada antes de dar a un cliente por ido. 100 a 20 Hz son 5
 #: segundos. Sin este plazo, cada cliente que cierra el juego de golpe deja su
@@ -87,6 +94,15 @@ class Session:
     #: La secuencia de ese mensaje. Es lo que permite descartar lo viejo sin
     #: entender el contenido.
     last_sequence: int | None = None
+    #: **El tick base que el servidor SABE que este cliente tiene entero** (51).
+    #: No lo escribe el cliente: sale de qué datagramas propios le acusaron.
+    acked_tick: int | None = None
+    #: `secuencia -> tick` de lo mandado y aún sin confirmar.
+    tick_of_sequence: dict[int, int] = field(default_factory=dict)
+    #: `tick -> secuencias suyas que faltan por acusar`. Un tick sirve de base
+    #: **solo cuando el conjunto se vacía**: un delta se aplica sobre el estado
+    #: entero, y un tick al que le falta un fragmento no es un estado.
+    missing_of_tick: dict[int, set[int]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -140,6 +156,7 @@ class Server:
         "_sessions",
         "_state_for",
         "_step",
+        "ack_horizon",
         "address",
         "max_catchup",
         "netids",
@@ -163,6 +180,7 @@ class Server:
         tick_rate: float = DEFAULT_TICK_RATE,
         max_catchup: int = DEFAULT_MAX_CATCHUP,
         timeout_ticks: int = DEFAULT_TIMEOUT_TICKS,
+        ack_horizon: int = DEFAULT_ACK_HORIZON,
         arena: ScratchArena | None = None,
     ) -> None:
         if tick_rate <= 0.0:
@@ -172,6 +190,7 @@ class Server:
         self.tick_rate = float(tick_rate)
         self.max_catchup = int(max_catchup)
         self.timeout_ticks = int(timeout_ticks)
+        self.ack_horizon = max(int(ack_horizon), 1)
         self.tick = 0
         self.skipped_ticks = 0
         #: Datagramas descartados por venir de una secuencia ya vista.
@@ -237,6 +256,12 @@ class Server:
                     session.last_sequence = header.sequence
                 else:
                     self.stale_datagrams += 1
+            # **Los acuses se absorben SIEMPRE**, aunque el datagrama traiga un
+            # fragmento suelto o venga reordenado: el mapa de acuse habla de lo
+            # que mandamos NOSOTROS y no tiene nada que ver con el orden en que
+            # llegan sus mensajes. Descartarlo con el mensaje viejo perdería
+            # confirmaciones que no volverían a repetirse.
+            self._absorb_acks(session, header)
         except Exception:
             # Un datagrama corrupto o de otro protocolo **no puede tirar el
             # tick**: se descarta y la sesión sigue. Lanzar aquí convertiría a
@@ -298,12 +323,14 @@ class Server:
             if not payload:
                 continue
             t0 = time.perf_counter()
+            primera = session.connection.local_sequence
             for datagram in session.connection.send(payload):
                 self._link.send(self.address, session.address, datagram, tick=self.tick)
                 session.bytes_sent += len(datagram)
                 session.packets_sent += 1
                 report.bytes_sent += len(datagram)
                 report.packets_sent += 1
+            self._record_sent(session, primera, session.connection.local_sequence)
             report.send_ms += (time.perf_counter() - t0) * 1000.0
 
         report.dropped = self._drop_silent()
@@ -311,6 +338,67 @@ class Server:
         self.tick += 1
         self._last_report = report
         return report
+
+    # -- el acuse cableado (subsistema 51) ---------------------------------
+
+    def _record_sent(self, session: Session, first: int, last: int) -> None:
+        """Anota qué secuencias llevan el estado de este tick.
+
+        Es la mitad del 51 que el servidor escribe; la otra la lee de los acuses.
+        Sin esta anotación no hay forma de saber qué tick reconstruye un acuse:
+        el mapa de bits del 46 habla de **datagramas**, y un tick son diez.
+        """
+        secuencias = set()
+        seq = int(first)
+        while seq != int(last):
+            session.tick_of_sequence[seq] = self.tick
+            secuencias.add(seq)
+            seq = (seq + 1) & 0xFFFF
+        if secuencias:
+            session.missing_of_tick[self.tick] = secuencias
+        self._forget_old(session)
+
+    def _absorb_acks(self, session: Session, header) -> None:
+        """Marca como recibidas las secuencias que esta cabecera reconoce.
+
+        **Es incremental y no un barrido, y la razón está medida.** El panel de
+        la fase midió que `_acked` se poda a la ventana —40 secuencias, o sea
+        3,67 ticks a diez fragmentos— así que preguntar cada tick «¿están todas
+        las de T?» solo encuentra base en **131,5 de 300 ticks**: a un 20 % de
+        pérdida el hueco medio entre ticks completos es de **7,5**, mucho más que
+        la ventana.
+
+        Anotando la confirmación **cuando llega**, la ventana solo tiene que
+        cubrir el viaje de ida y vuelta —2 ticks normativos, 20 secuencias, que
+        sí caben en 33— y el hueco entre ticks completos deja de importar.
+        """
+        for seq in acked_sequences(header):
+            tick = session.tick_of_sequence.pop(seq, None)
+            if tick is None:
+                continue
+            faltan = session.missing_of_tick.get(tick)
+            if faltan is None:
+                continue
+            faltan.discard(seq)
+            if faltan:
+                continue
+            del session.missing_of_tick[tick]
+            if session.acked_tick is None or tick > session.acked_tick:
+                session.acked_tick = tick
+
+    def _forget_old(self, session: Session) -> None:
+        """Olvida los ticks que ya no pueden servir de base.
+
+        Sin esto, un cliente que no acuse nunca hace crecer los dos mapas con la
+        partida entera — que es el mismo fallo que `Connection._prune` evita una
+        capa más abajo, y por el mismo motivo: un mapa que crece con la historia
+        no es estado, es registro de sesión.
+        """
+        if len(session.missing_of_tick) <= self.ack_horizon:
+            return
+        for viejo in sorted(session.missing_of_tick)[: -self.ack_horizon]:
+            for seq in session.missing_of_tick.pop(viejo):
+                session.tick_of_sequence.pop(seq, None)
 
     def _drop_silent(self) -> int:
         """Da por idos a los que llevan `timeout_ticks` sin decir nada."""

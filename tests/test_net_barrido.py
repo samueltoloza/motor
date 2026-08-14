@@ -11,11 +11,14 @@ era.
 Catorce mutantes destructivos aplicados de uno en uno sobre el árbol, con la
 batería de red entera detrás:
 
-| grupo | mutantes | sobreviven a la batería COMPLETA | sobreviven SIN `test_net_protocol` |
+| grupo | mutantes | sobrevivían a la batería COMPLETA | sobrevivían SIN `test_net_protocol` |
 |---|---|---|---|
 | NET-2 (acuse) | 8 | **0** | **7** |
 | ID-2 (generación) | 3 | **2** | 2 |
 | NET-4 (socket) | 3 | **3** | 3 |
+
+Tras el 54 y el 51 no sobrevive ninguno a la batería completa, y en el banco de
+producto los de NET-2 bajan de **7 a 3** — ver `TestLoQueSIGUESinConsumidor`.
 
 **NET-2 no es un hueco de cobertura: es un hueco de consumidor.** Los ocho
 mutantes los caza `test_net_protocol.py`, que ejercita la maquinaria
@@ -186,18 +189,29 @@ class TestSocketDeVerdad:
         )
 
 
-class TestElHuecoQueNoEsDeCobertura:
-    """NET-2 — el enunciado corregido, con su número.
+class TestLoQueSIGUESinConsumidor:
+    """NET-2, la parte que el 51 **no** cerró, con su número.
 
-    Este test **no caza un mutante**: deja escrito, de forma ejecutable, el
-    hecho que la revisión midió y que el subsistema 51 tiene que cambiar. Si
-    algún día un módulo de producción llama a la maquinaria de acuse, este test
-    falla y hay que borrarlo — que es exactamente lo que se quiere.
+    El subsistema 51 cableó el mapa de bits: el servidor deriva la base del delta
+    de `acked_sequences`, y con eso los supervivientes de NET-2 en el banco de
+    producto pasan de **7 a 3**.
+
+    Los tres que quedan no son lo mismo:
+
+    - `was_acked` dice que sí a todo: **no lo llama nadie en producción**.
+    - `latest_acked` no devuelve nada: ídem.
+    - `sequence_newer` compara con `>`: **sí tiene consumidor** —lo usa
+      `Server._on_datagram`— pero el vuelco del `u16` son 54,6 minutos de
+      partida y ningún banco de producto llega tan lejos.
+
+    Los dos primeros son **API pública muerta** y este test los fija: el día que
+    alguien los llame, falla, y hay que decidir si se cablean o se borran. El
+    tercero está cubierto por su test unitario en `test_net_protocol.py`, que es
+    donde toca probar una función pura.
     """
 
-    def test_ningun_modulo_de_produccion_consume_el_mapa_de_acuse(self) -> None:
-        """La maquinaria del 46 no tiene consumidor, y por eso los mutantes
-        sobreviven al banco de producto aunque `test_net_protocol` los cace."""
+    def test_was_acked_y_latest_acked_siguen_sin_consumidor(self) -> None:
+        """Lo que el 51 dejó sin cerrar, escrito de forma ejecutable."""
         raiz = pathlib.Path(__file__).resolve().parents[1] / "src" / "engine" / "net"
         consumidores = []
         for fichero in sorted(raiz.glob("*.py")):
@@ -212,7 +226,7 @@ class TestElHuecoQueNoEsDeCobertura:
                 and nodo.func.attr in {"was_acked", "latest_acked"}
             )
         assert not consumidores, (
-            f"alguien consume ya el mapa de acuse: {consumidores}. Es lo que el "
-            f"subsistema 51 tiene que conseguir — cuando pase, este test sobra y "
-            f"su sitio lo ocupa N4."
+            f"alguien llama ya a `was_acked`/`latest_acked`: {consumidores}. Deja "
+            f"de ser API muerta — borra este test y comprueba que su mutante "
+            f"muere en `benchmarks/m54_mutantes_red.py` sin `test_net_protocol`."
         )

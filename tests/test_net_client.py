@@ -73,10 +73,11 @@ def _montar(*, seed: int = 3, entidades: int = 200, link=None):
     acked: dict[str, int | None] = {"tick": None}
 
     def state_for(session, tick):
-        # El tick reconocido sale del último mensaje del cliente, decodificado
-        # por quien lo escribe (49). `acked["tick"]` es la palanca del banco para
-        # forzar foto completa.
-        acked["tick"] = acked_tick_of(session)
+        # **El tick base lo dice el servidor, no el cliente** (subsistema 51).
+        # `session.acked_tick` sale de qué datagramas propios le acusaron; el
+        # camino viejo —`acked_tick_of`, que decodifica lo que escribe el
+        # cliente— se conserva como sabotaje declarado de N4.
+        acked["tick"] = session.acked_tick
         return enc.encode(estado["ids"], estado["cols"], tick=tick, acked_tick=acked["tick"])
 
     srv = Server(object(), step=lambda _dt: None, link=link, state_for=state_for)
@@ -339,7 +340,6 @@ class TestCliente:
         **10 → 12 → 11** con un datagrama reordenado, y **10 → 11 → 12 → 10** con
         uno duplicado. Un solo acuse reordenado costó **+48,6 % de bytes** en
         veinte ticks y una foto completa de más."""
-        from engine.net.client import acked_tick_of
 
         link, srv, cli, _mundo, _estado, _enc = _montar()
         acuses: list[bytes] = []

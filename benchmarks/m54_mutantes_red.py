@@ -37,12 +37,14 @@ BATERIA = [
     "tests/test_net_interest.py",
     "tests/test_net_bucle.py",
     "tests/test_net_barrido.py",
+    "tests/test_net_acuse.py",
     "tests/test_layering.py",
 ]
 
 PROTOCOL = "src/engine/net/protocol.py"
 IDENTITY = "src/engine/net/identity.py"
 UDP = "src/engine/net/udp.py"
+SERVER = "src/engine/net/server.py"
 
 MUTANTES = [
     # -- NET-2: la maquinaria de acuse ------------------------------------
@@ -57,15 +59,15 @@ MUTANTES = [
         "NET2-2",
         "_absorb_acks no absorbe nada",
         PROTOCOL,
-        "    def _absorb_acks(self, header: Header) -> None:\n        if not header.acks_anything:\n            return",  # noqa: E501
-        "    def _absorb_acks(self, header: Header) -> None:\n        if True:\n            return",
+        "    if not header.acks_anything:\n        return []",
+        "    if True:\n        return []",
     ),
     (
         "NET2-3",
-        "_absorb_acks ignora el mapa de bits",
+        "acked_sequences ignora el mapa de bits",
         PROTOCOL,
-        "        self._acked.add(header.ack & 0xFFFF)\n        for i in range(ACK_WINDOW):",
-        "        self._acked.add(header.ack & 0xFFFF)\n        for i in range(0):",
+        "    out.extend((header.ack - 1 - i) & 0xFFFF for i in range(ACK_WINDOW) if bits & (1 << i))",  # noqa: E501
+        "    out.extend(())",
     ),
     (
         "NET2-4",
@@ -146,6 +148,42 @@ MUTANTES = [
         "        self._socket.sendto(datagram, target)",
         "        pass",
     ),
+    # -- 51: el acuse cableado (Fase 14) ----------------------------------
+    (
+        "ACU-1",
+        "el servidor no anota que secuencias lleva cada tick",
+        SERVER,
+        "        if secuencias:\n            session.missing_of_tick[self.tick] = secuencias",
+        "        if False:\n            session.missing_of_tick[self.tick] = secuencias",
+    ),
+    (
+        "ACU-2",
+        "un tick se da por bueno con el PRIMER acuse, sin exigir todas",
+        SERVER,
+        "            faltan.discard(seq)\n            if faltan:\n                continue",
+        "            faltan.discard(seq)\n            if False:\n                continue",
+    ),
+    (
+        "ACU-3",
+        "la base puede RETROCEDER con un acuse reordenado",
+        SERVER,
+        "            if session.acked_tick is None or tick > session.acked_tick:",
+        "            if True:",
+    ),
+    (
+        "ACU-4",
+        "los acuses solo se absorben si el mensaje era nuevo",
+        SERVER,
+        "            self._absorb_acks(session, header)",
+        "            if message:\n                self._absorb_acks(session, header)",
+    ),
+    (
+        "ACU-5",
+        "el registro no se poda nunca",
+        SERVER,
+        "        if len(session.missing_of_tick) <= self.ack_horizon:\n            return",
+        "        if True:\n            return",
+    ),
 ]
 
 
@@ -179,6 +217,15 @@ def main() -> int:
                 cwd=RAIZ,
                 timeout=300,
             )
+        except subprocess.TimeoutExpired:
+            # **Un mutante que CUELGA no es un mutante que sobrevive, y tampoco
+            # uno cazado.** Casi siempre significa que el mutante está mal
+            # escrito —ACU-1 empezó siendo un bucle infinito en vez de un defecto
+            # semántico— así que se dice y se sigue, en vez de dejar que se lleve
+            # el barrido entero por delante.
+            print(f"  COLGADO     {ident} · {que}  <- mutante mal escrito, revisar")
+            vivos.append(ident)
+            continue
         finally:
             fichero.write_text(original, encoding="utf8", newline="")
         if r.returncode == 0:
