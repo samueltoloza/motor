@@ -195,13 +195,26 @@ class NetIdRegistry:
 
     # -- mando -------------------------------------------------------------
 
-    def retire(self, net_ids) -> None:
-        """Da de baja `NetId` que el servidor declaró idos.
+    def release(self, net_ids) -> None:
+        """Suelta el enlace de estos `NetId`. **Se pueden volver a adoptar.**
 
-        Es lo que hace el cliente: él no decide quién muere, se lo dicen. Un
-        `NetId` retirado **no se puede readoptar** —`status` lo dirá RETIRADO
-        para siempre— y esa es la propiedad que impide que una orden en vuelo
-        aterrice sobre otra entidad.
+        Es lo que hace el cliente cuando el servidor le dice que unas entidades
+        ya no están en su interés. Y el matiz de que se puedan readoptar costó un
+        corruptor: la primera versión llamaba a esto `retire` y **prohibía
+        readoptar para siempre**, así que una entidad que salía del radio y
+        **volvía a entrar** —o sea exactamente el ahorro que el 47 y el 48
+        declaran como su razón de ser— lanzaba `ValueError` desde `adopt`, y esa
+        excepción subía por el `pump` del tick y paraba al servidor entero.
+
+        La guarda era invención mía y estaba en la capa equivocada. El ABA que
+        preocupa —que una orden en vuelo aterrice sobre otra entidad— **lo evita
+        el emisor**: `sync` reparte de un contador monótono y jamás reemite. Un
+        receptor que rehúsa readoptar no añade seguridad ninguna y rompe el caso
+        normal.
+
+        Lo que sí sigue prohibido, y es la comprobación que de verdad protege, es
+        atar un `NetId` que ahora mismo denota a **otra** entidad. Eso lo mira
+        `adopt`.
         """
         for net in np.asarray(net_ids, dtype=np.int64).reshape(-1).tolist():
             entity = self._entity_by_net.pop(int(net), None)
@@ -283,12 +296,8 @@ class NetIdRegistry:
         net_id = int(net_id)
         if net_id < FIRST_NET_ID:
             raise ValueError(f"NetId {net_id}: el 0 está reservado para «ninguno»")
-        if self.status(net_id) is NetIdStatus.RETIRED:
-            raise ValueError(
-                f"NetId {net_id} está retirado: readoptarlo haría que una orden en "
-                f"vuelo para la entidad muerta aterrizara sobre la nueva, y eso no "
-                f"lanza nada — solo mueve al que no era"
-            )
+        # **No se rehúsa readoptar un `NetId` que ya no está enlazado.** Ver
+        # `release`: esa guarda estaba en la capa equivocada y era un corruptor.
         vivo = self._entity_by_net.get(net_id)
         if vivo is not None and vivo != int(entity):
             raise ValueError(

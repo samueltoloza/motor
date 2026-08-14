@@ -59,6 +59,10 @@ class ClientStats:
     #: Paquetes que llegaron y **no** se pudieron aplicar. Si esto crece, el
     #: cliente está mirando en vez de siguiendo.
     unusable: int = 0
+    #: Paquetes descartados por venir de un tick que ya se aplicó. Reordenación y
+    #: duplicados son legales en UDP, así que esto no es un error: lo que sería
+    #: un error es aplicarlos, porque el mundo retrocedería.
+    stale: int = 0
 
 
 class Client:
@@ -139,16 +143,52 @@ class Client:
         except Exception:
             self.stats.unusable += 1
             return
-        self._apply(packet)
+        try:
+            self._apply(packet)
+        except Exception:
+            # **El cliente no puede matar al servidor.** `_on_datagram` lo llama
+            # el enlace desde dentro del `pump` del tick, así que una excepción
+            # aquí sube por `Server.step_once` y para la simulación de TODOS.
+            # La revisión midió tres caminos distintos que llegaban a esto: un
+            # `write` del juego que lanza, un `NetId` retirado que vuelve a
+            # entrar en el interés, y una foto completa duplicada.
+            #
+            # Se cuenta y se sigue. Un cliente que no puede aplicar es un cliente
+            # que se queda atrás; el servidor no tiene por qué enterarse.
+            self.stats.unusable += 1
 
     def _apply(self, packet) -> None:
-        """Mete el paquete en el mundo local. Todo o nada.
+        """Mete el paquete en el mundo local.
+
+        **NO es «todo o nada», y decirlo era mentira.** El docstring de la
+        primera versión lo prometía y la revisión adversarial lo midió: con el
+        `write` del juego lanzando a mitad del primer paquete quedaron **60 filas
+        creadas y 60 `NetId` adoptados** con `applied=0` y `last_applied_tick`
+        todavía en `None`. Sesenta entidades comprometidas de un paquete que el
+        cliente declara no aplicado, y el contador que el docstring vendía como
+        delator marcando cero.
+
+        Lo que hay hoy: si `_apply` lanza, `_on_datagram` lo cuenta en
+        `unusable` y el mundo local puede quedar a medias. Es aceptable porque el
+        paquete siguiente lo corrige —y una foto completa lo barre— pero **no es
+        atomicidad y no se llama así**. Hacerlo atómico de verdad exige calcular
+        altas, bajas y escrituras en local y tocar mundo y registro detrás de un
+        único punto de fallo; está declarado como deuda de la fase.
 
         Las altas se crean **en bloque** y no una a una: `spawn` por entidad es
         una llamada de Python por entidad y por tick, que es el patrón cuyo techo
         la Constitución §4 fija en ~5.000. Un cliente ve 618 entidades y en un
         alta masiva —la foto completa al conectar— son 20.000.
         """
+        # **Lo viejo se descarta, y la cabecera ya traía con qué.** La revisión
+        # midió que un datagrama reordenado o duplicado —los dos legales en
+        # UDP— hacía retroceder el mundo: el cliente volvía a x=10,0 con el
+        # servidor en 20,0, y `unusable` marcaba cero. Peor: una **foto completa
+        # vieja duplicada** soltaba los `NetId` de todo lo nacido después.
+        if self.last_applied_tick is not None and int(packet.tick) <= self.last_applied_tick:
+            self.stats.stale += 1
+            return
+
         ids = packet.net_ids
         if packet.baseline:
             # Una foto completa dice el mundo entero: lo que el cliente tuviera
@@ -170,7 +210,7 @@ class Client:
                 if entities.size:
                     self._despawn(entities)
                     self.stats.despawned += int(entities.size)
-                self.netids.retire(stale)
+                self.netids.release(stale)
             self.stats.baselines += 1
 
         if packet.removed is not None and packet.removed.size:
@@ -179,7 +219,7 @@ class Client:
             if vivas.size:
                 self._despawn(vivas)
                 self.stats.despawned += int(vivas.size)
-            self.netids.retire(packet.removed)
+            self.netids.release(packet.removed)
 
         if ids.size:
             resolved = self.netids.net_ids_to_entities(ids)

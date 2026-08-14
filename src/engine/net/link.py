@@ -50,6 +50,10 @@ class LinkStats:
     delivered: int = 0
     dropped: int = 0
     bytes_sent: int = 0
+    #: Entregas cuyo consumidor lanzó. **No es lo mismo que perdidos**: el
+    #: datagrama llegó y quien lo recibía se atragantó. Se cuenta aparte porque
+    #: significa un defecto del receptor, no del cable.
+    handler_errors: int = 0
 
     @property
     def loss(self) -> float:
@@ -110,7 +114,19 @@ class LocalLink:
         return True
 
     def pump(self, tick: int) -> int:
-        """Entrega lo que toca en este tick. Devuelve cuántos datagramas salieron."""
+        """Entrega lo que toca en este tick. Devuelve cuántos datagramas salieron.
+
+        **Cada entrega va aislada**, y no es defensa preventiva: la revisión
+        adversarial midió que un consumidor que lanza se llevaba por delante los
+        datagramas restantes de su misma cola —2 de 4 medidos— y, peor, subía por
+        `Server.step_once` y **paraba la simulación de todos**. Un cable real no
+        tiene esa propiedad: si el destinatario se atraganta, el cable no deja de
+        entregar al resto.
+
+        Lo que lanza **se cuenta** en `stats.handler_errors` y no se traga en
+        silencio: un contador que nadie mira sigue siendo mejor que una excepción
+        que mata el tick, pero un fallo invisible no lo arregla nadie.
+        """
         delivered = 0
         for address, queue in self._queues.items():
             ready = [item for item in queue if item[0] <= tick]
@@ -122,7 +138,10 @@ class LocalLink:
                 ready = [ready[i] for i in order]
             deliver = self._endpoints[address]
             for _cuando, source, datagram in ready:
-                deliver(source, datagram)
+                try:
+                    deliver(source, datagram)
+                except Exception:
+                    self.stats.handler_errors += 1
                 delivered += 1
         self.stats.delivered += delivered
         return delivered

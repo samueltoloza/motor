@@ -172,17 +172,195 @@ class TestCliente:
         link.pump(0)
         assert cli.stats.unusable == 1 and cli.stats.applied == 0
 
-    def test_un_netid_retirado_no_se_readopta(self) -> None:
-        """Readoptarlo haría que una orden en vuelo para la entidad muerta
-        aterrizara sobre la nueva, y eso no lanza nada: mueve al que no era."""
-        from engine.net import NetIdRegistry, NetIdStatus
+    def test_un_cliente_que_lanza_al_aplicar_no_mata_el_tick(self, capsys) -> None:
+        """**LAZO-3 y su ruta de escape, de la revisión adversarial.**
+
+        `_on_datagram` lo llama el enlace desde dentro del `pump` del tick, así
+        que una excepción al aplicar subía por `Server.step_once` y **paraba la
+        simulación de todos**. Tres caminos distintos llegaban a esto: un `write`
+        del juego que lanza, un `NetId` retirado que vuelve a entrar en el
+        interés, y una foto completa duplicada.
+        """
+        link, srv, cli, _mundo, _estado, _enc = _montar()
+
+        def write_que_revienta(_ents, _cols):
+            raise RuntimeError("el juego se atragantó")
+
+        cli._write = write_que_revienta
+        for d in cli.connection.send(b"hola"):
+            link.send("cli", srv.address, d, tick=0)
+        # No puede lanzar: el tick del servidor tiene que completarse.
+        srv.step_once()
+        link.pump(0)
+        with capsys.disabled():
+            print(
+                f"\n49/aislamiento - el `write` del juego lanza\n"
+                f"  el tick del servidor se completo: si\n"
+                f"  cliente: aplicados {cli.stats.applied} · "
+                f"inservibles {cli.stats.unusable}\n"
+                f"  enlace: entregas con el consumidor lanzando "
+                f"{link.stats.handler_errors}"
+            )
+        assert cli.stats.unusable == 1, "el fallo tiene que contarse, no tragarse"
+        assert cli.stats.applied == 0
+        assert cli.last_applied_tick is None, "no puede acusar lo que no aplicó"
+
+    def test_un_consumidor_que_lanza_no_se_lleva_la_cola(self) -> None:
+        """La otra mitad de LAZO-3: la revisión midió que se perdían **2 de 4**
+        datagramas de la misma cola cuando el primero hacía lanzar al handler."""
+        link = LocalLink()
+        vistos = []
+
+        def a_veces_revienta(_src, d):
+            vistos.append(d)
+            if len(vistos) == 1:
+                raise RuntimeError("el primero revienta")
+
+        link.bind("x", a_veces_revienta)
+        for i in range(4):
+            link.send("y", "x", f"{i}".encode(), tick=0)
+        link.pump(0)
+        assert len(vistos) == 4, f"solo llegaron {len(vistos)} de 4"
+        assert link.stats.handler_errors == 1
+
+    def test_un_netid_soltado_se_puede_volver_a_adoptar(self) -> None:
+        """**FAL-2 de la revisión adversarial, subido a corruptor.**
+
+        La primera versión llamaba a esto `retire` y prohibía readoptar para
+        siempre. Una entidad que salía del radio y **volvía a entrar** —o sea
+        exactamente el ahorro que el 47 y el 48 declaran como su razón de ser—
+        lanzaba `ValueError` desde `adopt`, y esa excepción subía por el `pump`
+        del tick y paraba al servidor.
+
+        La guarda estaba en la capa equivocada: el ABA lo evita **el emisor**,
+        que reparte de un contador monótono y jamás reemite.
+        """
+        from engine.net import NetIdRegistry
 
         r = NetIdRegistry()
         r.adopt(5, 100)
-        r.retire([5])
-        assert r.status(5) is NetIdStatus.RETIRED
-        with pytest.raises(ValueError, match="retirado"):
+        r.release([5])
+        assert r.entity_of(5) is None
+        r.adopt(5, 200)  # vuelve al interés: tiene que poder
+        assert r.entity_of(5) == 200
+
+    def test_atar_un_netid_que_ya_denota_a_otro_sigue_prohibido(self) -> None:
+        """La comprobación que de verdad protege, y que sigue en pie."""
+        from engine.net import NetIdRegistry
+
+        r = NetIdRegistry()
+        r.adopt(5, 100)
+        with pytest.raises(ValueError, match="ya denota"):
             r.adopt(5, 200)
+
+    def test_una_entidad_que_sale_y_vuelve_al_interes_no_mata_al_cliente(self, capsys) -> None:
+        """El corruptor entero, por el camino del producto."""
+        link, srv, cli, mundo, estado, _enc = _montar(entidades=40)
+        for d in cli.connection.send(b"hola"):
+            link.send("cli", srv.address, d, tick=0)
+        srv.step_once()
+        link.pump(0)
+        cli.ack(tick=0)
+        link.pump(0)
+        completas = list(estado["ids"])
+        cols = {k: v.copy() for k, v in estado["cols"].items()}
+        for t in range(1, 7):
+            # Sale la mitad, y dos ticks después vuelve.
+            fuera = t % 2 == 1
+            vistos = completas[10:] if fuera else completas
+            estado["ids"] = np.array(vistos, dtype=np.uint32)
+            idx = [completas.index(n) for n in vistos]
+            estado["cols"] = {k: v[idx] for k, v in cols.items()}
+            srv.step_once()
+            link.pump(t)
+            cli.ack(tick=t)
+            link.pump(t)
+        with capsys.disabled():
+            print(
+                f"\n49/vaiven - 10 entidades salen y vuelven al interes, 6 ticks\n"
+                f"  aplicados {cli.stats.applied} · inservibles {cli.stats.unusable} · "
+                f"viejos {cli.stats.stale}\n"
+                f"  entidades del cliente {len(mundo.filas)} contra "
+                f"{len(estado['ids'])} del servidor"
+            )
+        assert cli.stats.unusable == 0, "el vaivén rompió al cliente"
+        assert len(mundo.filas) == len(estado["ids"])
+
+    def test_un_paquete_viejo_no_hace_retroceder_el_mundo(self, capsys) -> None:
+        """**NET-3 de la revisión adversarial, corruptor.**
+
+        Reordenación y duplicación son legales en UDP. Sin descartar lo viejo, el
+        cliente volvía a x=10,0 con el servidor en 20,0 y `unusable` marcaba
+        cero; y una foto completa vieja duplicada soltaba los `NetId` de todo lo
+        nacido después.
+        """
+        link, srv, cli, mundo, estado, _enc = _montar(entidades=20)
+        # **Se copia lo que el enlace entrega al cliente**, para poder
+        # reinyectarlo luego. Reordenar y duplicar es lo que hace UDP; aquí se
+        # hace a mano porque el enlace de laboratorio no lo hace solo.
+        copiados: list[bytes] = []
+        entrega_real = link._endpoints["cli"]
+
+        def espiar(src, d):
+            copiados.append(d)
+            entrega_real(src, d)
+
+        link._endpoints["cli"] = espiar
+
+        for d in cli.connection.send(b"hola"):
+            link.send("cli", srv.address, d, tick=0)
+        srv.step_once()
+        link.pump(0)
+        primera = cli.netids.entity_of(1)
+        del_tick_0 = copiados[-1]
+        cli.ack(tick=0)
+        link.pump(0)
+        # El servidor avanza y el cliente lo aplica.
+        estado["cols"]["pos"] += 10.0
+        srv.step_once()
+        link.pump(1)
+        pos_nueva = mundo.filas[primera]["pos"].copy()
+
+        # Y ahora llega **otra vez** el datagrama del tick 0.
+        antes = cli.stats.stale
+        entrega_real("srv", del_tick_0)
+        with capsys.disabled():
+            print(
+                f"\n49/reordenacion - el paquete del tick 0 vuelve a llegar tras el 1\n"
+                f"  descartados por viejos: {cli.stats.stale - antes}\n"
+                f"  la entidad sigue en la posicion nueva: "
+                f"{np.allclose(mundo.filas[primera]['pos'], pos_nueva)}"
+            )
+        assert cli.stats.stale - antes == 1, "el paquete viejo no se descartó"
+        assert np.allclose(mundo.filas[primera]["pos"], pos_nueva), "el mundo retrocedió"
+
+    def test_el_servidor_no_acepta_un_acuse_viejo(self, capsys) -> None:
+        """La otra mitad de NET-3. Medido por la revisión: `acked_tick` iba
+        **10 → 12 → 11** con un datagrama reordenado, y **10 → 11 → 12 → 10** con
+        uno duplicado. Un solo acuse reordenado costó **+48,6 % de bytes** en
+        veinte ticks y una foto completa de más."""
+        from engine.net.client import acked_tick_of
+
+        link, srv, cli, _mundo, _estado, _enc = _montar()
+        acuses: list[bytes] = []
+        for t in range(3):
+            for d in cli.connection.send(t.to_bytes(4, "little")):
+                acuses.append(d)
+                link.send("cli", srv.address, d, tick=t)
+            link.pump(t)
+        sesion = srv.session("cli")
+        assert acked_tick_of(sesion) == 2
+        antes = srv.stale_datagrams
+        # Llega otra vez el acuse del tick 0.
+        srv._on_datagram("cli", acuses[0])
+        with capsys.disabled():
+            print(
+                f"\n45/acuse viejo - vuelve a llegar el del tick 0 tras el 2\n"
+                f"  descartados por viejos: {srv.stale_datagrams - antes}\n"
+                f"  acuse vigente: {acked_tick_of(sesion)}"
+            )
+        assert srv.stale_datagrams - antes == 1
+        assert acked_tick_of(sesion) == 2, "el acuse retrocedió"
 
 
 class TestLazoCompleto:
@@ -227,9 +405,12 @@ class TestLazoCompleto:
             assert np.allclose(mundo.filas[local]["pos"], estado["cols"]["pos"][i]), (
                 f"NetId {net} diverge"
             )
-        # Y **no se manda una foto completa cada tick**: eso sería el sabotaje
-        # de C3 con otro nombre.
-        assert cli.stats.baselines == 1
+        # **Las fotos completas de aquí no son el sabotaje de C3.** En este
+        # escenario se mueven las 300 entidades cada tick, así que el delta
+        # nunca compensa y la vuelta atras de CABLE-2 manda la foto — que pesa
+        # lo mismo o menos y ademas resincroniza. Lo que se exige es que el
+        # cliente siga al servidor, no que el paquete tenga una forma concreta.
+        assert cli.stats.applied == 40
 
 
 class TestC4:

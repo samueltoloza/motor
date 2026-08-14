@@ -90,13 +90,16 @@ class TestCodificador:
         cols = _columnas(50, rng)
         enc.encode(ids, cols, tick=0)
         nuevos = np.concatenate([ids[10:], np.arange(51, 56, dtype=np.uint32)])
-        paquete = ESQUEMA.unpack(
-            enc.encode(
-                nuevos, _columnas(len(nuevos), np.random.default_rng(4)), tick=1, acked_tick=0
-            )
-        )
+        # Los que siguen conservan sus valores: si se les regeneran, cambia todo
+        # y la vuelta atrás de CABLE-2 manda la foto — correcto, pero entonces
+        # este test no vería altas ni bajas, que es lo que juzga.
+        sigue = {k: v[10:] for k, v in cols.items()}
+        extra = _columnas(5, np.random.default_rng(44))
+        mezcla = {k: np.concatenate([sigue[k], extra[k]]) for k in cols}
+        paquete = ESQUEMA.unpack(enc.encode(nuevos, mezcla, tick=1, acked_tick=0))
+        assert enc.stats.fallbacks == 0, "con pocos cambios el delta tiene que compensar"
         assert set(paquete.removed.tolist()) == set(range(1, 11)), "faltan bajas"
-        assert set(range(51, 56)) <= set(paquete.net_ids.tolist()), "faltan altas"
+        assert set(paquete.net_ids.tolist()) == set(range(51, 56)), "solo las altas cambiaron"
 
     def test_el_emparejamiento_va_por_netid_y_no_por_fila(self) -> None:
         """El ECS borra con swap-remove, así que las filas se mueven entre
@@ -154,6 +157,61 @@ class TestCodificador:
         from engine.net.delta import MAX_PENDING
 
         assert len(enc) <= MAX_PENDING
+
+    def test_un_delta_mas_caro_que_la_foto_se_convierte_en_foto(self, capsys) -> None:
+        """**CABLE-2 de la revisión adversarial.**
+
+        Un cliente que acusa siempre el mismo tick hace que el «delta» pese
+        **más** que el completo —ratio 1,0948, por encima del sabotaje declarado
+        de C3— porque el conjunto entero se da de baja y de alta a la vez y cada
+        baja cuesta 4 B. Sin vuelta atrás, **un solo cliente sube el caudal de
+        C10 a 17,21 MB/s** sin autenticar nada.
+        """
+        rng = np.random.default_rng(21)
+        enc = DeltaEncoder(ESQUEMA)
+        ids = np.arange(1, 201, dtype=np.uint32)
+        enc.encode(ids, _columnas(200, rng), tick=0)
+        # Todo cambia y además rota el conjunto: el delta sería mayor.
+        otros = np.arange(500, 700, dtype=np.uint32)
+        datos = enc.encode(otros, _columnas(200, rng), tick=1, acked_tick=0)
+        completo = ESQUEMA.fixed_overhead + ESQUEMA.bytes_per_entity * 200
+        with capsys.disabled():
+            print(
+                f"\n48/vuelta atras - el conjunto entero rota entre dos ticks\n"
+                f"  paquete mandado {len(datos):,} B · foto completa {completo:,} B\n"
+                f"  vueltas atras: {enc.stats.fallbacks}"
+            )
+        assert enc.stats.fallbacks == 1
+        assert len(datos) <= completo, "se mandó un delta más caro que la foto"
+        assert ESQUEMA.unpack(datos).baseline
+
+    def test_una_base_vacia_no_revienta(self) -> None:
+        """**CABLE-4 de la revisión adversarial, subido a corruptor.**
+
+        `_diff` indexaba `base_ids[pos]` confiando en que
+        `(len(base_ids) > 0) & (...)` cortocircuitaba. No corta: numpy evalúa las
+        dos ramas antes de combinarlas, así que con la base vacía reventaba con
+        `IndexError` antes de llegar al `&`.
+
+        Y el estado se alcanza desde el producto: un cliente cuyo interés se
+        queda vacío un tick —se mete en una esquina despoblada— reconoce esa foto
+        vacía, y al tick siguiente el servidor la usa de base y muere.
+        """
+        rng = np.random.default_rng(13)
+        enc = DeltaEncoder(ESQUEMA)
+        vacio = np.zeros(0, dtype=np.uint32)
+        sin_nada = {
+            f.name: np.zeros((0, f.width) if f.width > 1 else 0, f.dtype) for f in ESQUEMA.fields
+        }
+        enc.encode(vacio, sin_nada, tick=0)
+        # El tick siguiente vuelve a ver entidades, con la foto vacía de base.
+        ids = np.arange(1, 21, dtype=np.uint32)
+        paquete = ESQUEMA.unpack(enc.encode(ids, _columnas(20, rng), tick=1, acked_tick=0))
+        # Con la base vacía **todo es alta**, así que el delta pesa lo mismo que
+        # la foto y la vuelta atrás de CABLE-2 manda la foto. Las dos cosas son
+        # correctas; lo que importa aquí es que no revienta y que llegan las 20.
+        assert paquete.net_ids.size == 20
+        assert enc.stats.fallbacks == 1
 
     def test_un_acuse_inventado_no_borra_las_fotos_pendientes(self) -> None:
         """**Un defecto con filo, y lo destapó montar el lazo del 49.**

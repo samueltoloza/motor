@@ -197,9 +197,16 @@ def fragment(payload: bytes, fragment_id: int) -> list[tuple[int, int, bytes]]:
     return [(i, len(chunks), t) for i, t in enumerate(chunks)]
 
 
+#: Empujones que sobrevive un mensaje incompleto antes de descartarse. A 20 Hz y
+#: nueve fragmentos por foto son unos veinte ticks: de sobra para que lleguen los
+#: trozos retrasados, y poco para que una entrada huérfana se quede de mina.
+MAX_REASSEMBLY_AGE = 200
+
+
 @dataclass(slots=True)
 class _Reassembly:
     count: int
+    age: int
     pieces: dict[int, bytes] = field(default_factory=dict)
 
 
@@ -210,42 +217,94 @@ class Reassembler:
     caiga deja los trozos recibidos ocupando memoria **para siempre**, y un
     servidor con mil clientes lo nota como una fuga que nadie sabe de dónde
     viene.
+
+    ## La identidad de un mensaje NO es su `fragment_id`
+
+    Lo era, y la revisión adversarial midió lo que costaba. La única defensa
+    contra la colisión de `fragment_id` era comparar el **número de fragmentos**,
+    así que dos mensajes con el mismo id y el mismo conteo —el caso normal,
+    porque fotos consecutivas pesan parecido— mezclaban sus trozos: los del viejo
+    rellenaban los huecos del nuevo, `len(pieces) == count` se cumplía y el
+    mensaje salía **entero y falso**, sin excepción y con `dropped` en cero.
+
+    Y el régimen peligroso resultó ser el contrario del que uno esperaría: con
+    pérdida alta las entradas incompletas se desalojan solas por capacidad, y con
+    **buena conexión** se quedan de minas. Medido: **469 mensajes corruptos por
+    1,2 millones** de fragmentados a 1e−4 de pérdida, o sea uno cada dos minutos
+    a 20 Hz.
+
+    La identidad correcta es **la secuencia del primer fragmento**, y sale gratis:
+    `sequence − fragment_index` la reconstruye desde *cualquier* trozo, así que no
+    hace falta mandar un byte más. Cambia con cada mensaje porque las secuencias
+    avanzan, y solo puede repetirse cuando el `u16` da la vuelta — 65.536
+    paquetes— que es mucho después de que la caducidad haya barrido la entrada.
     """
 
-    __slots__ = ("_order", "_pending", "capacity", "dropped")
+    __slots__ = ("_clock", "_order", "_pending", "capacity", "dropped", "max_age")
 
-    def __init__(self, *, capacity: int = 64) -> None:
+    def __init__(self, *, capacity: int = 64, max_age: int = MAX_REASSEMBLY_AGE) -> None:
         self.capacity = int(capacity)
+        self.max_age = int(max_age)
         self._pending: dict[int, _Reassembly] = {}
         self._order: list[int] = []
+        #: Reloj de empujones. No es tiempo real a propósito: un reensamblador
+        #: que dependiera del reloj de la máquina caducaría distinto según la
+        #: carga, y el banco mediría el portátil.
+        self._clock = 0
         self.dropped = 0
 
     def __len__(self) -> int:
         return len(self._pending)
 
+    @staticmethod
+    def message_key(header: Header) -> int:
+        """La identidad del mensaje al que pertenece este trozo.
+
+        **Derivada, no enviada.** Ver la cabecera de la clase.
+        """
+        return (header.sequence - header.fragment_index) & 0xFFFF
+
     def push(self, header: Header, payload: bytes) -> bytes | None:
         """Mete un trozo. Devuelve el mensaje entero cuando se completa."""
         if not header.fragmented:
             return payload
-        fid = header.fragment_id
-        entry = self._pending.get(fid)
+        self._clock += 1
+        self._expire()
+        key = self.message_key(header)
+        entry = self._pending.get(key)
         if entry is None:
-            entry = _Reassembly(count=header.fragment_count)
-            self._pending[fid] = entry
-            self._order.append(fid)
+            entry = _Reassembly(count=header.fragment_count, age=self._clock)
+            self._pending[key] = entry
+            self._order.append(key)
             self._evict()
         elif entry.count != header.fragment_count:
-            # Dos mensajes distintos con el mismo id: el espacio de `u16` dio la
-            # vuelta. Se queda el nuevo — mezclar trozos de dos mensajes daría
-            # un mensaje que se decodifica sin error y no significa nada.
-            entry = _Reassembly(count=header.fragment_count)
-            self._pending[fid] = entry
+            # Dos mensajes distintos con la misma clave: solo puede pasar si el
+            # `u16` de secuencia dio la vuelta entera sin que caducara la
+            # entrada. Se queda el nuevo.
+            entry = _Reassembly(count=header.fragment_count, age=self._clock)
+            self._pending[key] = entry
         entry.pieces[header.fragment_index] = payload
         if len(entry.pieces) != entry.count:
             return None
-        del self._pending[fid]
-        self._order.remove(fid)
+        del self._pending[key]
+        self._order.remove(key)
         return b"".join(entry.pieces[i] for i in range(entry.count))
+
+    def _expire(self) -> None:
+        """Tira lo que lleva demasiado sin completarse.
+
+        El docstring de la primera versión prometía esto y **no existía**: solo
+        había desalojo por capacidad, que es justo el que no salta cuando la
+        conexión es buena.
+        """
+        if not self._pending:
+            return
+        limite = self._clock - self.max_age
+        viejas = [k for k in self._order if self._pending[k].age < limite]
+        for k in viejas:
+            del self._pending[k]
+            self._order.remove(k)
+            self.dropped += 1
 
     def _evict(self) -> None:
         while len(self._order) > self.capacity:

@@ -142,6 +142,81 @@ class TestFragmentacion:
         with pytest.raises(ProtocolError, match="fragmentos"):
             fragment(b"x" * (MAX_FRAGMENTS * MTU), 0)
 
+    def test_dos_mensajes_con_el_mismo_id_no_se_mezclan(self, capsys) -> None:
+        """**NET-1 de la revisión adversarial, corruptor.**
+
+        La única defensa contra la colisión de `fragment_id` comparaba el
+        **número de fragmentos**, así que dos mensajes con el mismo id y el mismo
+        conteo —el caso normal, porque fotos consecutivas pesan parecido—
+        mezclaban sus trozos y el mensaje salía **entero y falso**, sin excepción
+        y con `dropped` en cero.
+
+        Y el régimen peligroso es el contrario del que uno diría: con pérdida
+        alta las entradas incompletas se desalojan solas, y con **buena conexión**
+        se quedan de minas. Medido por la revisión: **469 mensajes corruptos por
+        1,2 millones** de fragmentados a 1e−4 de pérdida.
+        """
+        # Se construyen a mano **con el mismo `fragment_id` y el mismo conteo**,
+        # que es lo que pasa cuando el `u16` de `fragment_id` da la vuelta. Ir
+        # por `Connection.send` no vale: ese incrementa el id entre mensajes, así
+        # que el defecto no se alcanzaría y el test no probaría nada.
+        r = Reassembler()
+        FID, TROZOS = 7, 3
+
+        def trozo(seq, index, letra):
+            return Header(
+                sequence=seq,
+                ack=0,
+                ack_bits=0,
+                flags=1,
+                fragment_id=FID,
+                fragment_index=index,
+                fragment_count=TROZOS,
+            ), letra * 4
+
+        # Mensaje A: llegan los trozos 0 y 1, se pierde el 2. Su entrada se queda
+        # a medias, esperando.
+        for i in range(2):
+            h, p = trozo(100 + i, i, b"A")
+            assert r.push(h, p) is None
+        # Mensaje B, mismo id y mismo conteo: de él solo llega el trozo **2**,
+        # que es justo el que le faltaba a A. Con la identidad vieja, ese trozo
+        # completa la entrada de A y sale un mensaje **entero y falso**: dos
+        # tercios de A y uno de B.
+        salida = r.push(*trozo(200 + 2, 2, b"B"))
+        with capsys.disabled():
+            print(
+                f"\n46/reensamblado - A pierde su trozo 2 y B aporta el suyo, "
+                f"con fragment_id {FID} y {TROZOS} trozos\n"
+                f"  entregado: {salida!r} "
+                f"{'(nada: correcto)' if salida is None else '<- FRANKENSTEIN'}"
+            )
+        assert salida is None, (
+            f"se entregó {salida!r} juntando trozos de dos mensajes distintos: "
+            f"ninguno de los dos estaba completo"
+        )
+
+    def test_un_mensaje_incompleto_caduca(self) -> None:
+        """El docstring prometía «descarta los mensajes incompletos que
+        envejecen» y **no existía**: solo había desalojo por capacidad, que es
+        justo el que no salta cuando la conexión es buena."""
+        r = Reassembler(capacity=1000, max_age=10)
+        h = Header(sequence=0, ack=0, ack_bits=0, flags=1, fragment_index=0, fragment_count=2)
+        assert r.push(h, b"a") is None
+        assert len(r) == 1
+        for i in range(1, 40):
+            otro = Header(
+                sequence=100 + i * 2,
+                ack=0,
+                ack_bits=0,
+                flags=1,
+                fragment_index=0,
+                fragment_count=2,
+            )
+            r.push(otro, b"x")
+        assert r.dropped > 0, "nada caducó"
+        assert len(r) < 20, f"{len(r)} entradas vivas: la caducidad no barre"
+
     def test_el_reensamblador_no_crece_sin_techo(self) -> None:
         """Un emisor que mande fragmentos y se caiga deja trozos ocupando
         memoria para siempre, y con mil clientes eso es una fuga que nadie sabe

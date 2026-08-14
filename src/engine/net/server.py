@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from engine.net.identity import NetIdRegistry
-from engine.net.protocol import Connection
+from engine.net.protocol import Connection, sequence_newer
 from engine.serial.arena import ScratchArena
 
 #: Ticks por segundo del servidor. 20 Hz es lo que la fase declara.
@@ -84,6 +84,9 @@ class Session:
     #: interpreta**: el formato del acuse es del cliente (49), y ponerlo aquí
     #: además es cómo se acaban teniendo dos formatos que se separan un día.
     last_message: bytes | None = None
+    #: La secuencia de ese mensaje. Es lo que permite descartar lo viejo sin
+    #: entender el contenido.
+    last_sequence: int | None = None
 
 
 @dataclass(slots=True)
@@ -141,6 +144,7 @@ class Server:
         "max_catchup",
         "netids",
         "skipped_ticks",
+        "stale_datagrams",
         "tick",
         "tick_rate",
         "timeout_ticks",
@@ -170,6 +174,8 @@ class Server:
         self.timeout_ticks = int(timeout_ticks)
         self.tick = 0
         self.skipped_ticks = 0
+        #: Datagramas descartados por venir de una secuencia ya vista.
+        self.stale_datagrams = 0
         self.netids = NetIdRegistry()
         self._step = step
         self._link = link
@@ -213,9 +219,24 @@ class Server:
             self._sessions[source] = session
         session.last_seen = self.tick
         try:
-            _header, message = session.connection.receive(datagram)
+            header, message = session.connection.receive(datagram)
             if message:
-                session.last_message = message
+                # **Solo si es más nuevo.** Sin esto, un datagrama reordenado o
+                # duplicado hacía retroceder el acuse —medido: 10 → 12 → **11**,
+                # y 10 → 11 → 12 → **10**— y el servidor recalculaba el delta
+                # contra una base vieja. Un solo acuse reordenado costó **+48,6 %
+                # de bytes** en veinte ticks y una foto completa de más.
+                #
+                # `sequence_newer` compara en el espacio circular de 16 bits: con
+                # `>` a secas, el primer paquete tras el giro parecería viejo y el
+                # servidor dejaría de acusar durante 32.768 paquetes.
+                if session.last_sequence is None or sequence_newer(
+                    header.sequence, session.last_sequence
+                ):
+                    session.last_message = message
+                    session.last_sequence = header.sequence
+                else:
+                    self.stale_datagrams += 1
         except Exception:
             # Un datagrama corrupto o de otro protocolo **no puede tirar el
             # tick**: se descarta y la sesión sigue. Lanzar aquí convertiría a

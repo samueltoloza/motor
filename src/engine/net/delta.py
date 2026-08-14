@@ -79,6 +79,10 @@ class DeltaStats:
     entities_sent: int = 0
     removed: int = 0
     dropped_bases: int = 0
+    #: Veces que el delta salió más caro que la foto y se mandó la foto. Si esto
+    #: crece, o el cliente acusa mal o el interés le está cambiando entero cada
+    #: tick — las dos cosas hay que mirarlas, y ninguna se ve sin el contador.
+    fallbacks: int = 0
 
     @property
     def ratio(self) -> float:
@@ -139,9 +143,21 @@ class DeltaEncoder:
             to_send, gone = self._diff(base, ids, columns)
             subset = {name: columns[name][to_send] for name in columns}
             data = self.schema.pack(ids[to_send], subset, tick=tick, scratch=scratch, removed=gone)
-            self.stats.deltas += 1
-            self.stats.entities_sent += int(to_send.sum())
-            self.stats.removed += int(gone.size)
+            # **Si el delta no ahorra, se manda la foto.** La revisión midió que
+            # un cliente acusando siempre el tick 0 hace que el «delta» pese más
+            # que el completo —ratio **1,0948**, por encima del sabotaje
+            # declarado de C3— porque cada baja cuesta 4 B y el conjunto entero
+            # se da de baja y de alta a la vez. Sin esta vuelta atrás, un solo
+            # cliente sube el caudal de C10 a **17,21 MB/s** sin autenticar nada.
+            if len(data) >= full_size:
+                data = self.schema.pack(ids, columns, tick=tick, baseline=True, scratch=scratch)
+                self.stats.baselines += 1
+                self.stats.fallbacks += 1
+                self.stats.entities_sent += int(ids.size)
+            else:
+                self.stats.deltas += 1
+                self.stats.entities_sent += int(to_send.sum())
+                self.stats.removed += int(gone.size)
 
         self._pending[int(tick)] = _Snapshot(
             net_ids=ids.copy(), columns={k: np.array(v, copy=True) for k, v in columns.items()}
@@ -169,9 +185,18 @@ class DeltaEncoder:
         """
         order = np.argsort(base.net_ids, kind="stable")
         base_ids = base.net_ids[order]
+        if base_ids.size == 0:
+            # **Base vacía: todo es alta y no hay bajas.** El guardaespaldas
+            # `(len(base_ids) > 0) & ...` de abajo NO servía: numpy evalúa las
+            # dos ramas antes de combinarlas, así que `base_ids[pos]` reventaba
+            # con IndexError antes de llegar al `&`. Y el estado se alcanza desde
+            # el producto: un cliente cuyo interés se queda vacío un tick —se va
+            # a una esquina despoblada— reconoce esa foto vacía, y el tick
+            # siguiente el servidor la usa de base y muere.
+            return np.ones(ids.size, dtype=bool), base.net_ids[:0]
         pos = np.searchsorted(base_ids, ids)
-        np.clip(pos, 0, max(len(base_ids) - 1, 0), out=pos)
-        known = (len(base_ids) > 0) & (base_ids[pos] == ids)
+        np.clip(pos, 0, len(base_ids) - 1, out=pos)
+        known = base_ids[pos] == ids
 
         changed = ~known  # las altas van siempre
         if known.any():
