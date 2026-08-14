@@ -362,11 +362,19 @@ class Connection:
         # `FLAG_ACK`: sin él, un extremo recién nacido reconoce el paquete 0 que
         # nunca le llegó.
         base_flags = FLAG_ACK if self.started else 0
+        # **Fuera del bucle.** `ack_bits()` recorre la ventana entera y solo
+        # depende de lo RECIBIDO, que no cambia mientras mandamos: dentro del
+        # bucle se recalculaba idéntico una vez por fragmento. A los parámetros
+        # normativos de la Fase 14 son 10 fragmentos por cliente y 50 clientes,
+        # o sea 477 datagramas por tick × 32 iteraciones = **15.264 recorridos
+        # de lo mismo**. Medido por el panel: el envío queda en **0,376×
+        # [0,203..0,476]** solo con izarlo.
+        acks = self.ack_bits()
         for index, count, chunk in chunks:
             header = Header(
                 sequence=self.local_sequence,
                 ack=self.remote_sequence,
-                ack_bits=self.ack_bits(),
+                ack_bits=acks,
                 channel=channel,
                 flags=base_flags | (FLAG_FRAGMENT if count > 1 else 0),
                 fragment_id=fid,

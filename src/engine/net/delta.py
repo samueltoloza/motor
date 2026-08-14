@@ -59,6 +59,37 @@ from engine.net.wire import WireSchema
 MAX_PENDING = 80
 
 
+def removed_by_marking(base_net_ids: np.ndarray, base_row: np.ndarray) -> np.ndarray:
+    """Los `NetId` de la base que ya no están. **Sin volver a buscar nada.**
+
+    `base_row` son las filas de la base que siguen vivas, y `_diff` ya las tiene
+    calculadas para comparar columnas: marcar y negar es O(n) sin una sola
+    comparación de claves.
+
+    El orden de salida es el **de almacenamiento de la base**, no el ascendente,
+    y eso no es un detalle: los `NetId` de baja viajan en el paquete en ese
+    orden, así que cambiarlo cambiaría los bytes que salen al cable.
+    """
+    still_there = np.zeros(base_net_ids.size, dtype=bool)
+    still_there[base_row] = True
+    return base_net_ids[~still_there]
+
+
+def removed_by_scan(base_net_ids: np.ndarray, net_ids: np.ndarray) -> np.ndarray:
+    """**El camino anterior, conservado como brazo de referencia.**
+
+    Contestaba la misma pregunta con `np.isin`, que ordena los dos conjuntos
+    enteros — para responder algo que `_diff` ya tenía resuelto tres líneas más
+    arriba.
+
+    Vive aquí y no en el banco por la misma razón que `visible_all` vive en
+    `engine.net.interest`: **un criterio no puede reescribir la función que
+    juzga.** Es el brazo A del banco del subsistema 52a y el oráculo de
+    corrección de `removed_by_marking`, así que no se borra.
+    """
+    return base_net_ids[~np.isin(base_net_ids, net_ids, assume_unique=False)]
+
+
 @dataclass(slots=True)
 class _Snapshot:
     """Lo que se le mandó a un cliente en un tick, para poder restarlo luego."""
@@ -99,13 +130,19 @@ class DeltaEncoder:
     medir C3 sin abrir un puerto.
     """
 
-    __slots__ = ("_pending", "schema", "stats")
+    __slots__ = ("_pending", "_removed_of", "schema", "stats")
 
-    def __init__(self, schema: WireSchema) -> None:
+    def __init__(self, schema: WireSchema, *, scan_removals: bool = False) -> None:
         self.schema = schema
         #: `tick -> foto enviada`. Se poda al reconocer. Ver la cabecera.
         self._pending: dict[int, _Snapshot] = {}
         self.stats = DeltaStats()
+        #: **La costura del banco del 52a, y es una sola línea a propósito.**
+        #: Con `scan_removals=True` el codificador vuelve al camino de `np.isin`.
+        #: Existe para que el cociente pareado mida **el producto con una línea
+        #: cambiada** en vez de un producto contra una maqueta escrita en el
+        #: test, que es el modo de fallo dominante que la Fase 14 arregla.
+        self._removed_of = removed_by_scan if scan_removals else None
 
     def __len__(self) -> int:
         return len(self._pending)
@@ -199,8 +236,8 @@ class DeltaEncoder:
         known = base_ids[pos] == ids
 
         changed = ~known  # las altas van siempre
+        base_row = order[pos[known]]
         if known.any():
-            base_row = order[pos[known]]
             for name, col in columns.items():
                 before = base.columns[name][base_row]
                 now = np.asarray(col)[known]
@@ -209,9 +246,9 @@ class DeltaEncoder:
                     differs = differs.any(axis=tuple(range(1, differs.ndim)))
                 changed[np.flatnonzero(known)[differs]] = True
 
-        # Bajas: lo que estaba en la base y ya no está.
-        still_there = np.isin(base.net_ids, ids, assume_unique=False)
-        return changed, base.net_ids[~still_there]
+        if self._removed_of is not None:
+            return changed, self._removed_of(base.net_ids, ids)
+        return changed, removed_by_marking(base.net_ids, base_row)
 
     def _prune(self, acked_tick: int | None, *, keep: int) -> None:
         """`keep` es el tick que se acaba de guardar y **nunca se tira**.

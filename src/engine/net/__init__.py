@@ -27,7 +27,13 @@ de la fase quien lo hace.
 """
 
 from engine.net.client import Client, ClientStats
-from engine.net.delta import DeltaEncoder, DeltaStats, apply_packet
+from engine.net.delta import (
+    DeltaEncoder,
+    DeltaStats,
+    apply_packet,
+    removed_by_marking,
+    removed_by_scan,
+)
 from engine.net.identity import (
     FIRST_NET_ID,
     MAX_NET_ID,
@@ -101,6 +107,8 @@ __all__ = [
     "WirePacket",
     "WireSchema",
     "apply_packet",
+    "removed_by_marking",
+    "removed_by_scan",
     "sequence_distance",
     "sequence_newer",
 ]
