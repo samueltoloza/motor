@@ -1,13 +1,13 @@
 # Estado del motor — informe transversal
 
-**Fecha:** 2026-08-09 · **Fases 0–11 cerradas** · **1.024 tests** con `--hardware`
+**Fecha:** 2026-08-14 · **Fases 0–13 cerradas** · **1.462 tests** con `--hardware`
 
 Este documento reúne, en un solo sitio, **qué hay implementado y qué mide cada
 pieza**. No sustituye a los informes de fase: cada número de aquí sale de uno de
 ellos y enlaza a él. Lo que añade es la vista de conjunto — qué se optimizó, con
 qué factor, y qué sigue sin cerrarse.
 
-**Máquina de referencia, la misma en las doce fases:** Intel Core i7-1065G7 (Ice
+**Máquina de referencia, la misma en las catorce fases:** Intel Core i7-1065G7 (Ice
 Lake, 4c/8t) · 16 GB · Intel Iris Plus (iGPU) · Windows 10 · CPython 3.14.6
 (MSVC, GIL) · numpy 2.5.1 · wgpu-py 0.31.1 · glfw 2.10.2.
 
@@ -23,37 +23,46 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 
 | Paquete | Ficheros | Líneas | Qué es |
 |---|---|---|---|
-| `engine.render` | 19 | 6.557 | Features, pases, PBR, sombras, post, raymarcher, partículas, skinning, transform |
-| `engine.assets` | 11 | 3.490 | Identidad, cocinado, glTF, texturas, esqueletos, servidor, recarga en caliente |
-| `engine.rhi` | 4 | 2.753 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
+| `engine.render` | 22 | 8.193 | Features, pases, PBR, sombras y cascadas, post, raymarcher, partículas, skinning, transform, terreno |
+| `engine.assets` | 12 | 3.673 | Identidad, cocinado, glTF, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
+| `engine.rhi` | 4 | 2.835 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
+| `engine.net` | 10 | 2.501 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
 | `engine.ecs` | 8 | 1.846 | Arquetipos columnar, queries duales, command buffers, prefabs y escenas |
+| `engine.light` | 4 | 1.142 | Luces, clustering Forward+, IBL difuso y especular |
+| `engine.anim` | 5 | 1.041 | Contactos, mezcla por peso, grafo con *stride warping*, root motion |
 | `engine.physics` | 3 | 947 | Colisión, solver Jacobi, verificadores, velocidad/masa/gravedad |
 | `engine.platform` | 4 | 901 | Ventana, entrada, mando |
+| `engine.spatial` | 3 | 878 | Rejilla uniforme, raycast, consulta por radio |
+| `engine.serial` | 4 | 858 | Guardado, carga, checksum, scratch de módulo y su arena por-`World` |
 | `engine.runtime` | 2 | 801 | El bucle de frame y la raíz de composición |
-| `engine.spatial` | 3 | 773 | Rejilla uniforme, raycast |
 | `engine.core` | 8 | 764 | Config, relojes, log, política de GC |
 | `engine.audio` | 5 | 721 | Mezclador, panoramización, atenuación |
 | `engine.native` | 4 | 666 | Frontera ctypes y envoltorios del Nivel C |
-| `engine.serial` | 3 | 617 | Guardado, carga, checksum, scratch de módulo |
+| `engine.terrain` | 3 | 597 | Heightmap, muestreo bilineal, gradiente, malla por chunks |
 | `engine.picking` | 2 | 549 | Pase de identificadores y consulta asíncrona |
 | `engine.text` | 2 | 509 | Atlas de glifos |
 | `engine.jobs` | 3 | 480 | Scheduler declarativo, ejecutores |
 | `engine.ai` | 3 | 361 | Utilidad y decisión vectorizada |
-| `engine.light`, `.compute`, `.ui` | 7 | 809 | Luces, kernels de compute, interfaz inmediata |
+| `engine.compute`, `.ui` | 5 | 519 | Kernels de compute, interfaz inmediata |
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **23.568 líneas** |
+| **Motor** (`src/engine`, Python) | **30.806 líneas** |
 | **Nivel C** (`src/engine/native/*.c`) | **664 líneas** |
-| **Tests** | **20.657 líneas** · 1.024 tests |
+| **Tests** | **30.153 líneas** · 65 ficheros · 1.462 tests |
 | **Bancos** (`benchmarks/`) | **9.529 líneas** · 39 ficheros |
 | **Juegos** (`games/`) | **3.613 líneas** |
-| **Documentación** (`docs/`) | **14.860 líneas** |
+| **Documentación** (`docs/`) | **17.961 líneas** · 68 ficheros |
 
-La proporción que importa: **hay casi tantas líneas de test y banco (30.186) como
-de motor y juego (27.845)**. No es celo — es que en once fases el modo de fallo
-dominante no ha sido escribir código incorrecto, sino **medirlo con un
-instrumento que no podía verlo fallar**.
+La proporción que importa, y **se ha invertido**: hay **más líneas de test y
+banco (39.682) que de motor y juego (34.419)**. En la Fase 11 estaban casi
+empatadas (30.186 contra 27.845); dos fases después el instrumento pesa un 15 %
+más que lo instrumentado.
+
+No es celo. Es que en trece fases el modo de fallo dominante no ha sido escribir
+código incorrecto, sino **medirlo con un instrumento que no podía verlo fallar** —
+y que ese modo de fallo ha ido mutando: de bancos que eligen el caso cómodo
+(Fase 12) a bancos que miden un simulacro del producto (Fase 13).
 
 ---
 
@@ -181,6 +190,25 @@ su tiempo de 3,2 a 6,0 ms al pasar de 50k a 100k cubos y Python ni se entera —
 **18 llamadas RHI por frame, constantes**. Es la tesis GPU-driven del ADR-0003,
 demostrada empíricamente en la Fase 2 y sostenida desde entonces.
 
+### Red
+
+El servidor tiene un presupuesto propio y distinto: **tick de 50 ms (20 Hz)**,
+sobre la terna normativa de la Fase 13 —20.000 entidades, 0,347 ent/m², radio de
+interés 24 m—.
+
+| Partida, a los 50 clientes declarados | Máquina tranquila | Máquina cargada |
+|---|---|---|
+| Interés (`InterestSet`) | 4,7 ms | 51,6 ms |
+| **Delta (serialización por cliente)** | **14,2 ms** | **149,3 ms** |
+| Total de red, **sin simular todavía** | 18,8 ms · **37 %** | 200,9 ms · **400 %** |
+
+**El número de clientes que caben no es publicable en esta máquina** —cuatro
+barridos dieron una banda de 10 a 200— pero la atribución sí, y no cambia en
+ninguno: **el muro es el delta**, entre 3,5× y 4,4× el coste del interés. La
+causa está identificada: un `encode` de Python **por cliente y tick**, o sea
+exactamente el patrón que el techo de ~5.000 de la nota anterior sigue
+describiendo bien.
+
 ---
 
 ## 5. Qué se verificó, por subsistema
@@ -220,6 +248,39 @@ demostrada empíricamente en la Fase 2 y sostenida desde entonces.
 | | Independencia de resolución | idéntico de 720p a 2160p |
 | **Texto** | Draws por número de glifos | **1** a 10, 100 y 1.000 glifos |
 | **Picking** | 512 clics contra el fotograma | **0 desajustes** |
+| **IBL difuso** | Energía bajo entorno constante | **0,0163 %** (puerta 1 %) · sabotaje 210,71 % |
+| **IBL especular** | Rugosidad 1 converge al difuso | **0,0263 %** (puerta 2 %) · sabotaje 139,89 % |
+| **Forward+** | Mismo píxel que el forward | **≤ 1 nivel** de 255, con 0 luces descartadas |
+| **Cascadas** | Salto en la frontera | **0,241 niveles** (puerta 2) · ruido propio 0,958 |
+| **Sombras de punto** | Téxeles fuera de una caja cerrada | **0** (puerta 4) · luz dentro 4.510 niveles |
+| **Terreno** | Altura sobre la ruta de producción | **0,000133 cm** (puerta 1 cm) · sabotaje 10,00 cm |
+| | Pendiente contra el gradiente bilineal | sobre relieve p95 **30,84°**, máx 64,52° |
+
+### Animación
+
+| Pieza | Qué se garantiza | El número |
+|---|---|---|
+| **Mezcla** | `blend(A, A, w)` sobre cuaterniones aleatorios | **1 ULP** (puerta 4) |
+| | Norma del cuaternión mezclado a 90° | **0,999999966** · sabotaje 0,707336 |
+| **Grafo** | Deslizamiento del pie con *foot locking* | **2,068 %** (puerta 30 %) · sabotaje 27,558 % |
+| | Lo que el lock **tapa** | 33,178 % — sin publicarlo, el criterio no distingue «no patina» de «alguien lo corrige cada frame» |
+| **Root motion** | Recorrido contra el clip | **0,0000 %** (puerta 0,5 %) |
+
+### Red
+
+| Pieza | Qué se garantiza | El número |
+|---|---|---|
+| **Identidad** | Colisiones cruzando el proceso | **0** · sabotaje (índice crudo) 59.800 |
+| | Memoria del mapa | **10.000** entradas donde el histórico son 69.800 |
+| **Cable** | Bytes por entidad replicada | **25,00** planos (puerta 60) · suelo 16 B |
+| **Interés** | Fuera del radio / dentro omitidas | **0 / 0** · vistas 617,7 contra 627,9 previstas |
+| **Delta** | Peso contra la foto completa | **0,7367** (puerta 0,85) · sabotaje 1,0000 |
+| **Replicación** | Cliente contra servidor, 60 frames | **0,000000 m** · sin el scratch, 0,700023 m |
+| **Caudal** | 50 clientes a 20 Hz, con cuantización | **8,84 MB/s** (puerta 10) · sin interés 500,00 |
+
+**Y lo que estos números NO garantizan**, porque la revisión lo midió: C3, C5 y
+C6 no arbitran (ver §6). El de C6 —242 de 300 aplicados— está medido sobre un
+simulacro, no sobre el producto.
 
 ### Plataforma y contenido
 
@@ -240,10 +301,21 @@ demostrada empíricamente en la Fase 2 y sostenida desde entonces.
 
 ## 6. Lo que no está cerrado
 
-### Criterios que no arbitran (Fase 11)
+### Criterios que NO SE SUPERAN, declarados `xfail`
 
-No fallan: **su sabotaje no separa de su camino sano**, y un criterio así no
-verifica nada.
+| Criterio | Medido | Umbral | Por qué |
+|---|---|---|---|
+| **F12-C4** — el coste crece con las luces visibles | **2,11–2,24×** | 1,3× | El pase de escena **no crece** con las luces declaradas; el compute de reparto sí, porque recorre las 256 para decidir cuáles tocan cada clúster |
+| **F12-C14** — el muestreo de altura cabe | **0,46–1,16 ms** | 0,5 ms | La caché correcta interpola cada frame. Y **el veredicto cruza el umbral según la temperatura**: en frío pasa |
+| **F13-C4** — la red es una fracción de la simulación | **15,17–24,92×** | 0,35× | Un `encode` de Python **por cliente**, 50 llamadas por tick |
+
+### Criterios que no arbitran
+
+No fallan: **su sabotaje no separa de su camino sano**, o miden algo que no es el
+producto. Un criterio así no verifica nada, y es peor que uno rojo porque parece
+que sí.
+
+**De la Fase 11:**
 
 - **C16 — presupuesto de GPU.** El veredicto cambia de signo entre corridas a
   50.000 partículas (1,56× / 1,46× contra una puerta de 1,5×): la línea base se
@@ -253,6 +325,32 @@ verifica nada.
 - **C22 — el picking no bloquea el frame.** La puerta literal se cumple y los tres
   rangos se solapan (0–0,41 % / 0–1,04 % / 0–0,16 %). Subir la carga hasta que
   separe sería elegir el banco por su resultado.
+
+**De la Fase 13**, y son de otra clase — no es que el sabotaje no separe, es que
+**el banco no mide el producto**:
+
+- **C6 — el transporte recupera.** Su banco **reimplementa el delta dentro del
+  test**. Llevado al lazo real con la población normativa la tasa aplicada cae de
+  242/300 al **10–14 %**, y con 18 fragmentos a **0 de 101**. El separador entre
+  el banco y el producto es la fragmentación, nada más. Y de ahí cuelga que
+  `was_acked`, `FLAG_ACK` y `sequence_newer` **no los llame ningún módulo de
+  producción**: ocho mutantes destructivos sobreviven al banco.
+- **C3 — el delta pesa menos que la foto.** Solo separa con **latencia cero**: a
+  retraso de acuse 2 da 0,9356 contra un umbral de 0,85. Y su brazo de sabotaje
+  vale 1,0000 **por álgebra**, así que descansa entero en el brazo sano.
+- **C5 — el interés no manda lo que no se ve.** El banco coloca a los clientes
+  **lejos del borde**: dos implementaciones ciegas en el filo pasan 250 tests. No
+  cubre el **36,7 % del mundo**.
+
+### Mediciones que no son reproducibles en esta máquina
+
+- **F13-C7 — el techo de clientes.** Cuatro barridos dieron una banda de **10 a
+  200 clientes**, contra la varianza de 1,52× que se esperaba: **20×**. Se
+  comprobó contra el árbol anterior que no lo causaban los arreglos de la
+  revisión. **El número absoluto no es publicable**; lo que sí lo es es la
+  atribución —el delta rompe el tick en los cuatro— y que a los 50 clientes
+  declarados la red se lleva del **37 % al 400 %** del tick con la simulación
+  todavía sin correr.
 
 ### Deuda declarada, viva
 
@@ -265,29 +363,61 @@ verifica nada.
 | 5 | **La puerta del idioma es una lista a mano**: la categoría no se cierra añadiendo palabras. Lo que la hace útil es el trinquete, y ese sí funciona | Fase 11 |
 | 6 | **Sin jerarquía de prefabs, sin morph targets**, y `CUBICSPLINE` se rechaza en vez de aproximarse | Fase 11 |
 | 7 | **El ejecutor paralelo con `phases` sin medir**: todo F1 se comprobó con el secuencial | Fase 11 |
+| 8 | **El subsistema 44 (física con altura) no se hizo**, y con él C12 y C13 sin ejecutar. Arrastra el 31 % del kernel C y 138 tests que codifican la premisa del plano | Fase 12 |
+| 9 | **C10 y C14 no se cumplen a la vez con esta arquitectura**: la caché barata da 19,9992 cm de error, la correcta no cabe en el presupuesto | Fase 12 |
+| 10 | **Los 17 hallazgos de revisión de la Fase 12 NO tienen expediente escrito**. Existe el recuento por gravedad y la comprobación de que ninguno falsea criterios; retomarlos exige volver a levantarlos | Fase 12 |
+| 11 | **La predicción y el streaming de zona salieron de la fase**: la simulación depende del orden de fila (45,47 m permutando filas) y un proceso no puede hostear dos `World` (10,85 m) | Fase 13 |
+| 12 | **`Client._apply` no es atómico**. Ya no lo promete el docstring, pero el mundo local puede quedar a medias | Fase 13 |
+| 13 | **19 hallazgos medios y leves de la Fase 13 sin refutar**: no pasaron por adversario y no tienen el mismo estatus | Fase 13 |
+| 14 | **Tres tests dependen del estado térmico sin declararlo**: `test_audio` C4Underruns, `test_shadow` C6 y el HUD de `test_slice_completo` fallan bajo carga y pasan en aislamiento | Fase 13 |
 
 ---
 
 ## 7. El proceso, y lo que ha encontrado
 
-Cada fase recorre seis pasos obligatorios: **diseño escrito → panel de jueces →
-implementación → revisión adversarial → informe → commit**. El panel juzga el
-diseño *antes de la primera línea de código*.
+Cada fase recorre siete pasos obligatorios: **diseño escrito → panel de jueces →
+implementación → revisión adversarial → informe → commit → push con el CI en
+verde**. El panel juzga el diseño *antes de la primera línea de código*. El
+séptimo paso existe porque faltaba: la Fase 11 entera se cerró en local y se
+acumularon 38 commits sin subir.
 
-**Lo que el panel ha atrapado antes de implementar, en once fases:** un esquema de
-timestamps inimplementable (F2), un `world.iter` con proxies vivos a 3× el
+**Lo que el panel ha atrapado antes de implementar, en trece fases:** un esquema
+de timestamps inimplementable (F2), un `world.iter` con proxies vivos a 3× el
 presupuesto —medido, no opinado: 1.081 ns/entidad— (F3), el GIL retenido por
-`json.loads` que refundó la arquitectura de assets (F5), y una escala objetivo
-autoimpuesta por una cita invertida (F11).
+`json.loads` que refundó la arquitectura de assets (F5), una escala objetivo
+autoimpuesta por una cita invertida (F11), y en la F13 **seis de los ocho
+criterios de salida a la vez** —uno de ellos, C1, aprobado por su propio sabotaje
+con nota perfecta—.
 
-**Lo que la revisión adversarial ha atrapado después:** entre 10 y 24 defectos
-confirmados por fase. Las dos últimas: **24 en la Fase 10**, **23 en la Fase 11**.
+**Lo que la revisión adversarial ha atrapado después:** entre 10 y 45 defectos
+confirmados por fase. Las tres últimas: **23 en la Fase 11**, **33 en la Fase
+12**, **45 en la Fase 13** (todos con número ejecutado, 24 confirmados tras
+refutación).
 
-### El modo de fallo dominante de este proyecto
+**Y una regla de operación que la Fase 13 aprendió a base de perderla**: la
+revisión se lanza **en dos tandas** —las áreas primero, los refutadores después—.
+De una sola vez, el panel se quedó sin sesión con los refutadores y la síntesis
+sin correr, y la refutación es lo primero que se pierde siendo la mitad que da
+valor: en la Fase 13 tumbó 2 de 26 hallazgos, corrigió 10 gravedades en los dos
+sentidos, y en un caso **agrandó** el hallazgo al intentar tumbarlo.
 
-No es escribir código incorrecto. Es **escribir un banco que elige el caso donde
-su propio defecto es indetectable**. Van once fases. Solo en la Fase 11 fueron
-seis:
+### El modo de fallo dominante de este proyecto, y cómo ha mutado
+
+No es escribir código incorrecto. Es **escribir un banco que no puede ver fallar
+lo que juzga**. Van trece fases y la forma concreta ha cambiado tres veces:
+
+| Fase | La forma que tomó |
+|---|---|
+| hasta la 11 | **el banco elige el caso donde su defecto es indetectable** — una semilla, un régimen sin truncado, mallas axiales |
+| 12 | **el criterio mide media ruta** — C4 sumaba solo el pase que no puede crecer; C14 se evaluaba sobre la mediana del mejor bloque |
+| 13 | **el banco mide un simulacro del producto** — C6 reimplementa el delta dentro del test, y el mecanismo que justifica no lo llama nadie |
+
+La tercera es la peor de las tres, porque el banco puede estar impecable y el
+producto no tener nada que ver con él. Lo que la destapó fue **cerrar el lazo**:
+hasta que no hubo un cliente que consumiera lo que el servidor manda, no había
+forma de saber que el banco y el producto habían dejado de ser lo mismo.
+
+Solo en la Fase 11 fueron seis casos de la primera forma:
 
 | Criterio | Por qué no podía ver su defecto |
 |---|---|
@@ -318,3 +448,20 @@ Están en la Constitución §4 porque cada una costó una corrida inválida:
 6. **Un número sin su configuración es tan irreproducible como uno sin banda.** Es
    la lección de la Fase 9, repetida por tercera vez en la 11 con el «114,2×» que
    ningún banco del repositorio producía.
+7. **La escena es parte del criterio** (Fase 12, confirmada en la 13). El mismo
+   sabotaje de C2 **aprueba los dos umbrales** sobre dos componentes inventados y
+   los suspende sobre la colonia; y C11 no separaba **0,000°** sobre rampas.
+8. **Un umbral absoluto que cae dentro de la banda térmica no es un criterio**
+   (Fase 13). Se expresa como **cociente pareado** —medido: 1,83× más estable que
+   la fracción de un presupuesto, y 4,2× contra 1,64× frente a los absolutos— y
+   si el veredicto cambia entre las colas p10 y p90 se emite **sin veredicto**
+   con el motivo.
+9. **Sobre esta clase de máquina un TECHO absoluto no es publicable** (Fase 13).
+   C7 dio una banda de 20× donde se esperaba 1,52×. Lo que sí es publicable son
+   los cocientes y las **atribuciones**: qué partida se rompe no cambió en
+   ninguno de los cuatro barridos.
+10. **Un estadístico tiene que medir lo que su nombre dice** (Fase 13). El
+    barrido del 47 usó tres antes de acertar: el cociente de µs/cliente —que baja
+    con `k` por pura aritmética—, el residuo del ajuste —que aquí lo domina el
+    ruido, 4,6 % a 51,0 % en siete corridas— y por fin el recorrido entre
+    extremos, que aguanta 10 de 10.
