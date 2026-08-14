@@ -267,9 +267,83 @@ frame (18 de 296 bloques de audio perdidos al encadenar consultas) y C5(d) sigue
 sin obtenerse (15 de 400 agentes divergen)— más el ataque a `asignar_objetivos`,
 que es el 56 % del presupuesto y tiene la misma forma que la colisión.
 
-## Fase 12+ — Expansión por plugins (orden según lo que el slice demande)
+## Fase 12 — El mundo ✅ (cerrada 2026-08-12 · [informe](fase12-informe.md) · [diseño v2](design/fase12-v2.md))
 
-Animación + graph, partículas GPU-driven, UI, render avanzado (Forward+/clustered, sombras, PBR/IBL, post-proceso), networking, editor (el editor llega **después** de que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar es el modo de muerte clásico), visual scripting, terrain.
+**Quince subsistemas de dieciséis. Once criterios obtenidos y DOS NO SUPERADOS**
+—C4 y C14—, declarados `xfail` con su razón. No fallan por un error de
+implementación: fallan porque la revisión adversarial descubrió que **se estaban
+midiendo a medias**, y al medir la ruta completa el número se sale.
+
+Entrega **entorno, luces y sombras** (IBL difuso y especular, Forward+ clustered,
+cascadas, sombras de punto), **animación** (mezcla por peso, grafo con *stride
+warping*, root motion con foot locking) y **terreno** (heightmap, malla por
+chunks, cuarto tipo cocinado).
+
+**El subsistema 44 (física con altura) no se hizo**, y con él C12 y C13 quedan
+sin ejecutar. Recorte previsto por el diseño con su razón medida: arrastra el
+**31 % del kernel C** y **138 tests** que codifican la premisa del plano.
+
+**La fase descubre una disyuntiva que el diseño no podía saber**: C10 y C14 no se
+cumplen a la vez con esta arquitectura. La caché que el diseño imaginaba —guardar
+la altura— da **19,9992 cm** de error, veinte veces el umbral de C10 y el doble
+que el sabotaje que ese criterio descalifica; la correcta da 0,000133 cm y
+**0,57–1,16 ms** contra un presupuesto de 0,5.
+
+Revisión adversarial: **33 confirmados de 34**, 16 cerrados. Ocho de ellos eran
+**criterios que no arbitraban** — y uno lo había falseado yo cambiando el
+estadístico de C14 cuando el número no salía. 1.309 tests.
+
+## Fase 13 — La red: juegos online y MMO ✅ (cerrada 2026-08-14 · [informe](fase13-informe.md) · [diseño v2](design/fase13-v2.md) · [panel](design/fase13-v1-panel.md) · [revisión](fase13-revision.md))
+
+**Ocho subsistemas de diez. Cuatro criterios limpios, TRES QUE NO ARBITRAN, uno
+no superado, uno cuya medición no es reproducible y uno con precio declarado.**
+
+La red hace lo que tiene que hacer: servidor autoritativo a 20 Hz, identidad
+`NetId` que cruza el proceso, transporte con acuses y fragmentación, interés por
+radio, replicación delta contra lo reconocido, y un cliente que reconstruye el
+mundo con sus propios enteros. **2.734 líneas**, 1.462 tests.
+
+**El modo de fallo dominante cambió de sitio, y ese es el hallazgo de la fase.**
+En la Fase 12 eran bancos que elegían el caso donde su defecto era indetectable.
+Aquí son **bancos que miden un simulacro del producto en vez del producto**: C6
+reimplementa el delta dentro del test —llevado al lazo real la tasa aplicada cae
+de 242/300 al 10–14 %, y con 18 fragmentos a **0 de 101**— y el mapa de acuse del
+subsistema 46 **no lo llama ningún módulo de producción**, con ocho mutantes
+destructivos sobreviviendo al banco.
+
+**Predicción y streaming salieron del diseño antes de empezar**, con razón
+medida: la simulación depende del **orden de fila** (45,47 m permutando filas) y
+un proceso no puede hostear dos `World` (10,85 m de corrupción cruzada).
+
+**El muro está identificado y es uno solo: la serialización por cliente**, un
+`encode` de Python por cliente y tick. Lo dicen tres números a la vez —C4 con el
+delta llevándose el 77 %, el techo de C7 roto por el delta, y C10 que no cierra
+sin cuantizar la posición—, y es exactamente donde el panel dijo que estaría al
+derribar el diseño v1 por situarlo en el interés.
+
+**Lección de instrumento, aplicable a todas las fases siguientes**: sobre esta
+clase de máquina un **techo absoluto no es publicable** —C7 dio una banda de 20×
+contra la varianza de 1,52× esperada— pero los **cocientes pareados y las
+atribuciones sí**: los absolutos se movieron 4,2× y el cociente de C4 solo 1,64×,
+con el reparto idéntico. La Constitución §4 ya lo dice para los presupuestos;
+esta fase lo extiende a los techos.
+
+Revisión adversarial **en dos tandas** —áreas primero, refutadores después,
+porque de una sola vez el panel se quedó sin sesión y la refutación es lo primero
+que se pierde—: 45 hallazgos **todos con número ejecutado**, 24 confirmados, 2
+refutados, **7 cerrados** (los seis corruptores y un grave).
+
+## Fase 14+ — Sin abrir
+
+Lo que la deuda acumulada pide, por orden de peso:
+
+1. **La deuda de red**: C6 medido sobre el producto, el mapa de acuse cableado o
+   declarado sin consumidor, y la serialización de los N clientes a la vez.
+2. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14, y sus 17
+   hallazgos de revisión — que **no tienen expediente escrito**.
+3. Lo que quedaba del catálogo: UI, post-proceso, visual scripting, editor (que
+   llega **después** de que el runtime demuestre su presupuesto: un editor sobre
+   un runtime sin validar es el modo de muerte clásico).
 
 Cada subsistema abre con su propio ADR y cierra con benchmarks contra los presupuestos de la Constitución.
 
