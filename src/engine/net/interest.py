@@ -148,12 +148,12 @@ def visible_blind_at_edge(
     colocaba a los clientes lejos del borde, así que el `clip` no cambiaba nada y
     el defecto era invisible. Sin cubrir quedaba el **36,7 % del mundo**.
     """
-    origen = np.asarray(grid.origin, dtype=np.float32)
-    lado = np.array([grid.cells_x, grid.cells_z], dtype=np.float32) * grid.cell_size
-    dentro = np.clip(
-        np.asarray(clients_xz, dtype=np.float32), origen + radius, origen + lado - radius
+    origin = np.asarray(grid.origin, dtype=np.float32)
+    side = np.array([grid.cells_x, grid.cells_z], dtype=np.float32) * grid.cell_size
+    clamped = np.clip(
+        np.asarray(clients_xz, dtype=np.float32), origin + radius, origin + side - radius
     )
-    offsets, members, candidates = grid.within_radius(dentro, entities_xz, radius)
+    offsets, members, candidates = grid.within_radius(clamped, entities_xz, radius)
     return InterestSet(offsets=offsets, members=members, candidates=candidates)
 
 

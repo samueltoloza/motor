@@ -261,10 +261,10 @@ class DeltaEncoder:
             for t in [t for t in self._pending if t < int(acked_tick) and t != keep]:
                 del self._pending[t]
         while len(self._pending) > MAX_PENDING:
-            mas_viejo = min(self._pending)
-            if mas_viejo == keep:
+            oldest = min(self._pending)
+            if oldest == keep:
                 break
-            del self._pending[mas_viejo]
+            del self._pending[oldest]
 
     def reset(self) -> None:
         """Olvida el vuelo. El cliente volverá a necesitar foto completa."""

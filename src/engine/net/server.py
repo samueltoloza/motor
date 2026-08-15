@@ -62,9 +62,22 @@ DEFAULT_MAX_CATCHUP = 5
 #: Cuántos ticks hacia atrás se guarda el registro de «qué secuencias llevan
 #: este estado». Es el HORIZONTE del acuse (51) y es un parámetro del
 #: subsistema, no un número heredado: tiene que cubrir el viaje de ida y vuelta
-#: —2 ticks normativos— con holgura para el jitter. A 10 fragmentos por tick,
-#: 40 ticks son 400 secuencias por sesión, o sea unos 30 KB con 50 clientes.
+#: —2 ticks normativos— con holgura para el jitter. A 10 fragmentos por tick son
+#: 400 secuencias por sesión.
+#:
+#: **Lo que eso cuesta de memoria estaba mal por dos órdenes de magnitud**, y lo
+#: midió la revisión adversarial con `tracemalloc` y con `getsizeof` recursivo:
+#: no son «unos 30 KB con 50 clientes» sino **3.957 KiB**, porque cada entrada
+#: es un `int` de Python en un `dict` y un `set`, no cuatro bytes. Sigue siendo
+#: aceptable —4 MB por 50 clientes— pero se dice el número real.
 DEFAULT_ACK_HORIZON = 40
+
+#: Ticks seguidos fallando al producir o enviar antes de dar por perdida una
+#: sesión. No es lo mismo que el plazo de silencio: un cliente puede seguir
+#: mandando datagramas —así que nunca caduca por `timeout_ticks`— mientras su
+#: estado es imposible de serializar. Sin este contador esa sesión es inmortal y
+#: gasta una excepción por tick para siempre.
+DEFAULT_MAX_SEND_FAILURES = 10
 
 #: Ticks sin recibir nada antes de dar a un cliente por ido. 100 a 20 Hz son 5
 #: segundos. Sin este plazo, cada cliente que cierra el juego de golpe deja su
@@ -99,6 +112,9 @@ class Session:
     acked_tick: int | None = None
     #: `secuencia -> tick` de lo mandado y aún sin confirmar.
     tick_of_sequence: dict[int, int] = field(default_factory=dict)
+    #: Ticks seguidos en los que producir o enviar su estado ha fallado. Se
+    #: pone a cero en cuanto uno sale bien.
+    send_failures: int = 0
     #: `tick -> secuencias suyas que faltan por acusar`. Un tick sirve de base
     #: **solo cuando el conjunto se vacía**: un delta se aplica sobre el estado
     #: entero, y un tick al que le falta un fragmento no es un estado.
@@ -125,6 +141,10 @@ class TickReport:
     packets_sent: int = 0
     joined: int = 0
     dropped: int = 0
+    #: Sesiones cuya producción o envío lanzó en este tick. **Va en el informe
+    #: porque un fallo que no se publica es indistinguible de un cliente que no
+    #: recibe nada.**
+    send_errors: int = 0
 
     @property
     def net_ms(self) -> float:
@@ -159,7 +179,9 @@ class Server:
         "ack_horizon",
         "address",
         "max_catchup",
+        "max_send_failures",
         "netids",
+        "send_errors",
         "skipped_ticks",
         "stale_datagrams",
         "tick",
@@ -181,6 +203,7 @@ class Server:
         max_catchup: int = DEFAULT_MAX_CATCHUP,
         timeout_ticks: int = DEFAULT_TIMEOUT_TICKS,
         ack_horizon: int = DEFAULT_ACK_HORIZON,
+        max_send_failures: int = DEFAULT_MAX_SEND_FAILURES,
         arena: ScratchArena | None = None,
     ) -> None:
         if tick_rate <= 0.0:
@@ -191,6 +214,9 @@ class Server:
         self.max_catchup = int(max_catchup)
         self.timeout_ticks = int(timeout_ticks)
         self.ack_horizon = max(int(ack_horizon), 1)
+        self.max_send_failures = max(int(max_send_failures), 1)
+        #: Total de fallos de producción o envío desde que arrancó.
+        self.send_errors = 0
         self.tick = 0
         self.skipped_ticks = 0
         #: Datagramas descartados por venir de una secuencia ya vista.
@@ -317,21 +343,43 @@ class Server:
         #    estas partidas y el panel derribó al diseño v1 por dejar el envío
         #    fuera de la contabilidad.
         for session in list(self._sessions.values()):
-            t0 = time.perf_counter()
-            payload = self._state_for(session, self.tick)
-            report.produce_ms += (time.perf_counter() - t0) * 1000.0
-            if not payload:
-                continue
-            t0 = time.perf_counter()
-            primera = session.connection.local_sequence
-            for datagram in session.connection.send(payload):
-                self._link.send(self.address, session.address, datagram, tick=self.tick)
-                session.bytes_sent += len(datagram)
-                session.packets_sent += 1
-                report.bytes_sent += len(datagram)
-                report.packets_sent += 1
-            self._record_sent(session, primera, session.connection.local_sequence)
-            report.send_ms += (time.perf_counter() - t0) * 1000.0
+            # **Aislado POR SESIÓN.** La entrada ya lo estaba —`_on_datagram`
+            # envuelve— y la salida no, y la revisión adversarial midió lo que
+            # eso cuesta: un `state_for` que lanza congela `self.tick` mientras
+            # `self._step(dt)` sigue avanzando el mundo, así que **197 de 200
+            # ticks se pierden**, salen 197 datagramas etiquetados con el mismo
+            # tick y estados distintos, y `_drop_silent` no llega a correr nunca
+            # —las sesiones se vuelven inmortales—.
+            #
+            # Un cliente no puede parar a los demás, y tampoco puede pararse el
+            # servidor entero por un paquete que no cabe: la foto completa a
+            # 20.000 entidades pasa del tope de fragmentación (17.731 con el
+            # esquema de los bancos) y `send` lanza.
+            try:
+                t0 = time.perf_counter()
+                payload = self._state_for(session, self.tick)
+                report.produce_ms += (time.perf_counter() - t0) * 1000.0
+                if not payload:
+                    session.send_failures = 0
+                    continue
+                t0 = time.perf_counter()
+                first_sequence = session.connection.local_sequence
+                for datagram in session.connection.send(payload):
+                    self._link.send(self.address, session.address, datagram, tick=self.tick)
+                    session.bytes_sent += len(datagram)
+                    session.packets_sent += 1
+                    report.bytes_sent += len(datagram)
+                    report.packets_sent += 1
+                self._record_sent(session, first_sequence, session.connection.local_sequence)
+                report.send_ms += (time.perf_counter() - t0) * 1000.0
+                session.send_failures = 0
+            except Exception:
+                # **Se cuenta y se publica**, no se traga en silencio: un fallo
+                # que no aparece en el `TickReport` es indistinguible de un
+                # cliente que no recibe nada.
+                session.send_failures += 1
+                self.send_errors += 1
+                report.send_errors += 1
 
         report.dropped = self._drop_silent()
         report.clients = len(self._sessions)
@@ -348,14 +396,14 @@ class Server:
         Sin esta anotación no hay forma de saber qué tick reconstruye un acuse:
         el mapa de bits del 46 habla de **datagramas**, y un tick son diez.
         """
-        secuencias = set()
+        sequences = set()
         seq = int(first)
         while seq != int(last):
             session.tick_of_sequence[seq] = self.tick
-            secuencias.add(seq)
+            sequences.add(seq)
             seq = (seq + 1) & 0xFFFF
-        if secuencias:
-            session.missing_of_tick[self.tick] = secuencias
+        if sequences:
+            session.missing_of_tick[self.tick] = sequences
         self._forget_old(session)
 
     def _absorb_acks(self, session: Session, header) -> None:
@@ -363,10 +411,11 @@ class Server:
 
         **Es incremental y no un barrido, y la razón está medida.** El panel de
         la fase midió que `_acked` se poda a la ventana —40 secuencias, o sea
-        3,67 ticks a diez fragmentos— así que preguntar cada tick «¿están todas
-        las de T?» solo encuentra base en **131,5 de 300 ticks**: a un 20 % de
-        pérdida el hueco medio entre ticks completos es de **7,5**, mucho más que
-        la ventana.
+        **4,0 ticks** a diez fragmentos; el 3,67 que se publicó al principio era
+        la cuenta a nueve— así que preguntar cada tick «¿están todas las de T?»
+        solo encuentra base en **131,5 de 300 ticks**: a un 20 % de pérdida el
+        hueco medio entre ticks completos es de **7,5**, mucho más que la
+        ventana.
 
         Anotando la confirmación **cuando llega**, la ventana solo tiene que
         cubrir el viaje de ida y vuelta —2 ticks normativos, 20 secuencias, que
@@ -376,11 +425,11 @@ class Server:
             tick = session.tick_of_sequence.pop(seq, None)
             if tick is None:
                 continue
-            faltan = session.missing_of_tick.get(tick)
-            if faltan is None:
+            missing = session.missing_of_tick.get(tick)
+            if missing is None:
                 continue
-            faltan.discard(seq)
-            if faltan:
+            missing.discard(seq)
+            if missing:
                 continue
             del session.missing_of_tick[tick]
             if session.acked_tick is None or tick > session.acked_tick:
@@ -396,16 +445,22 @@ class Server:
         """
         if len(session.missing_of_tick) <= self.ack_horizon:
             return
-        for viejo in sorted(session.missing_of_tick)[: -self.ack_horizon]:
-            for seq in session.missing_of_tick.pop(viejo):
+        for oldest in sorted(session.missing_of_tick)[: -self.ack_horizon]:
+            for seq in session.missing_of_tick.pop(oldest):
                 session.tick_of_sequence.pop(seq, None)
 
     def _drop_silent(self) -> int:
-        """Da por idos a los que llevan `timeout_ticks` sin decir nada."""
+        """Da de baja a los que callan **y a los que no se pueden servir**.
+
+        Los dos casos existen por separado y ninguno cubre al otro: un cliente
+        que se va deja de mandar, pero uno cuyo estado no se puede serializar
+        sigue mandando y nunca caducaría por silencio.
+        """
         gone = [
             address
             for address, s in self._sessions.items()
             if self.tick - s.last_seen >= self.timeout_ticks
+            or s.send_failures >= self.max_send_failures
         ]
         for address in gone:
             del self._sessions[address]

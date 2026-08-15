@@ -8,10 +8,20 @@ se apunta quién los caza.
 Un mutante que sobrevive no es un defecto del producto: es un test que no
 ejercita lo que dice ejercitar.
 
-**Se ejecuta a mano y no va en el CI**, porque modifica el árbol y lo restaura:
-meterlo en la batería significaría que un CI interrumpido deja el repositorio
-mutado. La restauración va en un `finally`, y un `finally` no sobrevive a un
-Ctrl-C en el sitio equivocado.
+**Corre sobre un árbol AISLADO y no sobre el repositorio.** La primera versión
+mutaba el repositorio en sitio y lo restauraba en un `finally`; la revisión
+adversarial de la Fase 14 midió lo que eso cuesta cuando varios agentes comparten
+la máquina: **tres corridas de la misma batería en el mismo commit dieron 0, 2 y
+4 fallos**, y un `finally` no sobrevive a un `kill`, así que un agente dejó
+`udp.py` mutado. Ningún número es creíble mientras `git status` pueda estar sucio
+a mitad de corrida.
+
+Ahora se levanta un `git worktree` propio, se muta ahí, y el subproceso importa
+**ese** `src` vía `PYTHONPATH` —el `.pth` del entorno apunta al principal con
+ruta absoluta, así que sin eso los mutantes no contarían—. El repositorio no se
+toca ni una vez.
+
+**Sigue sin ir en el CI** porque tarda minutos y levanta un árbol por corrida.
 
     .venv\\Scripts\\python.exe benchmarks/m54_mutantes_red.py
 
@@ -21,9 +31,12 @@ de producto**, porque la maquinaria de acuse **no tiene consumidor**. Ese hueco
 no lo cierra un test: lo cierra el subsistema 51.
 """
 
+import os
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 
 RAIZ = pathlib.Path(__file__).resolve().parents[1]
 PY = RAIZ / ".venv/Scripts/python.exe"
@@ -48,6 +61,7 @@ UDP = "src/engine/net/udp.py"
 SERVER = "src/engine/net/server.py"
 INTEREST = "src/engine/net/interest.py"
 GRID = "src/engine/spatial/grid.py"
+DELTA = "src/engine/net/delta.py"
 
 MUTANTES = [
     # -- NET-2: la maquinaria de acuse ------------------------------------
@@ -156,15 +170,15 @@ MUTANTES = [
         "ACU-1",
         "el servidor no anota que secuencias lleva cada tick",
         SERVER,
-        "        if secuencias:\n            session.missing_of_tick[self.tick] = secuencias",
-        "        if False:\n            session.missing_of_tick[self.tick] = secuencias",
+        "        if sequences:\n            session.missing_of_tick[self.tick] = sequences",
+        "        if False:\n            session.missing_of_tick[self.tick] = sequences",
     ),
     (
         "ACU-2",
         "un tick se da por bueno con el PRIMER acuse, sin exigir todas",
         SERVER,
-        "            faltan.discard(seq)\n            if faltan:\n                continue",
-        "            faltan.discard(seq)\n            if False:\n                continue",
+        "            missing.discard(seq)\n            if missing:\n                continue",
+        "            missing.discard(seq)\n            if False:\n                continue",
     ),
     (
         "ACU-3",
@@ -203,13 +217,99 @@ MUTANTES = [
         "        r2 = np.float32(radius * radius)",
         "        r2 = np.float32(radius * radius * 1.02)",
     ),
+    # -- 52a: el bucle arreglado (Fase 14) --------------------------------
+    #
+    # **Este bloque faltaba, y el commit del 52a afirmaba «4 mutantes, 0
+    # sobreviven» sin expediente.** Es literalmente el reproche que la Fase 14
+    # le hace a la Fase 12 con sus 17 hallazgos sin escribir, cometido por mi en
+    # la misma fase que lo denuncia. Lo destapo la revision adversarial (DOC-3).
+    (
+        "52A-1",
+        "las bajas salen ordenadas en vez de en el orden de la base",
+        DELTA,
+        "    return base_net_ids[~still_there]",
+        "    return np.sort(base_net_ids[~still_there])",
+    ),
+    (
+        "52A-2",
+        "se olvida el remapeo de `order`: se marca la fila ordenada",
+        DELTA,
+        "        return changed, removed_by_marking(base.net_ids, base_row)",
+        "        return changed, removed_by_marking(base.net_ids, pos[known])",
+    ),
+    (
+        "52A-3",
+        "el marcado no marca nada (bajas = la base entera)",
+        DELTA,
+        "    still_there[base_row] = True",
+        "    still_there[base_row] = False",
+    ),
+    (
+        "52A-4",
+        "`ack_bits()` vuelve al bucle de fragmentos",
+        PROTOCOL,
+        "                ack_bits=acks,",
+        "                ack_bits=self.ack_bits(),",
+    ),
 ]
 
 
+def _arbol_aislado(destino: pathlib.Path) -> None:
+    """Levanta una copia del HEAD donde mutar sin tocar el repositorio."""
+    subprocess.run(
+        ["git", "worktree", "add", "--detach", str(destino), "HEAD"],
+        cwd=RAIZ,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _retirar(destino: pathlib.Path) -> None:
+    subprocess.run(
+        ["git", "worktree", "remove", "--force", str(destino)],
+        cwd=RAIZ,
+        capture_output=True,
+        text=True,
+    )
+    shutil.rmtree(destino, ignore_errors=True)
+
+
+def _sucio() -> str:
+    return subprocess.run(
+        ["git", "status", "--porcelain", "src", "tests", "benchmarks"],
+        cwd=RAIZ,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
 def main() -> int:
+    # **Se compara ANTES contra DESPUÉS, no contra «limpio».** El repositorio
+    # puede estar legítimamente sucio —trabajo a medias— y lo que hay que
+    # detectar es que el barrido haya dejado algo suyo.
+    antes = _sucio()
+    temporal = pathlib.Path(tempfile.mkdtemp(prefix="motor-mutantes-"))
+    arbol = temporal / "arbol"
+    _arbol_aislado(arbol)
+    try:
+        return _barrer(arbol)
+    finally:
+        _retirar(arbol)
+        shutil.rmtree(temporal, ignore_errors=True)
+        # **La comprobación que la revisión pidió**: el barrido dice en voz alta
+        # si tocó el repositorio, en vez de que se descubra tres corridas después.
+        print("")
+        if _sucio() == antes:
+            print("arbol del repositorio: intacto (el barrido no lo toco)")
+        else:
+            print("arbol del repositorio: EL BARRIDO LO TOCO. Revisar git status")
+
+
+def _barrer(arbol: pathlib.Path) -> int:
     vivos = []
     for ident, que, ruta, antes, despues in MUTANTES:
-        fichero = RAIZ / ruta
+        fichero = arbol / ruta
         original = fichero.read_text(encoding="utf8")
         if original.count(antes) != 1:
             print(f"  ANCLA MALA  {ident} · {que} ({original.count(antes)} coincidencias)")
@@ -233,7 +333,12 @@ def main() -> int:
                 ],
                 capture_output=True,
                 text=True,
-                cwd=RAIZ,
+                cwd=arbol,
+                # **`PYTHONPATH` es lo que hace que el mutante cuente.** El
+                # `.pth` del entorno apunta al `src` del repositorio principal
+                # con ruta absoluta, así que sin esto el subproceso importaría
+                # el código SANO y todos los mutantes «sobrevivirían».
+                env={**os.environ, "PYTHONPATH": str(arbol / "src")},
                 timeout=300,
             )
         except subprocess.TimeoutExpired:

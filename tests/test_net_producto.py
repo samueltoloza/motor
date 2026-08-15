@@ -81,8 +81,27 @@ LATENCIA_ACUSE = 2
 FRACCION_MOVIL = 0.717
 #: Umbral de N6, heredado de C3.
 N6_UMBRAL = 0.85
-#: Umbral de N7 sobre la MEDIA de los clientes, no por cliente.
+#: Umbral de N7 sobre la MEDIA de los clientes, no por cliente — y **derivado de
+#: la dispersión del propio oráculo**, no heredado.
+#:
+#: El ±5 % viene de C5, que medía en el interior: allí un cliente ve 628
+#: entidades, la desviación binomial es del 4 % y sobre 50 clientes queda en
+#: **1,29 %** medida sobre 30 semillas, así que ±5 % son casi cuatro sigmas y
+#: **0 de 30** se salen.
+#:
+#: En la esquina no vale, y la razón no es la que el panel supuso. Con las
+#: posiciones ya repartidas —50 únicas de 50— la sigma medida es **2,75 %**,
+#: 2,5× la binomial que le tocaría: promediar clientes **no cancela la
+#: fluctuación del mundo**, porque los 20.000 entes son la misma realización
+#: para todos y los discos de la esquina se solapan sobre ella. A ±5 % se salen
+#: **3 de 30 siendo correctas**; a ±3σ ≈ 9 % se salen **0 de 30**.
+#:
+#: Ensanchar la banda no afloja el criterio: quien manda de más o de menos lo
+#: caza la comparación de conjuntos contra fuerza bruta, que es exacta —el ciego
+#: en el filo se pasa por **26.129** entidades—. Esta mitad solo comprueba que
+#: la escena tiene la densidad declarada.
 N7_TOLERANCIA = 0.05
+N7_TOLERANCIA_ESQUINA = 0.09
 
 
 # -- N7: el interés en el borde -------------------------------------------
@@ -126,10 +145,21 @@ def _escena_en_el_filo(seed: int, *, esquina: bool):
     grid.rebuild(xz)
     if esquina:
         # Las cuatro esquinas: donde el recorte del mundo se lleva 3/4 del disco.
-        base = np.array([[0.0, 0.0], [LADO, 0.0], [0.0, LADO], [LADO, LADO]], np.float32)
-        clientes = np.repeat(base, CLIENTES // 4 + 1, axis=0)[:CLIENTES]
-        clientes += rng.uniform(-1.0, 1.0, clientes.shape).astype(np.float32)
-        clientes = np.clip(clientes, 0.0, LADO)
+        # **Las posiciones tienen que ser DISTINTAS entre sí**, y esto costó un
+        # hallazgo de la revisión adversarial. La primera versión repetía cuatro
+        # puntos con un jitter de ±1 m y luego los recortaba con `np.clip`: los
+        # 50 clientes colapsaban en **38 posiciones únicas**, así que la media
+        # promediaba unas 4 muestras y no 50 —sigma observada 4,22 % contra el
+        # 1,12 % binomial que le tocaba— y el criterio **suspendía al código
+        # correcto en 6 de 30 semillas**.
+        #
+        # Repartirlos por la banda de la esquina da 50 muestras de verdad, sigue
+        # siendo territorio de esquina —el radio son 24 m— y no toca el umbral.
+        cual = rng.integers(0, 4, CLIENTES)
+        cerca = rng.uniform(0.0, NORMATIVE_RADIUS / 2.0, (CLIENTES, 2)).astype(np.float32)
+        clientes = np.empty((CLIENTES, 2), np.float32)
+        clientes[:, 0] = np.where(cual % 2 == 0, cerca[:, 0], LADO - cerca[:, 0])
+        clientes[:, 1] = np.where(cual < 2, cerca[:, 1], LADO - cerca[:, 1])
     else:
         # Pegados a un borde, repartidos a lo largo.
         largo = rng.uniform(0.0, LADO, CLIENTES).astype(np.float32)
@@ -197,6 +227,7 @@ def _lazo_real(*, base: str, seed: int, ticks: int = 300, perdida: float = PERDI
     }
     columnas["pos"][:, :2] = xz
     cliente_xz = np.array([[LADO / 2, LADO / 2]], np.float32)
+    velocidad = np.array([0.9, 0.45], np.float32)
 
     enc = DeltaEncoder(ESQUEMA)
     historia: dict[int, dict[int, np.ndarray]] = {}
@@ -229,8 +260,17 @@ def _lazo_real(*, base: str, seed: int, ticks: int = 300, perdida: float = PERDI
         write=mundo.write,
         address="cli",
     )
-    for d in cli.connection.send(b"hola"):
-        link.send("cli", srv.address, d, tick=0)
+    # **El saludo se reintenta hasta que la sesión abre.** Con un 20 % de
+    # pérdida, el saludo se cae en el **17,5 %** de las semillas (7 de 40
+    # medidas por la revisión adversarial) y entonces `state_for` no se llama ni
+    # una vez: el criterio firmaría «divergencia 0,000000» sobre un lazo por el
+    # que no viajó un byte. Las tres semillas del banco sobrevivían por suerte.
+    for intento in range(20):
+        for d in cli.connection.send(b"hola"):
+            link.send("cli", srv.address, d, tick=intento)
+        link.pump(intento)
+        if srv.session("cli") is not None:
+            break
 
     cuantos = int(ENTIDADES * FRACCION_MOVIL)
     for t in range(ticks):
@@ -246,8 +286,15 @@ def _lazo_real(*, base: str, seed: int, ticks: int = 300, perdida: float = PERDI
         # **Y el cliente se mueve.** El ahorro grande del delta no está en los
         # campos quietos: está en las entidades que ENTRAN y SALEN del interés,
         # y con el cliente parado ese término desaparece.
-        cliente_xz[0] += np.array([0.9, 0.45], np.float32)
-        np.clip(cliente_xz, 0.0, LADO, out=cliente_xz)
+        # **Rebota, no se clava.** Con `clip` el cliente acababa pegado a una
+        # esquina viendo **158** entidades contra las 628 que la terna predice, y
+        # el paquete caía a 5 fragmentos contra los 10 normativos: el banco
+        # dejaba de medir la población de la fase a mitad de corrida.
+        cliente_xz[0] += velocidad
+        for eje in (0, 1):
+            if cliente_xz[0, eje] < 0.0 or cliente_xz[0, eje] > LADO:
+                velocidad[eje] = -velocidad[eje]
+                cliente_xz[0, eje] = min(max(cliente_xz[0, eje], 0.0), LADO)
         srv.step_once()
         link.pump(t)
         if t >= LATENCIA_ACUSE and cli.owes_ack:
@@ -266,6 +313,11 @@ def _lazo_real(*, base: str, seed: int, ticks: int = 300, perdida: float = PERDI
                 peor = float("inf")
                 break
             peor = max(peor, float(np.abs(mundo.filas[local]["pos"] - pos).max()))
+    if not fragmentos:
+        raise AssertionError(
+            "el lazo no produjo ni un paquete: `state_for` no se llamó nunca, así "
+            "que cualquier divergencia que se publique es la de un lazo vacío"
+        )
     return {
         "aplicados": cli.stats.applied,
         "inservibles": cli.stats.unusable,
@@ -316,6 +368,10 @@ class TestN5:
             f"{sano['fragmentos']} fragmento(s): sin fragmentación este banco es "
             f"el simulacro que la Fase 13 midió, no el producto"
         )
+        assert sano["aplicados"] > 0, (
+            "el cliente no aplicó ni un tick: «divergencia 0,000000» sobre un mundo "
+            "vacío no dice nada del transporte"
+        )
         assert sano["divergencia"] <= 1e-3, (
             f"el camino correcto diverge {sano['divergencia']:.6f} m contra el "
             f"estado del servidor en el tick que el cliente aplicó"
@@ -333,12 +389,16 @@ class TestN5:
         """
         sano = _lazo_real(base="acuse", seed=33)
         degradado = _lazo_real(base="degradada", seed=33)
-        assert (
-            degradado["divergencia"] > sano["divergencia"] or degradado["ratio"] > sano["ratio"]
-        ), (
-            f"el brazo degradado es indistinguible del sano: divergencia "
-            f"{degradado['divergencia']} contra {sano['divergencia']}, ratio "
-            f"{degradado['ratio']:.4f} contra {sano['ratio']:.4f}"
+        # **Sin `or`.** La primera versión aceptaba «diverge más O gasta más
+        # bytes», y los bytes son justo el estadístico que N6 acaba de retirar
+        # por estar invertido: un criterio no puede aprobarse con la vara que la
+        # misma fase declara inválida. Se juzga por bytes **y se dice por qué**:
+        # el brazo degradado no diverge —usa una base válida, solo más vieja— así
+        # que lo único que empeora es lo que manda.
+        assert degradado["ratio"] > sano["ratio"], (
+            f"el brazo degradado es indistinguible del sano: ratio "
+            f"{degradado['ratio']:.4f} contra {sano['ratio']:.4f}. Sus divergencias "
+            f"son {degradado['divergencia']} y {sano['divergencia']}"
         )
 
 
@@ -423,6 +483,7 @@ class TestN7:
             medido = conjunto.pairs / CLIENTES
             desvio = medido / prediccion - 1.0
             entero = expected_views(NORMATIVE_RADIUS, NORMATIVE_DENSITY)
+            tolerancia = N7_TOLERANCIA_ESQUINA if esquina else N7_TOLERANCIA
             with capsys.disabled():
                 print(
                     f"\nN7/{nombre} - vistas medidas contra el disco RECORTADO\n"
@@ -430,11 +491,12 @@ class TestN7:
                     f"  prediccion (disco recortado): {prediccion:.1f}  "
                     f"-> desvio {desvio:+.2%}\n"
                     f"  el disco ENTERO predice {entero:.1f}: usarlo daria "
-                    f"{medido / entero - 1.0:+.2%} y suspenderia al codigo correcto"
+                    f"{medido / entero - 1.0:+.2%} y suspenderia al codigo correcto\n"
+                    f"  banda: +-{tolerancia:.0%} (derivada de la sigma medida en 30 semillas)"
                 )
-            assert abs(desvio) <= N7_TOLERANCIA, (
+            assert abs(desvio) <= tolerancia, (
                 f"{nombre}: la media se desvía {desvio:+.2%} de la predicción "
-                f"corregida por el borde"
+                f"corregida por el borde, con una banda de ±{tolerancia:.0%}"
             )
 
     def test_los_tres_sabotajes_suspenden_en_el_filo(self, capsys) -> None:

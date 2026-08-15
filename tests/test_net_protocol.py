@@ -58,16 +58,30 @@ class TestSecuencia:
         assert not (0 > 65535), "si esto fallara, el sabotaje no separaría"
 
     def test_el_horizonte_del_u16_esta_medido(self, capsys) -> None:
-        """54,6 minutos a 20 Hz no es un caso exótico: es la segunda hora."""
-        vuelta_s = SEQUENCE_SPACE / 20.0
+        """**La cuenta va en DATAGRAMAS, no en ticks**, y ese factor lo corrigió
+        la revisión adversarial de la Fase 14.
+
+        A un datagrama por tick el vuelco son 54,6 minutos y se lee como «la
+        segunda hora». Pero el estado de un cliente a la población normativa son
+        **diez fragmentos por tick**, así que llega en **5,5 minutos**: no es un
+        caso exótico de partida larga, es el primer combate.
+        """
+        fragmentos_por_tick = 10  # §3 de la Fase 14, medido con el codificador real
+        vuelta_ingenua_s = SEQUENCE_SPACE / 20.0
+        vuelta_real_s = SEQUENCE_SPACE / (20.0 * fragmentos_por_tick)
         with capsys.disabled():
             print(
-                f"\n46/secuencia - el u16 da la vuelta a los {SEQUENCE_SPACE:,} paquetes\n"
-                f"  a 20 Hz: {vuelta_s / 60:.1f} minutos de partida\n"
+                f"\n46/secuencia - el u16 da la vuelta a los {SEQUENCE_SPACE:,} DATAGRAMAS\n"
+                f"  suponiendo 1 datagrama/tick: {vuelta_ingenua_s / 60:.1f} min\n"
+                f"  con los {fragmentos_por_tick} fragmentos/tick normativos: "
+                f"{vuelta_real_s / 60:.1f} min  <- el numero que vale\n"
                 f"  ventana de descarte del sabotaje: "
-                f"{SEQUENCE_SPACE / 2 / 20.0 / 60:.1f} minutos"
+                f"{SEQUENCE_SPACE / 2 / (20.0 * fragmentos_por_tick) / 60:.1f} minutos"
             )
-        assert 3000 < vuelta_s < 3500
+        assert vuelta_real_s < 400.0, (
+            "el vuelco se ha vuelto lejano: si eso pasa es que la poblacion "
+            "normativa cambio, y hay que rehacer la cuenta"
+        )
 
     @pytest.mark.parametrize("base", [0, 100, 32000, 65000, 65535])
     def test_la_distancia_va_con_signo_y_da_la_vuelta(self, base: int) -> None:

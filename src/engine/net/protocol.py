@@ -7,9 +7,12 @@ separado de la frontera L0 (`engine.net.udp`).
 
 ## Los números de secuencia son de 16 bits, y eso tiene una trampa
 
-Un `u16` da la vuelta a los **65.536 paquetes**. A los 20 Hz del tick del
-servidor eso son **54,6 minutos** de partida: no es un caso exótico, es la
-segunda hora de juego.
+Un `u16` da la vuelta a los **65.536 datagramas**, y la cuenta que importa es en
+DATAGRAMAS y no en ticks — la revisión adversarial de la Fase 14 corrigió aquí un
+factor 9. A 20 Hz y **un** datagrama por tick serían 54,6 minutos; con la
+población normativa de la fase el estado de un cliente son **10 fragmentos por
+tick**, así que el vuelco llega en **5,5 minutos** de partida. No es la segunda
+hora: es el primer combate.
 
 Y cuando da la vuelta, comparar con `>` a secas dice que el paquete 0 es más
 viejo que el 65.535. Un receptor que ordene así **descarta todo lo que llegue
@@ -100,9 +103,10 @@ def sequence_newer(a: int, b: int) -> bool:
     """¿Es `a` más reciente que `b`, en aritmética de 16 bits circular?
 
     **El sabotaje declarado es comparar con `>` a secas.** Con `u16`, al dar la
-    vuelta a los 65.536 paquetes —54,6 minutos a 20 Hz— el 0 parece más viejo
-    que el 65.535 y el receptor descarta todo durante los siguientes 32.768
-    paquetes. La partida se congela sola en la segunda hora, sin error.
+    vuelta a los 65.536 datagramas —**5,5 minutos** a 20 Hz y diez fragmentos por
+    tick, no los 54,6 que salen suponiendo un datagrama por tick— el 0 parece más
+    viejo que el 65.535 y el receptor descarta todo durante los siguientes 32.768
+    datagramas. La partida se congela sola, sin error.
     """
     a &= SEQUENCE_SPACE - 1
     b &= SEQUENCE_SPACE - 1
@@ -187,8 +191,21 @@ def acked_sequences(header: Header) -> list[int]:
     destructivos sobrevivían al banco de producto.
 
     Sacarla aquí permite que el servidor (51) pregunte **qué datagramas suyos
-    llegaron**, que es de donde deriva la base del delta sin creerse ningún
-    número escrito por el cliente.
+    llegaron**, que es de donde deriva la base del delta en vez de leer un tick
+    del *contenido* que escribe el cliente.
+
+    ## Lo que esto NO es, y la revisión adversarial lo midió
+
+    **No es autenticación.** `ack` y `ack_bits` viajan en la cabecera y los
+    escribe el cliente igual que escribía el tick: un cliente que acuse
+    datagramas que no recibió consigue exactamente lo mismo que antes. Lo que el
+    51 quita es el camino *por la carga*; el camino *por la cabecera* sigue
+    abierto y solo lo cierra un testigo no predecible —un nonce o un MAC
+    truncado— que esta fase **no** implementa.
+
+    Medido: sin atacante ninguno, basta con que el `write` del juego falle una
+    vez para que el cliente diverja **21 de 300 ticks** con un peor error de
+    **1,165005 m**, y siga vivo 36 ticks después en 4 de 5 semillas.
     """
     if not header.acks_anything:
         return []
@@ -387,7 +404,7 @@ class Connection:
         # depende de lo RECIBIDO, que no cambia mientras mandamos: dentro del
         # bucle se recalculaba idéntico una vez por fragmento. A los parámetros
         # normativos de la Fase 14 son 10 fragmentos por cliente y 50 clientes,
-        # o sea 477 datagramas por tick × 32 iteraciones = **15.264 recorridos
+        # o sea **500 datagramas por tick × 32 iteraciones = 16.000 recorridos
         # de lo mismo**. Medido por el panel: el envío queda en **0,376×
         # [0,203..0,476]** solo con izarlo.
         acks = self.ack_bits()

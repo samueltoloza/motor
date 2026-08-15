@@ -11,8 +11,21 @@ cliente** (`acked_tick_of`). Dos consecuencias, las dos medidas:
   servidor + delta (medido por `benchmarks/m54_mutantes_red.py`).
 
 Ahora el servidor anota qué secuencias llevan el estado de cada tick y deriva la
-base **de qué datagramas suyos le acusaron**. El cliente ya no nombra ningún
-tick que el servidor se crea.
+base **de qué datagramas suyos le acusaron**, en vez de leer un tick del
+contenido que escribe el cliente.
+
+## Y lo que esto NO es, que la revisión adversarial midió
+
+**No es autenticación, y la primera versión de este módulo lo afirmaba.** `ack` y
+`ack_bits` viajan en la cabecera y los escribe el cliente igual que escribía el
+tick: quien acuse datagramas que no recibió consigue lo mismo que antes. El 51
+cierra el camino *por la carga*; el camino *por la cabecera* solo lo cierra un
+testigo no predecible —nonce o MAC truncado— que esta fase **no** implementa.
+
+Y no hace falta un atacante: basta con que el `write` del juego falle una vez.
+Medido: **21 de 300 ticks divergentes**, peor error **1,165005 m**, y la sesión
+sigue viva 36 ticks después en 4 de 5 semillas. Va como deuda declarada del
+informe, no como propiedad del subsistema.
 
 ## Lo que el 51 NO compra, y hay que decirlo
 
@@ -44,15 +57,19 @@ import numpy as np
 
 from engine.net import Connection, DeltaEncoder, FieldSpec, LocalLink, Server, WireSchema
 from engine.net.client import ACK_SIZE, acked_tick_of
+from engine.net.protocol import MAX_FRAGMENT_PAYLOAD, MAX_FRAGMENTS
 
 ESQUEMA = WireSchema([FieldSpec("pos", "float32", width=3), FieldSpec("accion", "uint8")])
 
 ENTIDADES = 300
-#: Fracción que se mueve por tick. **Baja a propósito**: con todo moviéndose el
-#: delta no compensa nunca y la vuelta atrás manda la foto, así que los dos
-#: brazos darían lo mismo y el banco no separaría nada. El régimen que distingue
-#: autoridad de ausencia de autoridad es aquel en que el delta SÍ vale.
-FRACCION_MOVIL = 0.1
+#: Fracción que cambia por tick. **Es el parámetro normativo del §3 y no una
+#: elección del banco**, y esa distinción costó un hallazgo de la revisión
+#: adversarial: la primera versión medía a 0,10 «para que el delta valiera», y a
+#: 0,10 el cociente sale 7,09× mientras que en el régimen normativo sale 1,373×.
+#: Publicar el 7,09 era elegir la escena por su resultado, que es exactamente la
+#: regla 7 de la Constitución —la escena es parte del criterio— incumplida por
+#: quien la estaba citando.
+FRACCION_MOVIL = 0.717
 
 
 def _mundo(seed: int):
@@ -394,42 +411,153 @@ class TestN4:
         assert con_51 < con_13, (
             f"el 51 no defiende: {con_51:,} B contra {con_13:,} B del camino que se cree al cliente"
         )
-        # **Las fotos completas NO separan aquí, y es un resultado.** Ver el test
-        # siguiente: son 1 y 1.
+        assert fotos_51 < fotos_13, (
+            f"las fotos no separan: {fotos_51} contra {fotos_13}. En el régimen "
+            f"normativo tienen que separar, y si dejan de hacerlo hay que mirar la "
+            f"escena antes que el código"
+        )
 
-    def test_ni_los_fallbacks_ni_las_fotos_sirven_de_vigilante(self, capsys) -> None:
-        """**Una corrección medida al panel, y va contra mi propio diseño v2.**
+    def test_el_vigilante_es_la_fraccion_de_fotos(self, capsys) -> None:
+        """**El vigilante del diseño v2, restituido, y por qué se cayó.**
 
-        El diseño v1 vigilaba `fallbacks == 0`. El panel lo derribó con dos
-        números —a la latencia normativa está en rojo de partida (mediana 151 de
-        15.000 pares), y `fallbacks` **se mueve en dirección contraria al daño**,
-        cae 720× mientras la fracción de fotos sube 7 puntos— y propuso cambiar
-        el vigilante a «fracción de paquetes que salen como foto completa». El §6
-        de la v2 lo recogió.
+        El diseño v1 vigilaba `fallbacks == 0`. El panel lo derribó midiendo que
+        a la latencia normativa está en rojo de partida —mediana 151 de 15.000
+        pares— y que `fallbacks` **se mueve en dirección contraria al daño**: cae
+        720× mientras la fracción de fotos sube 7 puntos. Propuso vigilar «qué
+        fracción de los paquetes sale como foto completa», y el §6 de la v2 lo
+        recogió.
 
-        **Ejecutado sobre el producto, ese vigilante tampoco separa**: el brazo
-        saboteado y el sano dan la misma cuenta de fotos, porque un delta contra
-        una base de sesenta ticks pesa casi lo que la foto pero **no llega a
-        pasarse**, así que la vuelta atrás no salta ni una vez.
+        **Entonces yo escribí que ese vigilante tampoco separaba, y me equivoqué
+        de escena.** Lo medí con el 10 % de las entidades moviéndose, y a esa
+        fracción el delta contra una base vieja pesa casi lo que la foto pero no
+        llega a pasarse, así que la vuelta atrás no salta y las fotos empatan.
+        Con la fracción normativa del §3 —**71,7 %**— separan de sobra.
 
-        Lo que separa —7,09×— son **los bytes**, que es lo que el ataque mueve.
-        Un contador de sucesos no puede vigilar un daño continuo.
+        Es la regla 7 de la Constitución, *la escena es parte del criterio*,
+        incumplida por quien la estaba citando: elegí el régimen en el que mi
+        conclusión era cierta. Lo destapó la revisión adversarial barriendo la
+        fracción, y el barrido va aquí para que no vuelva a pasar.
         """
         b51, fotos_51 = self._corrida(base_del_cliente=False)
         b13, fotos_13 = self._corrida(base_del_cliente=True)
         with capsys.disabled():
             print(
-                f"\nN4/vigilante - que estadistico separa de verdad, {self.TICKS} ticks\n"
+                f"\nN4/vigilante - fraccion normativa {FRACCION_MOVIL:.1%}, "
+                f"{self.TICKS} ticks\n"
                 f"  fotos completas: sabotaje {fotos_13} · con el 51 {fotos_51}"
-                f"  -> NO SEPARA\n"
+                f"  -> SEPARAN {fotos_13 / max(fotos_51, 1):.0f}x\n"
                 f"  bytes por tick:  sabotaje {b13 / self.TICKS:,.0f} B · "
-                f"con el 51 {b51 / self.TICKS:,.0f} B  -> {b13 / b51:.2f}x"
+                f"con el 51 {b51 / self.TICKS:,.0f} B  -> {b13 / b51:.2f}x\n"
+                f"  a fraccion 0,10 —fuera de la normativa— las fotos empatan (1 y 1)\n"
+                f"  y los bytes dan 7,09x: el numero que publique eligiendo la escena"
             )
-        assert fotos_13 == fotos_51, (
-            "las fotos separan en este escenario: si eso pasa, el vigilante del "
-            "diseño v2 vale y hay que volver a ponerlo"
+        assert fotos_13 > fotos_51, "el vigilante de fotos no separa en el régimen normativo"
+        assert b13 > b51, "los bytes tampoco separan: N4 se quedaría sin vigilante"
+
+
+class TestElEnvioEstaAislado:
+    """ACU-3 y ACU-4 de la revisión adversarial: **la salida no estaba aislada.**
+
+    La entrada sí lo estaba —`_on_datagram` envuelve desde la Fase 13— y por eso
+    el defecto se leía como cerrado. Pero un `state_for` que lanza, o un paquete
+    que no cabe en el tope de fragmentación, subía por `step_once` y **congelaba
+    `self.tick` mientras `self._step(dt)` seguía avanzando el mundo**.
+
+    Lo medido por la revisión: **197 de 200 llamadas a `step_once` lanzan**, el
+    reloj clavado en el tick 3 con el mundo 200 pasos por delante, **197
+    datagramas etiquetados con el mismo tick y estados distintos**, dos sesiones
+    vivas y cero caducadas —`_drop_silent` no llega a correr—, y `acked_tick`
+    en `None` para siempre. Cinco de cinco repeticiones idénticas.
+    """
+
+    @staticmethod
+    def _servidor_que_revienta(cuando):
+        link = LocalLink()
+        rng, estado = _mundo(31)
+        llamadas = {"n": 0}
+
+        def state_for(session, tick):
+            llamadas["n"] += 1
+            if cuando(session, tick):
+                raise RuntimeError("este cliente no se puede servir")
+            return b"x" * 64
+
+        srv = Server(object(), step=lambda _dt: None, link=link, state_for=state_for)
+        _ClienteMentiroso(link, srv.address, "malo")
+        _ClienteMentiroso(link, srv.address, "bueno")
+        for quien in ("malo", "bueno"):
+            for d in Connection().send(b"hola"):
+                link.send(quien, srv.address, d, tick=0)
+        srv.step_once()  # abre las dos sesiones
+        del rng, estado
+        return link, srv, llamadas
+
+    def test_un_cliente_que_no_se_puede_servir_no_para_el_reloj(self, capsys) -> None:
+        """**El corruptor**: el tick tiene que avanzar aunque una sesión falle."""
+        _link, srv, _ = self._servidor_que_revienta(lambda s, _t: s.address == "malo")
+        antes = srv.tick
+        for _ in range(20):
+            srv.step_once()
+        with capsys.disabled():
+            print(
+                f"\n51/aislamiento - una sesion de dos lanza al producir\n"
+                f"  ticks corridos: {srv.tick - antes} de 20\n"
+                f"  fallos de envio contados: {srv.send_errors}\n"
+                f"  sesiones vivas: {len(srv.sessions)}"
+            )
+        assert srv.tick - antes == 20, (
+            f"el reloj avanzó {srv.tick - antes} de 20 ticks: una sesión que falla "
+            f"está parando el servidor entero"
         )
-        assert b13 / b51 > 2.0, "los bytes tampoco separan: N4 se queda sin vigilante"
+        # **No son 20 sino `max_send_failures`, y eso es lo correcto**: a los diez
+        # fallos seguidos la sesión se da de baja y deja de intentarlo. Un banco
+        # que exigiera 20 estaría pidiendo que la sesión fuera inmortal.
+        assert srv.send_errors == srv.max_send_failures, (
+            f"{srv.send_errors} fallos contados con un tope de {srv.max_send_failures}: "
+            f"si no se publican, un cliente que no recibe nada es indistinguible de "
+            f"uno servido"
+        )
+
+    def test_la_sesion_que_falla_siempre_acaba_dandose_de_baja(self) -> None:
+        """Sin esto la sesión es **inmortal**: sigue mandando —así que nunca
+        caduca por silencio— y gasta una excepción por tick para siempre."""
+        _link, srv, _ = self._servidor_que_revienta(lambda s, _t: s.address == "malo")
+        for _ in range(srv.max_send_failures + 2):
+            srv.step_once()
+        vivas = {s.address for s in srv.sessions}
+        assert "malo" not in vivas, (
+            f"la sesión que falla sigue viva tras {srv.max_send_failures + 2} ticks"
+        )
+        assert "bueno" in vivas, "se llevó por delante a la sesión que sí funcionaba"
+
+    def test_una_foto_que_no_cabe_en_los_fragmentos_no_tira_el_tick(self, capsys) -> None:
+        """**ACU-4.** El tope son 255 fragmentos × 1.182 B = 301.410 B, o sea
+        **17.731 entidades** con los 17 B/entidad de los propios bancos — por
+        debajo de las **20.000** que el §3 declara normativas. Con la escala de
+        la fase, la foto completa de un cliente que lo ve todo **no cabe**.
+        """
+        link = LocalLink()
+        enorme = b"y" * (MAX_FRAGMENTS * MAX_FRAGMENT_PAYLOAD + 1)
+
+        def state_for(_session, _tick):
+            return enorme
+
+        srv = Server(object(), step=lambda _dt: None, link=link, state_for=state_for)
+        _ClienteMentiroso(link, srv.address, "cli")
+        for d in Connection().send(b"hola"):
+            link.send("cli", srv.address, d, tick=0)
+        srv.step_once()
+        antes = srv.tick
+        for _ in range(5):
+            srv.step_once()
+        with capsys.disabled():
+            print(
+                f"\n51/tope de fragmentacion - carga de {len(enorme):,} B "
+                f"(tope {MAX_FRAGMENTS * MAX_FRAGMENT_PAYLOAD:,} B)\n"
+                f"  ticks corridos: {srv.tick - antes} de 5 · fallos {srv.send_errors}"
+            )
+        assert srv.tick - antes == 5, "un paquete que no cabe paró el tick"
+        assert srv.send_errors >= 5
 
 
 class TestElConsumidorExiste:
