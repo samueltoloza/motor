@@ -300,32 +300,58 @@ class TestC14:
         assert p50 <= self.UMBRAL_MS, f"p50 global {p50:.4f} ms (mejor bloque {mejor:.4f})"
 
     def test_el_sabotaje_es_muestrear_a_todos(self, capsys) -> None:
-        """**B7, replicado.** Es el camino que el diseño daba por imposible, y
-        lo es: no cabe ni en el presupuesto de la simulación entera."""
-        hm, pos, _ = self._escena()
+        """**B7, replicado.** Es el camino que el diseno daba por imposible.
+
+        **Cociente PAREADO, no un absoluto en milisegundos.** La guarda anterior
+        comparaba `np.median(t)` contra `UMBRAL_MS * 2` y **fallo dos veces en el
+        CI de la Fase 15 con el arbol intacto**, mientras aislada pasaba 3 de 3
+        (2,36 / 3,23 / 2,43 ms): la maquina estaba rapida y el sabotaje «cabia».
+        Su propio comentario ya decia que el coste varia «entre 1,82 y 6,53 ms en
+        esta misma sesion», o sea que se sabia fragil cuando se escribio.
+
+        Es una de las cuatro puertas por absoluto que el panel de la Fase 15
+        destapo, y la unica que se arregla ahi. Lo que el criterio afirma no es
+        «el sabotaje tarda X»: es **«el sabotaje cuesta mucho mas que el camino
+        correcto»**, y eso es un cociente. Los dos brazos se miden alternando con
+        el orden invertido intra-par (Constitucion §4.2), asi que la deriva se
+        cancela en vez de decidir el veredicto.
+        """
+        hm, pos, _vel = self._escena()
         x, z = pos[:, 0], pos[:, 1]
+        cache = HeightCache(hm, self.AGENTES)
         for _ in range(3):
             hm.sample(x, z)
-        t = []
-        for _ in range(40):
-            t0 = time.perf_counter()
-            hm.sample(x, z)
-            t.append((time.perf_counter() - t0) * 1e3)
-        t = np.array(t)
+            cache.update(x, z)
+
+        saboteo, correcto = [], []
+        for ronda in range(20):
+            if ronda % 2 == 0:
+                t0 = time.perf_counter()
+                hm.sample(x, z)
+                saboteo.append((time.perf_counter() - t0) * 1e3)
+                t0 = time.perf_counter()
+                cache.update(x, z)
+                correcto.append((time.perf_counter() - t0) * 1e3)
+            else:
+                t0 = time.perf_counter()
+                cache.update(x, z)
+                correcto.append((time.perf_counter() - t0) * 1e3)
+                t0 = time.perf_counter()
+                hm.sample(x, z)
+                saboteo.append((time.perf_counter() - t0) * 1e3)
+        por_ronda = [s / c for s, c in zip(saboteo, correcto, strict=True)]
+        razon = float(np.median(por_ronda))
         with capsys.disabled():
             print(
                 f"\nC14/sabotaje - muestrear los {self.AGENTES} cada frame\n"
-                f"  p50 {np.median(t):.4f} ms · p99 {np.percentile(t, 99):.4f} · "
-                f"max {t.max():.4f}\n"
-                f"  presupuesto de simulacion entero (3 ms) -> "
-                f"{np.median(t) / 3.0:.0%}"
+                f"  SABOTAJE (todos):    p50 {np.median(saboteo):.4f} ms\n"
+                f"  CORRECTO (cadencia): p50 {np.median(correcto):.4f} ms\n"
+                f"  razon pareada: {razon:.2f}x   (umbral 2,0x)\n"
+                f"  banda por ronda [{min(por_ronda):.2f} .. {max(por_ronda):.2f}]"
             )
-        # El umbral de esta guarda es **2×** y no 4×: el coste de muestrear a
-        # todos varía mucho con el estado de la caché de la máquina —medido
-        # entre 1,82 y 6,53 ms en esta misma sesión—, y una guarda calibrada al
-        # mejor caso convertiría la propia variabilidad en un fallo de test.
-        # Con 2× la afirmación sigue siendo la que importa: no cabe.
-        assert np.median(t) > self.UMBRAL_MS * 2.0, "el sabotaje cabría: C14 no arbitraría"
+        assert razon > 2.0, (
+            f"el sabotaje solo cuesta {razon:.2f}x lo que el camino correcto: C14 no arbitraria"
+        )
 
     def test_la_cache_da_la_misma_altura_que_el_muestreo_directo(self) -> None:
         """El control sin el que C14 lo pasaría una caché que no muestrea nada.

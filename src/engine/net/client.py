@@ -59,6 +59,8 @@ class ClientStats:
     #: Paquetes que llegaron y **no** se pudieron aplicar. Si esto crece, el
     #: cliente está mirando en vez de siguiendo.
     unusable: int = 0
+    #: Saludos del servidor: traen la sesión y ningún estado (58).
+    handshakes: int = 0
     #: Paquetes descartados por venir de un tick que ya se aplicó. Reordenación y
     #: duplicados son legales en UDP, así que esto no es un error: lo que sería
     #: un error es aplicarlos, porque el mundo retrocedería.
@@ -129,7 +131,18 @@ class Client:
         self.stats.received += 1
         self.stats.bytes_received += len(datagram)
         try:
-            _header, message = self.connection.receive(datagram)
+            header, message = self.connection.receive(datagram)
+            # **La sesión la emite el servidor y el cliente la repite** (58). Sin
+            # esto, sus datagramas llegan sin `connection_id` y el servidor los
+            # trata como un saludo nuevo.
+            #
+            # **Y solo se adopta UNA vez.** Un tercero que conozca la dirección
+            # manda un saludo, el servidor le contesta con una sesión nueva **a
+            # esa dirección**, y un cliente que adoptara lo último que le llega
+            # cambiaría de sesión sin enterarse: perdería su base y su estado. El
+            # test de N4 lo cazó nada más escribirlo.
+            if header.connection_id and not self.connection.connection_id:
+                self.connection.connection_id = header.connection_id
         except Exception:
             # Un datagrama corrupto no puede tirar al cliente: se descarta y la
             # sesión sigue. Lo mismo que hace el servidor con la basura que
@@ -138,6 +151,13 @@ class Client:
             return
         if message is None:
             return  # era un fragmento y faltan trozos
+        if not message:
+            # **El saludo del servidor** (58): trae el `connection_id` y nada
+            # más. No es estado, así que no cuenta como paquete inservible —
+            # contarlo haría que `unusable` empezara en 1 en toda sesión y el
+            # contador dejaría de significar «algo va mal».
+            self.stats.handshakes += 1
+            return
         try:
             packet = self.schema.unpack(message)
         except Exception:
@@ -145,6 +165,10 @@ class Client:
             return
         try:
             self._apply(packet)
+            # **La ficha se devuelve solo si el tick se APLICÓ** (58). Es lo que
+            # la hace prueba de recepción: un tick a medias no llega aquí, y uno
+            # que no se recibió no tiene ficha que devolver.
+            self.connection.outgoing_token = header.token
         except Exception:
             # **El cliente no puede matar al servidor.** `_on_datagram` lo llama
             # el enlace desde dentro del `pump` del tick, así que una excepción

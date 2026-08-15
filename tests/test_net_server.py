@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from engine.ecs import World, component, f32
-from engine.net import DEFAULT_TICK_RATE, LocalLink, Server
+from engine.net import DEFAULT_TICK_RATE, Header, LocalLink, Server
 from engine.net.protocol import Connection
 from engine.serial import ScratchArena
 from engine.serial.scratch import ModuleScratch, clear_registry
@@ -103,7 +103,16 @@ class TestSesiones:
         llega."""
         recibidos: list[bytes] = []
         conn = Connection()
-        link.bind(nombre, lambda _src, d: recibidos.append(d))
+
+        def entra(_src, d):
+            # **Repite el `connection_id` que le emitió el servidor** (58). Sin
+            # esto cada datagrama suyo llega sin sesión y abre una nueva.
+            recibidos.append(d)
+            cabecera, _ = Header.unpack(d)
+            if cabecera.connection_id and not conn.connection_id:
+                conn.connection_id = cabecera.connection_id
+
+        link.bind(nombre, entra)
         for datagram in conn.send(b"hola"):
             link.send(nombre, srv.address, datagram, tick=srv.tick)
         return conn, recibidos
@@ -154,6 +163,10 @@ class TestSesiones:
         """Lanzar aquí convertiría a cualquiera con un puerto abierto en alguien
         que puede parar el servidor mandando basura."""
         m, link, srv = _servidor()
+        # Primero una sesión de verdad, y luego la basura: desde el 58 un
+        # datagrama que no se puede ni descabezar **no abre sesión**, así que sin
+        # el cliente bueno delante este test comprobaría 0 == 1.
+        self._cliente(link, "bueno", srv)
         link.bind("malo", lambda _s, _d: None)
         link.send("malo", srv.address, b"esto no es un paquete", tick=0)
         srv.step_once()

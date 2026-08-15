@@ -69,8 +69,21 @@ ACK_WINDOW = 32
 #: Carga útil máxima por datagrama, cabecera incluida. Ver la cabecera.
 MTU = 1200
 
-#: `protocol_id, sequence, ack, ack_bits, channel, flags`.
-HEADER = struct.Struct("<IHHIBB")
+#: `protocol_id, sequence, ack, ack_bits, channel, flags, connection_id, token`.
+#:
+#: **Los dos últimos campos son del subsistema 58** y cuestan 12 B por datagrama:
+#:
+#: - `connection_id` (8 B) identifica la sesión. Sin él la sesión se indexa por
+#:   la dirección de origen, que nadie autentica: un tercero que la conozca entra
+#:   en la sesión de una víctima y la deja muda **27,31 minutos** con un solo
+#:   datagrama de secuencia alta.
+#: - `token` (4 B) es la **ficha del tick**: el servidor manda una distinta con
+#:   cada tick y el cliente la devuelve. Lo que no recibiste no lo puedes
+#:   producir, y eso es lo único que hace verdad la autoridad que el 51 decía
+#:   tener. `ack` y `ack_bits` los escribe el cliente, así que puede reclamar
+#:   ticks que no le llegaron: medido, **300 de 300** falsificaciones aceptadas y
+#:   `acked_tick` en 65.535 con **cero** ticks recibidos.
+HEADER = struct.Struct("<IHHIBBQI")
 #: Bloque extra cuando el paquete es un fragmento: `id, índice, total`.
 FRAGMENT = struct.Struct("<HBB")
 
@@ -128,6 +141,12 @@ class Header:
     ack_bits: int
     channel: int = 0
     flags: int = 0
+    #: La sesión a la que pertenece este datagrama (58). 0 mientras el servidor
+    #: no ha emitido ninguna: el saludo lo lleva a 0 y la respuesta trae la suya.
+    connection_id: int = 0
+    #: La ficha del tick (58). De ida, la que el servidor emite; de vuelta, la
+    #: del último tick que el cliente **aplicó**.
+    token: int = 0
     fragment_id: int = 0
     fragment_index: int = 0
     fragment_count: int = 1
@@ -149,6 +168,8 @@ class Header:
             self.ack_bits & 0xFFFFFFFF,
             self.channel & 0xFF,
             self.flags & 0xFF,
+            self.connection_id & 0xFFFFFFFFFFFFFFFF,
+            self.token & 0xFFFFFFFF,
         )
         if not self.fragmented:
             return base
@@ -161,14 +182,22 @@ class Header:
         """Devuelve `(cabecera, carga)`. Lanza si no es de este protocolo."""
         if len(data) < HEADER.size:
             raise ProtocolError(f"{len(data)} B no llegan ni a la cabecera de {HEADER.size}")
-        magic, sequence, ack, ack_bits, channel, flags = HEADER.unpack_from(data, 0)
+        magic, sequence, ack, ack_bits, channel, flags, conn, token = HEADER.unpack_from(data, 0)
         if magic != PROTOCOL_ID:
             raise ProtocolError(
                 f"protocol_id {magic:#010x} no es {PROTOCOL_ID:#010x}: un puerto UDP "
                 f"recibe lo que sea, y sin esta comprobación el primer byte de basura "
                 f"se leería como una secuencia"
             )
-        header = cls(sequence=sequence, ack=ack, ack_bits=ack_bits, channel=channel, flags=flags)
+        header = cls(
+            sequence=sequence,
+            ack=ack,
+            ack_bits=ack_bits,
+            channel=channel,
+            flags=flags,
+            connection_id=conn,
+            token=token,
+        )
         offset = HEADER.size
         if header.fragmented:
             if len(data) < offset + FRAGMENT.size:
@@ -363,7 +392,9 @@ class Connection:
         "_acked",
         "_next_fragment_id",
         "_received",
+        "connection_id",
         "local_sequence",
+        "outgoing_token",
         "reassembler",
         "received_count",
         "remote_sequence",
@@ -381,6 +412,13 @@ class Connection:
         #: Secuencias propias que el otro extremo ha acusado.
         self._acked: set[int] = set()
         self._next_fragment_id = 0
+        #: La sesión (58). El servidor la emite; el cliente la copia de lo que
+        #: le llega y la repite en todo lo que manda.
+        self.connection_id = 0
+        #: Lo que este extremo pone en el campo `token` de lo que manda. En el
+        #: servidor, la ficha del tick que está enviando; en el cliente, la del
+        #: último tick que **aplicó**.
+        self.outgoing_token = 0
         self.reassembler = Reassembler()
 
     # -- salida ------------------------------------------------------------
@@ -413,6 +451,8 @@ class Connection:
                 sequence=self.local_sequence,
                 ack=self.remote_sequence,
                 ack_bits=acks,
+                connection_id=self.connection_id,
+                token=self.outgoing_token,
                 channel=channel,
                 flags=base_flags | (FLAG_FRAGMENT if count > 1 else 0),
                 fragment_id=fid,

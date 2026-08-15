@@ -41,6 +41,7 @@ publica** en vez de acumularse en silencio.
 
 from __future__ import annotations
 
+import secrets
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -48,7 +49,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from engine.net.identity import NetIdRegistry
-from engine.net.protocol import Connection, acked_sequences, sequence_newer
+from engine.net.protocol import Connection, Header, acked_sequences, sequence_newer
 from engine.serial.arena import ScratchArena
 
 #: Ticks por segundo del servidor. 20 Hz es lo que la fase declara.
@@ -110,6 +111,14 @@ class Session:
     #: **El tick base que el servidor SABE que este cliente tiene entero** (51).
     #: No lo escribe el cliente: sale de qué datagramas propios le acusaron.
     acked_tick: int | None = None
+    #: **La sesión, emitida por el servidor** (58). Ocho bytes aleatorios: el
+    #: `source` del datagrama no autentica nada y un tercero que conozca la
+    #: dirección de la víctima entra en su sesión.
+    connection_id: int = 0
+    #: `ficha -> tick`. La ficha va en la cabecera de lo que se manda y el
+    #: cliente la devuelve cuando **aplica** ese tick. Lo que no recibió no lo
+    #: puede producir, y eso es lo que hace verdad la autoridad del 51.
+    tick_of_token: dict[int, int] = field(default_factory=dict)
     #: `secuencia -> tick` de lo mandado y aún sin confirmar.
     tick_of_sequence: dict[int, int] = field(default_factory=dict)
     #: Ticks seguidos en los que producir o enviar su estado ha fallado. Se
@@ -170,6 +179,7 @@ class Server:
     __slots__ = (
         "_accumulator",
         "_arena",
+        "_by_id",
         "_entities",
         "_last_report",
         "_link",
@@ -227,6 +237,9 @@ class Server:
         self._state_for = state_for or (lambda _s, _t: b"")
         self._entities = entities or (lambda: ())
         self._sessions: dict[object, Session] = {}
+        #: `connection_id -> sesión`. Es el índice de verdad (58); el de
+        #: dirección se conserva para poder contestar y para las consultas.
+        self._by_id: dict[int, Session] = {}
         self._accumulator = 0.0
         self._last_report: TickReport | None = None
         # Siempre, aunque haya un solo mundo: no cuesta nada y deja el camino
@@ -243,14 +256,24 @@ class Server:
 
     @property
     def sessions(self) -> tuple[Session, ...]:
-        return tuple(self._sessions.values())
+        # **El índice de verdad es `_by_id`** (58). El de dirección solo sirve
+        # para buscar, y ahí puede haber colisiones: dos clientes detrás del
+        # mismo NAT comparten dirección, y un tercero puede falsificarla. Si el
+        # bucle iterara por dirección, una colisión dejaría a una sesión sin
+        # servicio y sin caducar nunca.
+        return tuple(self._by_id.values())
 
     @property
     def last_report(self) -> TickReport | None:
         return self._last_report
 
     def session(self, address: object) -> Session | None:
+        """Busca por dirección. **Es una comodidad, no el índice**: ver
+        `sessions`. Con dos sesiones en la misma dirección devuelve la última."""
         return self._sessions.get(address)
+
+    def session_by_id(self, connection_id: int) -> Session | None:
+        return self._by_id.get(int(connection_id))
 
     # -- entrada -----------------------------------------------------------
 
@@ -258,10 +281,23 @@ class Server:
         """Lo llama el enlace. **Empuja, no se sondea**: el panel midió que
         copiar el `poll` de `engine.assets` cuesta 25 ms p50 de latencia
         añadida a 20 Hz sobre un suelo de 0,02 ms."""
-        session = self._sessions.get(source)
+        # **La sesión se busca por `connection_id`, no por dirección** (58). Un
+        # `source` no autentica nada: la revisión midió que un tercero que
+        # conozca la dirección de la víctima le manda un datagrama de secuencia
+        # alta y le deja **0 de 198** órdenes legítimas aceptadas, con 27,31
+        # minutos de recuperación en el peor caso.
+        try:
+            header, _ = Header.unpack(datagram)
+        except Exception:
+            return
+        session = self._by_id.get(header.connection_id) if header.connection_id else None
         if session is None:
-            session = Session(address=source)
-            self._sessions[source] = session
+            if header.connection_id:
+                # Trae una sesión que no existe: o caducó o se la inventó.
+                self.stale_datagrams += 1
+                return
+            session = self._abrir(source)
+        session.address = source  # puede cambiar de puerto; la sesión no
         session.last_seen = self.tick
         try:
             header, message = session.connection.receive(datagram)
@@ -288,6 +324,7 @@ class Server:
             # llegan sus mensajes. Descartarlo con el mensaje viejo perdería
             # confirmaciones que no volverían a repetirse.
             self._absorb_acks(session, header)
+            self._absorb_token(session, header)
         except Exception:
             # Un datagrama corrupto o de otro protocolo **no puede tirar el
             # tick**: se descarta y la sesión sigue. Lanzar aquí convertiría a
@@ -319,13 +356,13 @@ class Server:
     def step_once(self) -> TickReport:
         """Un tick completo: entrada, simulación, identidad, envío."""
         report = TickReport(tick=self.tick)
-        before = len(self._sessions)
+        before = len(self._by_id)
 
         # 1. La entrada, **antes de simular**. Una orden que llega en el tick T
         #    tiene que influir en el tick T; procesarla después la retrasa uno
         #    entero, y a 20 Hz eso son 50 ms que el jugador nota.
         self._link.pump(self.tick)
-        report.joined = len(self._sessions) - before
+        report.joined = len(self._by_id) - before
 
         # 2. La simulación, con el scratch de ESTE mundo puesto.
         t0 = time.perf_counter()
@@ -342,7 +379,7 @@ class Server:
         # 4. Producir y enviar, con los relojes separados: C4 se mide sobre
         #    estas partidas y el panel derribó al diseño v1 por dejar el envío
         #    fuera de la contabilidad.
-        for session in list(self._sessions.values()):
+        for session in list(self._by_id.values()):
             # **Aislado POR SESIÓN.** La entrada ya lo estaba —`_on_datagram`
             # envuelve— y la salida no, y la revisión adversarial midió lo que
             # eso cuesta: un `state_for` que lanza congela `self.tick` mientras
@@ -363,6 +400,11 @@ class Server:
                     session.send_failures = 0
                     continue
                 t0 = time.perf_counter()
+                # **Una ficha distinta por tick y por sesión.** Se emite antes de
+                # mandar y viaja en la cabecera de todos sus fragmentos.
+                token = secrets.randbits(32) or 1
+                session.tick_of_token[token] = self.tick
+                session.connection.outgoing_token = token
                 first_sequence = session.connection.local_sequence
                 for datagram in session.connection.send(payload):
                     self._link.send(self.address, session.address, datagram, tick=self.tick)
@@ -382,10 +424,53 @@ class Server:
                 report.send_errors += 1
 
         report.dropped = self._drop_silent()
-        report.clients = len(self._sessions)
+        report.clients = len(self._by_id)
         self.tick += 1
         self._last_report = report
         return report
+
+    # -- la sesion y la ficha (subsistema 58) ------------------------------
+
+    def _abrir(self, source: object) -> Session:
+        """Abre una sesión y le emite su `connection_id`.
+
+        **No predecible.** Un identificador secuencial o derivado de la
+        dirección no valdría: lo que impide entrar en la sesión ajena es que un
+        tercero no pueda adivinarlo.
+        """
+        session = Session(address=source, connection_id=secrets.randbits(64))
+        session.connection.connection_id = session.connection_id
+        self._sessions[source] = session
+        self._by_id[session.connection_id] = session
+        # **El saludo se contesta en el acto, aunque no haya estado que mandar.**
+        # El cliente no puede repetir un `connection_id` que nadie le ha dicho, y
+        # un servidor cuyo `state_for` devuelve vacío —un lobby, un tick sin
+        # cambios— dejaría a ese cliente abriendo una sesión nueva con cada
+        # datagrama. Medido antes de arreglarlo: 30 datagramas del mismo cliente
+        # abrían **10 sesiones**.
+        for datagram in session.connection.send(b""):
+            self._link.send(self.address, source, datagram, tick=self.tick)
+        return session
+
+    def _absorb_token(self, session: Session, header) -> None:
+        """La ficha que vuelve dice qué tick **aplicó** el cliente.
+
+        Es lo que el 51 no podía saber: `ack` y `ack_bits` los escribe el
+        cliente, así que puede reclamar ticks que no recibió —medido, 300 de 300
+        falsificaciones aceptadas—. La ficha no, porque no la tiene.
+
+        Y de paso resuelve lo que `protocol.py` no puede: una secuencia entra en
+        `_received` **antes de reensamblar**, así que un tick a medias contaba
+        como recibido. El cliente solo devuelve la ficha del tick que aplicó, y
+        aplicar exige el mensaje entero.
+        """
+        if not header.token:
+            return
+        tick = session.tick_of_token.get(int(header.token))
+        if tick is None:
+            return
+        if session.acked_tick is None or tick > session.acked_tick:
+            session.acked_tick = tick
 
     # -- el acuse cableado (subsistema 51) ---------------------------------
 
@@ -448,6 +533,9 @@ class Server:
         for oldest in sorted(session.missing_of_tick)[: -self.ack_horizon]:
             for seq in session.missing_of_tick.pop(oldest):
                 session.tick_of_sequence.pop(seq, None)
+        horizon = self.tick - self.ack_horizon
+        for token in [f for f, tk in session.tick_of_token.items() if tk < horizon]:
+            del session.tick_of_token[token]
 
     def _drop_silent(self) -> int:
         """Da de baja a los que callan **y a los que no se pueden servir**.
@@ -457,14 +545,19 @@ class Server:
         sigue mandando y nunca caducaría por silencio.
         """
         gone = [
-            address
-            for address, s in self._sessions.items()
+            s
+            for s in self._by_id.values()
             if self.tick - s.last_seen >= self.timeout_ticks
             or s.send_failures >= self.max_send_failures
         ]
-        for address in gone:
-            del self._sessions[address]
+        for s in gone:
+            self._by_id.pop(s.connection_id, None)
+            # Solo si el índice por dirección sigue apuntando a ESTA sesión: otra
+            # puede haberlo tomado, y borrarlo dejaría a la viva sin buscar.
+            if self._sessions.get(s.address) is s:
+                del self._sessions[s.address]
         return len(gone)
 
     def close(self) -> None:
         self._sessions.clear()
+        self._by_id.clear()

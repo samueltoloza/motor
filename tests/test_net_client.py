@@ -342,6 +342,12 @@ class TestCliente:
         veinte ticks y una foto completa de más."""
 
         link, srv, cli, _mundo, _estado, _enc = _montar()
+        # **Primero el saludo, y se bombea**: desde el 58 el cliente necesita el
+        # `connection_id` que el servidor le contesta, y sin él cada datagrama
+        # suyo abriría una sesión nueva en vez de volver a la misma.
+        for d in cli.connection.send(b"hola"):
+            link.send("cli", srv.address, d, tick=0)
+        link.pump(0)
         acuses: list[bytes] = []
         for t in range(3):
             for d in cli.connection.send(t.to_bytes(4, "little")):

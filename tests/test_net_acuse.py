@@ -122,7 +122,13 @@ class _ClienteMentiroso:
         link.bind(address, self._on_datagram)
 
     def _on_datagram(self, _origen, datagrama: bytes) -> None:
-        self.connection.receive(datagrama)
+        cabecera, mensaje = self.connection.receive(datagrama)
+        if cabecera.connection_id and not self.connection.connection_id:
+            self.connection.connection_id = cabecera.connection_id
+        # Devuelve la ficha solo cuando el mensaje llega ENTERO, como el cliente
+        # de verdad: la ficha es prueba de recepción, no de haber visto un trozo.
+        if mensaje is not None:
+            self.connection.outgoing_token = cabecera.token
 
     def ack(self, tick: int, *, relleno: int = 0) -> None:
         """`relleno` engorda la carga para que el acuse viaje **fragmentado**.
@@ -184,6 +190,11 @@ class TestLaBaseLaDiceElServidor:
         cli = _ClienteMentiroso(link, srv.address, "cli")
         for d in cli.connection.send(b"hola"):
             link.send("cli", srv.address, d, tick=0)
+
+        # **El saludo primero.** Desde el 58 el servidor contesta el saludo con
+        # un datagrama que solo trae la sesión; si la «pérdida» se comiera ése,
+        # el escenario mediría otra cosa.
+        link.pump(0)
 
         entero = cli._on_datagram
         tirar = {"cuantos": 1}

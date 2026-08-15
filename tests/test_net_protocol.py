@@ -29,7 +29,13 @@ from engine.net import (
     sequence_distance,
     sequence_newer,
 )
-from engine.net.protocol import MAX_FRAGMENTS, SEQUENCE_SPACE, Reassembler, fragment
+from engine.net.protocol import (
+    HEADER,
+    MAX_FRAGMENTS,
+    SEQUENCE_SPACE,
+    Reassembler,
+    fragment,
+)
 
 RAIZ = pathlib.Path(__file__).resolve().parents[1]
 PAQUETE = RAIZ / "src" / "engine" / "net"
@@ -105,7 +111,7 @@ class TestCabecera:
     def test_un_paquete_ajeno_se_rechaza(self) -> None:
         """Un puerto UDP recibe lo que sea. Sin esto, el primer byte de basura
         se leería como una secuencia y la conexión saltaría 40.000 paquetes."""
-        basura = (PROTOCOL_ID ^ 0xFFFF).to_bytes(4, "little") + bytes(20)
+        basura = (PROTOCOL_ID ^ 0xFFFF).to_bytes(4, "little") + bytes(HEADER.size)
         with pytest.raises(ProtocolError, match="protocol_id"):
             Header.unpack(basura)
 

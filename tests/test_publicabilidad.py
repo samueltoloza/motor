@@ -40,14 +40,6 @@ ABSOLUTOS_HEREDADOS = {
     "partida_ecs_3ms": "games/colonia — hoy False con sim a 30,2264 ms, 10,1x el umbral",
     "python_total_6ms": "games/colonia — mismo problema, otro umbral",
     "PRESUPUESTO_MS": "benchmarks/s13_cierre.py — decide el N sostenible del proyecto",
-    # **La cuarta la encontró el CI de esta misma fase**, no el panel: el
-    # sabotaje de C14 se compara contra `UMBRAL_MS * 2.0` en milisegundos, y en
-    # la corrida del 55 falló con el árbol intacto — el sabotaje «cabía» porque
-    # la máquina estaba rápida. Aislado da 2,36 / 3,23 / 2,43 ms y pasa 3 de 3.
-    # El propio comentario del test dice que el coste varía «entre 1,82 y 6,53 ms
-    # en esta misma sesión», o sea que la guarda se sabía frágil cuando se
-    # escribió.
-    "test_terrain::TestC14 sabotaje": "tests/test_terrain.py — absoluto en ms; falla por térmica",
 }
 
 
@@ -68,15 +60,16 @@ class TestN1:
         """No se arreglan aquí, pero **dejan de estar sin nombrar**.
 
         El diseño v1 afirmaba que ninguna puerta usaba absolutos y no había
-        mirado: quedan **cuatro** vivas. Una decide el N sostenible del proyecto
-        entero, y otra la encontró el CI de esta misma fase fallando con el árbol
-        intacto.
+        mirado. El panel destapó tres, y el CI de esta fase una cuarta —el
+        sabotaje de C14, que falló dos veces con el árbol intacto—. **Esa cuarta
+        se arregló**: pasó a cociente pareado y da 4,12–5,20× contra un umbral de
+        2,0. Quedan tres, y una decide el N sostenible del proyecto entero.
         """
         with capsys.disabled():
             print("\nN1 - puertas por absoluto que la Fase 15 NO arregla:")
             for clave, donde in sorted(ABSOLUTOS_HEREDADOS.items()):
                 print(f"  {clave:18} {donde}")
-        assert len(ABSOLUTOS_HEREDADOS) == 4, (
+        assert len(ABSOLUTOS_HEREDADOS) == 3, (
             "si esta lista cambia, la deuda del informe cambia con ella"
         )
 
