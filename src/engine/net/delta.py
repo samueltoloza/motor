@@ -156,12 +156,20 @@ class DeltaEncoder:
         acked_tick: int | None = None,
         scratch=None,
         force_baseline: bool = False,
+        modified: np.ndarray | None = None,
     ) -> bytes:
         """Empaqueta lo que le toca a este cliente en este tick.
 
         `acked_tick` es el último tick cuya foto el cliente reconoció. `None` —o
         un tick que ya se podó— fuerza una **foto completa**: es lo correcto y no
         un caso degenerado, porque un cliente sin base no puede aplicar un delta.
+
+        `modified` es el **subsistema 56**: un `tick` por fila que dice cuándo
+        cambió por última vez el estado replicado de esa entidad. Con él, «¿ha
+        cambiado desde la base?» es una comparación de enteros en vez del recorrido
+        de todas las columnas — que el panel del diseño de la Fase 15 midió como el
+        **59–60 %** del coste del diff. Si no se pasa, se comparan las columnas
+        como siempre.
         """
         ids = np.ascontiguousarray(net_ids, dtype=np.uint32)
         base = None if acked_tick is None else self._pending.get(int(acked_tick))
@@ -177,7 +185,7 @@ class DeltaEncoder:
             self.stats.baselines += 1
             self.stats.entities_sent += int(ids.size)
         else:
-            to_send, gone = self._diff(base, ids, columns)
+            to_send, gone = self._diff(base, ids, columns, modified, acked_tick)
             subset = {name: columns[name][to_send] for name in columns}
             data = self.schema.pack(ids[to_send], subset, tick=tick, scratch=scratch, removed=gone)
             # **Si el delta no ahorra, se manda la foto.** La revisión midió que
@@ -211,7 +219,12 @@ class DeltaEncoder:
         return data
 
     def _diff(
-        self, base: _Snapshot, ids: np.ndarray, columns: dict[str, np.ndarray]
+        self,
+        base: _Snapshot,
+        ids: np.ndarray,
+        columns: dict[str, np.ndarray],
+        modified: np.ndarray | None = None,
+        base_tick: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Qué filas mandar y qué `NetId` dar de baja. Vectorizado.
 
@@ -238,13 +251,25 @@ class DeltaEncoder:
         changed = ~known  # las altas van siempre
         base_row = order[pos[known]]
         if known.any():
-            for name, col in columns.items():
-                before = base.columns[name][base_row]
-                now = np.asarray(col)[known]
-                differs = before != now
-                if differs.ndim > 1:
-                    differs = differs.any(axis=tuple(range(1, differs.ndim)))
-                changed[np.flatnonzero(known)[differs]] = True
+            if modified is not None:
+                # **Un entero contra un entero.** La pregunta «¿cambió desde la
+                # base?» la contesta quien mutó el estado, no una comparación de
+                # 21 B por fila. Con B = 18 la base tiene ~9 ticks y a 71,7 %
+                # moviéndose casi todo ha cambiado: el diff hacía 28.340 filas de
+                # trabajo para descubrir que ~99 % cambió.
+                #
+                # `>` y no `>=`: el estado marcado EN el tick base ya viajó con
+                # esa foto. Con `>=` se reenviaría entero cada vez.
+                cambia = np.asarray(modified)[known] > int(base_tick or 0)
+                changed[np.flatnonzero(known)[cambia]] = True
+            else:
+                for name, col in columns.items():
+                    before = base.columns[name][base_row]
+                    now = np.asarray(col)[known]
+                    differs = before != now
+                    if differs.ndim > 1:
+                        differs = differs.any(axis=tuple(range(1, differs.ndim)))
+                    changed[np.flatnonzero(known)[differs]] = True
 
         if self._removed_of is not None:
             return changed, self._removed_of(base.net_ids, ids)
