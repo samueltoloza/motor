@@ -130,6 +130,33 @@ def visible_nearest_only(grid, clients_xz: np.ndarray, entities_xz: np.ndarray) 
     return InterestSet(offsets=offsets, members=members, candidates=int(members.size))
 
 
+def visible_blind_at_edge(
+    grid,
+    clients_xz: np.ndarray,
+    entities_xz: np.ndarray,
+    *,
+    radius: float = NORMATIVE_RADIUS,
+) -> InterestSet:
+    """**El tercer sabotaje de C5, y lo encontró la revisión de la Fase 13.**
+
+    Mete la posición del cliente hacia dentro antes de consultar, que es la forma
+    natural de «arreglar» un índice de celda que se sale de la rejilla. El
+    resultado es que un cliente del filo mira el vecindario de otro punto: se
+    pierde lo que tiene al lado y recibe lo que no ve.
+
+    Vale como sabotaje porque **pasaba 250 tests**: el banco de la Fase 13
+    colocaba a los clientes lejos del borde, así que el `clip` no cambiaba nada y
+    el defecto era invisible. Sin cubrir quedaba el **36,7 % del mundo**.
+    """
+    origen = np.asarray(grid.origin, dtype=np.float32)
+    lado = np.array([grid.cells_x, grid.cells_z], dtype=np.float32) * grid.cell_size
+    dentro = np.clip(
+        np.asarray(clients_xz, dtype=np.float32), origen + radius, origen + lado - radius
+    )
+    offsets, members, candidates = grid.within_radius(dentro, entities_xz, radius)
+    return InterestSet(offsets=offsets, members=members, candidates=candidates)
+
+
 def expected_views(radius: float, density: float = NORMATIVE_DENSITY) -> float:
     """Cuántas entidades debería ver un cliente, según la terna.
 

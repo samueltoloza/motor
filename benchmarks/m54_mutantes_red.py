@@ -38,6 +38,7 @@ BATERIA = [
     "tests/test_net_bucle.py",
     "tests/test_net_barrido.py",
     "tests/test_net_acuse.py",
+    "tests/test_net_producto.py",
     "tests/test_layering.py",
 ]
 
@@ -45,6 +46,8 @@ PROTOCOL = "src/engine/net/protocol.py"
 IDENTITY = "src/engine/net/identity.py"
 UDP = "src/engine/net/udp.py"
 SERVER = "src/engine/net/server.py"
+INTEREST = "src/engine/net/interest.py"
+GRID = "src/engine/spatial/grid.py"
 
 MUTANTES = [
     # -- NET-2: la maquinaria de acuse ------------------------------------
@@ -183,6 +186,22 @@ MUTANTES = [
         SERVER,
         "        if len(session.missing_of_tick) <= self.ack_horizon:\n            return",
         "        if True:\n            return",
+    ),
+    # -- 53: los bancos sobre el producto (Fase 14) -----------------------
+    (
+        "PRO-1",
+        "el interes mete la posicion del cliente hacia dentro (ciego en el filo)",
+        INTEREST,
+        "    offsets, members, candidates = grid.within_radius(clients_xz, entities_xz, radius)",
+        "    _dentro = np.clip(np.asarray(clients_xz, np.float32), radius, 240.0 - radius)\n"
+        "    offsets, members, candidates = grid.within_radius(_dentro, entities_xz, radius)",
+    ),
+    (
+        "PRO-2",
+        "la consulta por radio se pasa de largo (radio al cuadrado mal)",
+        GRID,
+        "        r2 = np.float32(radius * radius)",
+        "        r2 = np.float32(radius * radius * 1.02)",
     ),
 ]
 
