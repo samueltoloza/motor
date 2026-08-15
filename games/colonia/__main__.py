@@ -39,6 +39,11 @@ AGENTES = int(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("
 RECURSOS = max(int(AGENTES * 0.4), 32)
 PLAZAS_POR_MONTON = 4
 HEADLESS = "--headless" in sys.argv
+
+#: Frames medidos durante los que el bloque del suelo se ajusta **estando ya
+#: intercalado**. Ver el bucle: calibrarlo aislado y usarlo entre frames da otro
+#: coste, y el suelo publicado salía 1,1–2,1× el del frame en 8 de 8 corridas.
+AJUSTE_INTERCALADO = 120
 DEV = "--dev" in sys.argv
 # El brazo OFF del pareado del criterio B. No es un interruptor de comodidad: el
 # sobrecoste de la física se mide física-ON contra física-OFF, y sin este brazo
@@ -137,23 +142,47 @@ def _pct(muestras, q: float) -> float:
     return float(np.percentile(np.asarray(muestras, dtype=np.float64), q))
 
 
-def publicabilidad(margen_ms: float, cola_p10: float, cola_p90: float, convergio: bool) -> dict:
+def publicabilidad(
+    razon: float, cola_p10: float, cola_p90: float, convergio: bool, *, pareado: bool = True
+) -> dict:
     """¿Se puede publicar el p99 del motor? **Función pura, para poder probarla.**
 
-    La regla anterior comparaba el margen contra UNA cola del suelo y emitía un
-    booleano. La revisión adversarial de la Fase 6b lo midió en **2 de 21**
-    corridas contra el «0 de 6» que el informe publicaba: no era un resultado,
-    era la dispersión del listón, que dispersa **3,6 veces más que la señal** que
-    arbitra. Y no había un solo test sobre los dos campos que deciden el
-    veredicto.
+    ## Por qué el argumento es una RAZÓN y ya no un margen
 
-    Ahora el veredicto se evalúa con la cola **p10** y con la **p90** del suelo, y
-    solo se emite si las dos coinciden. Si cambia según qué bloque tocó, no hay
-    veredicto: `None` y el motivo. Un criterio que depende de la moneda no es un
-    criterio.
+    La versión anterior recibía `margen_ms = motor_p99 − suelo_p99`, **la resta de
+    dos p99 absolutos**, que es justo lo que la Constitución §4.1 prohíbe. El
+    panel del diseño de la Fase 15 midió lo que costaba:
+
+    - veredicto **True en 2 de 8** y **3 de 9** corridas sobre **código
+      idéntico**,
+    - con motivo «estable» en **8 de 8**: el guardián que existe para no emitir
+      veredictos inestables **no disparó ni una sola vez**,
+    - y el margen barriendo **132,54 ms** —de −65,97 a +66,57— sobre el mismo
+      commit.
+
+    Es la reincidencia literal del fallo que este mismo docstring decía haber
+    arreglado en la Fase 6b: entonces el listón dispersaba más que la señal;
+    ahora dispersaban los dos y su resta más todavía.
+
+    **La causa no era la fórmula, era el emparejamiento.** El suelo se medía
+    *después* de la corrida, en otra ventana térmica, así que motor y suelo no
+    compartían condiciones y su diferencia era ruido común sin cancelar. Y
+    normalizar no arregla eso: dividir los dos lados de `A > B` por una misma
+    escala no cambia el veredicto ni un punto.
+
+    Ahora el suelo se mide **intercalado con los frames** (ver
+    `_suelo_de_plataforma`), y lo que llega aquí es un **cociente pareado**:
+
+        razon = mediana_i( motor_i / suelo_i )
+
+    tomada muestra a muestra dentro de la misma corrida. El listón sigue siendo
+    la cola del propio suelo, expresada también en cociente.
+
+    `pareado=False` conserva el camino viejo **para poder medir la diferencia**:
+    es el brazo A del banco del subsistema 55, no un modo de uso.
     """
-    con_p10 = margen_ms > cola_p10
-    con_p90 = margen_ms > cola_p90
+    con_p10 = razon > cola_p10
+    con_p90 = razon > cola_p90
     estable = bool(con_p10 == con_p90 and convergio)
     if not convergio:
         motivo = "la calibración del suelo no convergió"
@@ -165,10 +194,56 @@ def publicabilidad(margen_ms: float, cola_p10: float, cola_p90: float, convergio
         "p99_publicable": bool(con_p90) if estable else None,
         "p99_publicable_estable": estable,
         "p99_publicable_motivo": motivo,
+        "p99_publicable_pareado": bool(pareado),
     }
 
 
-def _suelo_de_plataforma(n: int, objetivo_ms: float, *, bloques: int = 6) -> dict:
+def calibrar_bloque(objetivo_ms: float):
+    """Un bloque de coste constante calibrado al `objetivo_ms`, y si convergió.
+
+    Se saca a función propia porque el bucle de la colonia necesita **el mismo
+    bloque** para intercalarlo con los frames: si el suelo se mide después, está
+    en otra ventana térmica que el motor y su comparación no está pareada — el
+    defecto que el panel del diseño de la Fase 15 midió en 2 de 8 veredictos
+    sobre código idéntico.
+
+    BIDIRECCIONAL. La versión anterior solo sabía SUBIR —cortaba en
+    `coste >= objetivo*0,9` y el paso era siempre creciente— así que un sobrepaso
+    no tenía vuelta: apuntando a 4,02 ms consiguió 6,81 y se quedó ahí.
+    """
+    a = np.ones(30_000, dtype=np.float32)
+    b = np.empty_like(a)
+
+    def bloque(iters: int) -> float:
+        t0 = time.perf_counter()
+        for _ in range(iters):
+            np.multiply(a, np.float32(1.000001), out=b)
+            np.add(b, np.float32(1.0), out=a)
+        return (time.perf_counter() - t0) * 1e3
+
+    iters = 12
+    convergio = objetivo_ms <= 0.0
+    if objetivo_ms > 0.0:
+        for _ in range(10):
+            coste = statistics.median([bloque(iters) for _ in range(15)])
+            razon = coste / max(objetivo_ms, 1e-9)
+            if 0.9 <= razon <= 1.1:
+                convergio = True
+                break
+            siguiente = min(max(round(iters / max(razon, 1e-9)), 1), 8192)
+            if siguiente == iters:
+                break
+            iters = siguiente
+    return bloque, iters, convergio
+
+
+def _suelo_de_plataforma(
+    n: int,
+    objetivo_ms: float,
+    *,
+    bloques: int = 6,
+    intercaladas: list[float] | None = None,
+) -> dict:
     """Cola de la plataforma con carga de coste CONSTANTE y sin motor.
 
     Existe porque el panel de la Fase 6b midió que **el p99 absoluto de esta
@@ -196,48 +271,33 @@ def _suelo_de_plataforma(n: int, objetivo_ms: float, *, bloques: int = 6) -> dic
     ruidosa bajo deriva térmica (medido, apuntando a 4,02 consiguió 6,81), así
     que sin las dos cifras el emparejamiento no es auditable.
     """
-    a = np.ones(30_000, dtype=np.float32)
-    b = np.empty_like(a)
-
-    def bloque(iters: int) -> float:
-        t0 = time.perf_counter()
-        for _ in range(iters):
-            np.multiply(a, np.float32(1.000001), out=b)
-            np.add(b, np.float32(1.0), out=a)
-        return (time.perf_counter() - t0) * 1e3
-
-    # BIDIRECCIONAL. La versión anterior solo sabía SUBIR --cortaba en
-    # `coste >= objetivo*0,9` y el paso era siempre creciente-- así que un
-    # sobrepaso no tenía vuelta: apuntando a 4,02 ms consiguió 6,81 y se quedó
-    # ahí. Ahora hay banda por los dos lados y se publica si convergió.
-    iters = 12
-    convergio = objetivo_ms <= 0.0
-    coste = 0.0
-    if objetivo_ms > 0.0:
-        for _ in range(10):
-            coste = statistics.median([bloque(iters) for _ in range(15)])
-            razon = coste / max(objetivo_ms, 1e-9)
-            if 0.9 <= razon <= 1.1:
-                convergio = True
-                break
-            siguiente = round(iters / max(razon, 1e-9))
-            siguiente = min(max(siguiente, 1), 8192)
-            if siguiente == iters:
-                break
-            iters = siguiente
+    bloque, iters, convergio = calibrar_bloque(objetivo_ms)
 
     # El suelo se mide en BLOQUES, no de una vez. El veredicto lo decidía una
     # sola calibración, y el `cola_suelo` que sirve de listón dispersa 5,39x
     # contra 1,50x del motor: 3,6 veces más que la señal que arbitra. Con
     # bloques se puede publicar la dispersión del propio listón y exigir que el
     # veredicto no dependa de qué bloque tocó.
+    #
+    # **Y si el llamante le pasa muestras intercaladas, se usan ésas.** Es la
+    # corrección del subsistema 55: medir el suelo DESPUÉS de la corrida lo pone
+    # en otra ventana térmica que el motor, así que su resta es ruido común sin
+    # cancelar — el veredicto salía True en 2 de 8 corridas del mismo commit.
     por_bloque = []
     muestras: list[float] = []
     tam = max(n // bloques, 8)
-    for _ in range(bloques):
-        m = [bloque(iters) for _ in range(tam)]
-        muestras += m
-        por_bloque.append((statistics.median(m), _pct(m, 99)))
+    if intercaladas:
+        muestras = list(intercaladas)
+        corte = max(len(muestras) // bloques, 1)
+        for i in range(0, len(muestras), corte):
+            trozo = muestras[i : i + corte]
+            if trozo:
+                por_bloque.append((statistics.median(trozo), _pct(trozo, 99)))
+    else:
+        for _ in range(bloques):
+            m = [bloque(iters) for _ in range(tam)]
+            muestras += m
+            por_bloque.append((statistics.median(m), _pct(m, 99)))
     p50 = statistics.median(muestras)
     p99s = [x[1] for x in por_bloque]
     colas = [x[1] - x[0] for x in por_bloque]
@@ -249,7 +309,15 @@ def _suelo_de_plataforma(n: int, objetivo_ms: float, *, bloques: int = 6) -> dic
         "suelo_bloques": bloques,
         "suelo_iteraciones": iters,
         "suelo_p50_objetivo_ms": round(objetivo_ms, 4),
-        "suelo_calibracion_convergio": convergio,
+        # **Certifica la SONDA y el SUELO PUBLICADO, no solo la sonda.** El panel
+        # del diseño de la Fase 15 midió que la banda 0,9–1,1 se comprobaba sobre
+        # los 15 bloques de calibración y que `suelo_p50_ms` se remedía DESPUÉS
+        # sobre 600 sin volver a mirar: `suelo_ajuste` quedaba **fuera de banda
+        # en 17 de 32** corridas con `convergio = True` en **32 de 32**.
+        "suelo_calibracion_convergio": bool(
+            convergio and (objetivo_ms <= 0.0 or 0.9 <= p50 / max(objetivo_ms, 1e-9) <= 1.1)
+        ),
+        "suelo_sonda_convergio": convergio,
         # Si esto se aleja de 1, el suelo NO está emparejado con el frame y su
         # p99 no es comparable con el del motor. Se publica, no se esconde.
         "suelo_ajuste": round(p50 / max(objetivo_ms, 1e-9), 3) if objetivo_ms > 0 else None,
@@ -324,6 +392,12 @@ def main() -> dict:
 
     captura = _CapturaHud(engine) if (CAPTURAR and hud is not None) else None
     sim, total, extract, render, gc = [], [], [], [], []
+    # El suelo de plataforma, muestreado UNA VEZ POR FRAME junto al motor.
+    calentamiento: list[float] = []
+    suelo_intercalado: list[float] = []
+    bloque_suelo = None
+    iters_suelo = 0
+    objetivo_suelo = 0.0
     draws_total = instancias_total = 0
     picos = []
     conservacion_rota = 0
@@ -392,6 +466,7 @@ def main() -> dict:
                                 continue
                             gpu_por_label.setdefault(etiqueta, []).append(ms)
             if i < WARMUP:
+                calentamiento.append(stats.python_total_ms)
                 continue
             sim.append(stats.sim_ms)
             draws_total += stats.draws
@@ -401,6 +476,30 @@ def main() -> dict:
             total.append(stats.python_total_ms)
             gc.append(stats.gc_ms)
             picos.append(stats.python_total_ms)
+            if bloque_suelo is None:
+                # **El suelo se calibra y se INTERCALA con los frames.** Medirlo
+                # después de la corrida lo deja en otra ventana térmica que el
+                # motor, y entonces comparar sus p99 es restar dos absolutos que
+                # derivan por separado: el panel del diseño midió el veredicto
+                # cambiando 2 de 8 veces sobre el mismo commit.
+                bloque_suelo, iters_suelo, _sonda = calibrar_bloque(0.0)
+                iters_suelo = 12
+            coste_suelo = bloque_suelo(iters_suelo)
+            suelo_intercalado.append(coste_suelo)
+            if len(total) <= AJUSTE_INTERCALADO:
+                # **El bloque se ajusta MIENTRAS está intercalado, no antes.**
+                # Calibrarlo aislado y usarlo entre frames da otro coste —la
+                # caché y el estado térmico son otros— y `suelo_ajuste` salía
+                # entre **1,109 y 2,117 en 8 de 8** corridas, o sea que el suelo
+                # publicado nunca estuvo emparejado con el frame. La regla vieja
+                # emitía veredicto igual en las ocho.
+                objetivo_suelo = statistics.median(total)
+                razon_suelo = coste_suelo / max(objetivo_suelo, 1e-9)
+                if not (0.95 <= razon_suelo <= 1.05):
+                    iters_suelo = min(max(round(iters_suelo / max(razon_suelo, 1e-9)), 1), 8192)
+                # Lo de antes del ajuste es de otro bloque: mezclarlo sería
+                # comparar dos ventanas de exposición distintas.
+                suelo_intercalado.clear()
             almacenado, _ = _colonia(engine.world)
             total_ahora = _en_el_mundo(engine.world) + almacenado + _cargando(engine.world)
             if abs(total_ahora - inicial) > 0.5:
@@ -502,7 +601,7 @@ def main() -> dict:
             # El suelo se empareja con la MEDIANA DEL FRAME de esta misma
             # corrida: la cola crece con la ventana de exposición, así que un
             # suelo más corto que el frame subestima 4,96×.
-            **_suelo_de_plataforma(len(sim), statistics.median(total)),
+            **_suelo_de_plataforma(len(sim), objetivo_suelo, intercaladas=suelo_intercalado),
             # -- criterios A/B/C: el instrumento de GPU y el veredicto
             **gpu,
             # -- criterio 2
@@ -535,16 +634,34 @@ def main() -> dict:
         # El listón es la anchura de la cola de la PROPIA plataforma: si el p99
         # del motor no se separa del suelo más de lo que el suelo se separa de
         # sí mismo, ese p99 no está midiendo el motor.
-        margen = resultado["python_total_p99_ms"] - resultado["suelo_p99_ms"]
+        # **Cociente PAREADO, muestra a muestra.** Antes era
+        # `motor_p99 − suelo_p99`, la resta de dos p99 absolutos medidos en
+        # ventanas térmicas distintas: barría 132,54 ms sobre código idéntico y
+        # el veredicto salía True 2 de 8 veces. Ahora cada frame tiene su bloque
+        # de suelo al lado y lo que se compara es el cociente de cada par.
+        pares = [m / s for m, s in zip(total, suelo_intercalado, strict=False) if s > 0.0]
+        razon = statistics.median(pares) if pares else 0.0
         cola_suelo = resultado["suelo_p99_ms"] - resultado["suelo_p50_ms"]
-        resultado["p99_sobre_suelo_ms"] = round(margen, 4)
+        resultado["motor_sobre_suelo_pareado"] = round(razon, 4)
+        resultado["motor_sobre_suelo_pares"] = len(pares)
         # El booleano NO se emite si depende de qué bloque del suelo tocó. La
         # revisión adversarial de la 6b midió el veredicto anterior en 2 de 21
         # corridas contra el «0 de 6» publicado: no era un resultado, era la
         # dispersión del listón. Ahora se evalúa con la cola p10 y con la p90 y
         # solo se publica si las dos coinciden; si no, `None` y el motivo.
+        # El listón también en cociente: la cola del propio suelo, relativa a su
+        # mediana. Comparar un cociente contra una diferencia era el otro medio
+        # del defecto — las unidades ni siquiera casaban.
         p10, _, p90 = resultado["suelo_cola_p10_p50_p90_ms"]
-        resultado.update(publicabilidad(margen, p10, p90, resultado["suelo_calibracion_convergio"]))
+        suelo_p50 = max(resultado["suelo_p50_ms"], 1e-9)
+        resultado.update(
+            publicabilidad(
+                razon,
+                round(1.0 + p10 / suelo_p50, 4),
+                round(1.0 + p90 / suelo_p50, 4),
+                resultado["suelo_calibracion_convergio"],
+            )
+        )
         resultado["cola_suelo_ms"] = round(cola_suelo, 4)
     finally:
         engine.close()
@@ -781,9 +898,15 @@ if __name__ == "__main__":
                 f"MANDA LA {r['manda'].upper()} "
                 f"(cociente p50 {r['cociente_gpu_cpu_p50']}, p99 {r['cociente_gpu_cpu_p99']})"
             )
+    if r["p99_publicable"] is None:
+        veredicto = f"SIN VEREDICTO: {r['p99_publicable_motivo']}"
+    elif r["p99_publicable"]:
+        veredicto = "PUBLICABLE"
+    else:
+        veredicto = "NO PUBLICABLE: el motor no se separa del suelo"
     print(
-        f"  p99 del motor sobre el suelo: {r['p99_sobre_suelo_ms']:+.4f} ms · "
-        f"{'PUBLICABLE' if r['p99_publicable'] else 'NO PUBLICABLE: el p99 no se separa del suelo'}"
+        f"  motor/suelo pareado: {r['motor_sobre_suelo_pareado']:.4f}x sobre "
+        f"{r['motor_sobre_suelo_pares']} pares · {veredicto}"
     )
     print(
         f"  criterio 2: latencia max {r['latencia_max_decision']} frames (S={r['slices']}) · "

@@ -23,13 +23,25 @@ El §3 de la v2 lo fija así porque las configuraciones que existen difieren
 **3,2×–5,9×**: `games.colonia` con física contra `s27_barrido_escala` sin ella.
 Aquí se corre la primera, headless, y se publica lo que devuelve.
 
-## La regla de publicabilidad, que aquí decide
+## La regla `sim/suelo >= 1,5` queda RETIRADA, y por aritmética
 
-La Constitución §4 y el §5/N3a exigen emitir **sin veredicto** si `sim` no se
-distingue del suelo de plataforma. El umbral declarado es `sim / suelo ≥ 1,5`, y
-la revisión midió **0,9450** — el suelo **supera** al `sim`. Con ese dato la
-puerta no es publicable hoy, y este banco lo dice en vez de publicar un número
-que no significa nada.
+Este banco la aplicaba, y el panel del diseño de la Fase 15 midió que **no podía
+disparar nunca**:
+
+- `sim` es un subconjunto de `python_total`, y en headless son **idénticos**
+  (1,0000 en 3 de 3 corridas: 20,8993/20,8993 · 21,3589/21,3589 · 21,3890/21,3890),
+- el calibrador del suelo ajusta su bloque contra la mediana del frame y corta en
+  la banda 0,9–1,1,
+- luego `sim/suelo ≡ 1/suelo_ajuste` y **no puede pasar de 1,111 por
+  construcción**. Medido hoy: 1,0677.
+
+O sea que el «0,9450» que la Fase 14 publicó como «el suelo no se distingue de la
+simulación en esta máquina» no medía la máquina: medía el residuo del calibrador.
+Un umbral de 1,5 sobre una magnitud acotada en 1,111 es una puerta que siempre
+está cerrada, y eso no es exigencia: es un error.
+
+**Lo que este banco publica ahora** son los dos cocientes y el suelo al lado,
+**sin puerta**. La puerta de la fase es N2a, que es un cociente pareado.
 """
 
 import json
@@ -141,6 +153,9 @@ def main() -> int:
     print(f"  interes:      {interes:.4f} ms")
     print(f"  serializacion:{delta:.4f} ms")
 
+    # **La regla vieja, conservada solo para publicar por qué no valía.** Ver la
+    # cabecera: `sim/suelo` está acotado en 1,111 por construcción, así que un
+    # umbral de 1,5 nunca puede cumplirse.
     publicable = suelo > 0 and sim / suelo >= MARGEN_SOBRE_EL_SUELO
     n3a = delta / sim if sim else float("inf")
     n3b = (interes + delta) / sim if sim else float("inf")

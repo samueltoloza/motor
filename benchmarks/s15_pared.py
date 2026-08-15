@@ -95,21 +95,39 @@ class _Quemador:
     arnés del slice: sin las dos cifras la inyección no es auditable.
     """
 
-    __slots__ = ("_a", "_b", "iters", "objetivo_ms")
+    __slots__ = ("_a", "_b", "conseguido_ms", "convergio", "iters", "objetivo_ms")
 
     def __init__(self, objetivo_ms: float) -> None:
         self._a = np.ones(30_000, dtype=np.float32)
         self._b = np.empty_like(self._a)
         self.objetivo_ms = objetivo_ms
         self.iters = 0
+        self.conseguido_ms = 0.0
+        self.convergio = objetivo_ms <= 0.0
         if objetivo_ms <= 0.0:
             return
+        # **BIDIRECCIONAL, y publica si convergió.** La versión anterior solo
+        # sabía SUBIR —cortaba en `coste >= objetivo*0,9` y el paso era siempre
+        # creciente— así que un sobrepaso no tenía vuelta. El panel del diseño de
+        # la Fase 15 lo midió inyectando hasta **1,882× su carga declarada**
+        # (objetivo 5 ms → 9,41 conseguidos, banda 0,904..1,882) sin decirlo:
+        # este banco mide la elasticidad de la espera, así que una carga que no
+        # es la declarada falsea el eje entero.
+        #
+        # Es el mismo defecto que la Fase 6b arregló en el suelo de la colonia, y
+        # que aquí sobrevivió porque nadie miró este fichero.
         iters = 8
-        for _ in range(6):
+        for _ in range(10):
             coste = statistics.median([self._bloque(iters) for _ in range(9)])
-            if coste >= objetivo_ms * 0.9 or iters > 8192:
+            self.conseguido_ms = coste
+            razon = coste / max(objetivo_ms, 1e-9)
+            if 0.9 <= razon <= 1.1:
+                self.convergio = True
                 break
-            iters = max(iters + 1, int(iters * min(objetivo_ms / max(coste, 1e-9), 8.0)))
+            siguiente = min(max(round(iters / max(razon, 1e-9)), 1), 8192)
+            if siguiente == iters:
+                break
+            iters = siguiente
         self.iters = iters
 
     def _bloque(self, iters: int) -> float:
@@ -207,7 +225,10 @@ def _una_corrida(inyeccion_ms: float) -> dict:
             rhi = engine.gfx.last_frame_stats
             espera = rhi.acquire_wait_ms + rhi.submit_wait_ms + rhi.present_wait_ms
             p2p.append((ahora - anterior) * 1e3)
-            cpu.append(stats.python_total_ms + (quemador.objetivo_ms if quemador.iters else 0.0))
+            # **Lo CONSEGUIDO, no lo declarado.** El eje de este banco es la
+            # carga real; usar el objetivo cuando el calibrador no converge
+            # desplaza todos los puntos y la elasticidad medida es de otra cosa.
+            cpu.append(stats.python_total_ms + (quemador.conseguido_ms if quemador.iters else 0.0))
             esperas.append(espera)
             acquire.append(rhi.acquire_wait_ms)
             submit.append(rhi.submit_wait_ms)
@@ -227,6 +248,11 @@ def _una_corrida(inyeccion_ms: float) -> dict:
     return {
         "inyeccion_objetivo_ms": round(inyeccion_ms, 3),
         "inyeccion_iteraciones": quemador.iters,
+        # **Objetivo Y conseguido, y si convergió.** Sin las tres cifras la
+        # inyección no es auditable: el calibrador viejo llegó a meter 1,882×
+        # lo declarado sin que nada lo dijera.
+        "inyeccion_conseguido_ms": round(quemador.conseguido_ms, 3),
+        "inyeccion_convergio": quemador.convergio,
         "adaptador": adaptador,
         "frames_medidos": len(p2p),
         "frames_sin_present": sin_present,

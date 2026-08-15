@@ -738,42 +738,7 @@ class TestVeredictoDeS13:
         assert "sostenible" not in v["veredicto"], v["veredicto"]
 
 
-class TestPublicabilidadDelP99:
-    """Criterio D de la Fase 6b. **No tenía un solo test.**
-
-    Su veredicto salía TRUE en 2 de 21 corridas contra el «0 de 6» publicado: lo
-    decidía la dispersión del listón, que dispersa 3,6 veces más que la señal.
-    """
-
-    @staticmethod
-    def _f(*a, **k):
-        import sys
-
-        guardado = sys.argv
-        sys.argv = ["colonia"]
-        try:
-            from games.colonia.__main__ import publicabilidad
-        finally:
-            sys.argv = guardado
-        return publicabilidad(*a, **k)
-
-    def test_no_emite_veredicto_si_cambia_con_la_cola_del_suelo(self) -> None:
-        r = self._f(4.0, 3.0, 6.0, True)
-        assert r["p99_publicable"] is None
-        assert not r["p99_publicable_estable"]
-        assert "cambia" in r["p99_publicable_motivo"]
-
-    def test_publica_cuando_el_margen_supera_hasta_la_peor_cola(self) -> None:
-        r = self._f(9.0, 3.0, 6.0, True)
-        assert r["p99_publicable"] is True and r["p99_publicable_estable"]
-
-    def test_no_publica_cuando_no_supera_ni_la_mejor(self) -> None:
-        r = self._f(1.0, 3.0, 6.0, True)
-        assert r["p99_publicable"] is False and r["p99_publicable_estable"]
-
-    def test_una_calibracion_que_no_converge_invalida_el_veredicto(self) -> None:
-        """El listón no está emparejado con el frame: no hay comparación posible,
-        aunque el margen fuese enorme."""
-        r = self._f(99.0, 3.0, 6.0, False)
-        assert r["p99_publicable"] is None
-        assert "converg" in r["p99_publicable_motivo"]
+# **La clase `TestPublicabilidadDelP99` se movió a `tests/test_publicabilidad.py`**
+# con el subsistema 55 de la Fase 15, que reformuló la regla: lo que se le pasa
+# ya no es `motor_p99 − suelo_p99` —la resta de dos p99 absolutos— sino un
+# cociente pareado con el suelo intercalado. Aquí quedaba duplicada.
