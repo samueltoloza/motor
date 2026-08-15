@@ -1,13 +1,13 @@
 # Estado del motor — informe transversal
 
-**Fecha:** 2026-08-14 · **Fases 0–13 cerradas** · **1.462 tests** con `--hardware`
+**Fecha:** 2026-08-15 · **Fases 0–14 cerradas** · **1.493 tests** con `--hardware`
 
 Este documento reúne, en un solo sitio, **qué hay implementado y qué mide cada
 pieza**. No sustituye a los informes de fase: cada número de aquí sale de uno de
 ellos y enlaza a él. Lo que añade es la vista de conjunto — qué se optimizó, con
 qué factor, y qué sigue sin cerrarse.
 
-**Máquina de referencia, la misma en las catorce fases:** Intel Core i7-1065G7 (Ice
+**Máquina de referencia, la misma en las quince fases:** Intel Core i7-1065G7 (Ice
 Lake, 4c/8t) · 16 GB · Intel Iris Plus (iGPU) · Windows 10 · CPython 3.14.6
 (MSVC, GIL) · numpy 2.5.1 · wgpu-py 0.31.1 · glfw 2.10.2.
 
@@ -26,7 +26,7 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | `engine.render` | 22 | 8.193 | Features, pases, PBR, sombras y cascadas, post, raymarcher, partículas, skinning, transform, terreno |
 | `engine.assets` | 12 | 3.673 | Identidad, cocinado, glTF, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
 | `engine.rhi` | 4 | 2.835 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
-| `engine.net` | 10 | 2.501 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
+| `engine.net` | 10 | 2.757 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
 | `engine.ecs` | 8 | 1.846 | Arquetipos columnar, queries duales, command buffers, prefabs y escenas |
 | `engine.light` | 4 | 1.142 | Luces, clustering Forward+, IBL difuso y especular |
 | `engine.anim` | 5 | 1.041 | Contactos, mezcla por peso, grafo con *stride warping*, root motion |
@@ -47,22 +47,24 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **30.806 líneas** |
+| **Motor** (`src/engine`, Python) | **31.062 líneas** |
 | **Nivel C** (`src/engine/native/*.c`) | **664 líneas** |
-| **Tests** | **30.153 líneas** · 65 ficheros · 1.462 tests |
-| **Bancos** (`benchmarks/`) | **9.529 líneas** · 39 ficheros |
+| **Tests** | **31.834 líneas** · 69 ficheros · 1.493 tests |
+| **Bancos** (`benchmarks/`) | **10.707 líneas** · 42 ficheros |
 | **Juegos** (`games/`) | **3.613 líneas** |
-| **Documentación** (`docs/`) | **17.961 líneas** · 68 ficheros |
+| **Documentación** (`docs/`) | **19.841 líneas** · 73 ficheros |
 
-La proporción que importa, y **se ha invertido**: hay **más líneas de test y
-banco (39.682) que de motor y juego (34.419)**. En la Fase 11 estaban casi
-empatadas (30.186 contra 27.845); dos fases después el instrumento pesa un 15 %
-más que lo instrumentado.
+La proporción que importa, y **sigue separándose**: hay **más líneas de test y
+banco (42.541) que de motor y juego (34.675)**. En la Fase 11 estaban casi
+empatadas (30.186 contra 27.845), en la 13 el instrumento pesaba un 15 % más, y
+hoy pesa un **23 %** más.
 
-No es celo. Es que en trece fases el modo de fallo dominante no ha sido escribir
-código incorrecto, sino **medirlo con un instrumento que no podía verlo fallar** —
-y que ese modo de fallo ha ido mutando: de bancos que eligen el caso cómodo
-(Fase 12) a bancos que miden un simulacro del producto (Fase 13).
+La Fase 14 lo enseña en un solo cociente: entregó **294 líneas de producción y
+2.870 de instrumento**, o sea **9,8×**. Fue una fase de deuda y por eso el número
+es extremo, pero la dirección es la de siempre.
+
+No es celo. Es que en catorce fases el modo de fallo dominante no ha sido escribir
+código incorrecto, sino **medirlo con un instrumento que no podía verlo fallar**.
 
 ---
 
@@ -204,10 +206,36 @@ interés 24 m—.
 
 **El número de clientes que caben no es publicable en esta máquina** —cuatro
 barridos dieron una banda de 10 a 200— pero la atribución sí, y no cambia en
-ninguno: **el muro es el delta**, entre 3,5× y 4,4× el coste del interés. La
-causa está identificada: un `encode` de Python **por cliente y tick**, o sea
-exactamente el patrón que el techo de ~5.000 de la nota anterior sigue
-describiendo bien.
+ninguno: **el muro es el delta**, entre 3,5× y 4,4× el coste del interés.
+
+**Y la Fase 14 midió dónde está el muro dentro del delta, que no es donde la
+Fase 13 supuso.** Aquélla dijo «un `encode` de Python por cliente y tick», o sea
+la forma del bucle. Codificar los 50 clientes a la vez —verificado byte a
+byte— compra solo **1,2×–1,5×**, y el desglose dice por qué:
+
+| partida del codificador por lotes | % |
+|---|---|
+| **el diff** (`searchsorted`, `argsort`, comparar columnas) | **73 %** |
+| conversión de columnas en lote | 9 % |
+| rebanar y pegar por cliente | 10 % |
+| vuelta atrás a la foto | 5 % |
+
+**El coste es por PAR cliente-entidad, no por cliente**, y agrupar llamadas no lo
+quita. Reunir las columnas —lo que aquel diseño optimizaba— cuesta el **0,8 %**.
+
+Con el `sim` normativo fijado **por comando** (`games.colonia 20000 --headless`,
+física ON), la Fase 14 publicó:
+
+```
+  sim   19,1703 ms · suelo de plataforma 20,8315 ms  ->  sim/suelo = 0,9203
+  interes 4,9000 ms · serializacion 12,0319 ms
+  serializacion/sim = 0,6276x   ->  SIN VEREDICTO
+  red/sim = 0,8832x · interes/sim 0,2556x
+```
+
+**Lo que impide publicar la puerta es el suelo, no la aritmética**: mientras el
+suelo de plataforma no se distinga de la simulación, cualquier presupuesto que
+use `sim` de denominador queda sin veredicto por construcción.
 
 ---
 
@@ -278,9 +306,24 @@ describiendo bien.
 | **Replicación** | Cliente contra servidor, 60 frames | **0,000000 m** · sin el scratch, 0,700023 m |
 | **Caudal** | 50 clientes a 20 Hz, con cuantización | **8,84 MB/s** (puerta 10) · sin interés 500,00 |
 
-**Y lo que estos números NO garantizan**, porque la revisión lo midió: C3, C5 y
-C6 no arbitran (ver §6). El de C6 —242 de 300 aplicados— está medido sobre un
-simulacro, no sobre el producto.
+**Los tres que no arbitraban se reemitieron en la Fase 14**, sobre el lazo real:
+
+| Pieza | Criterio nuevo | El número |
+|---|---|---|
+| **Transporte** | N5: divergencia contra el servidor **en ese tick**, 20 % de pérdida, 9 fragmentos | **0,000000 m** · sabotaje **infinita** |
+| **Interés en el borde** | N7: conjunto contra **fuerza bruta**, clientes en filo y esquina | **0 / 0** · ciego en el filo 20.405 de más |
+| **Delta** | N6: ratio de bytes a retraso 2 y con pérdida | **SIN VEREDICTO** — el sabotaje pesa **menos** (0,7327 contra 0,9382) |
+| **Autoridad** | N4: la base la decide el servidor, no el cliente | fotos **56 contra 1** · bytes 1,37× |
+
+Y **el acuse del 46 ya tiene consumidor de producción** (`acked_sequences`): los
+mutantes que sobrevivían al banco de producto bajan de **7 a 3**, y los tres que
+quedan están nombrados —`was_acked` y `latest_acked` son API muerta, y el vuelco
+de `sequence_newer` no lo alcanza ningún banco—.
+
+**Lo que estos números NO garantizan**: el 51 **no autentica**. Quita el camino
+por la carga, no el de la cabecera, y sin un testigo no predecible basta con que
+el `write` del juego falle una vez para que el cliente diverja **21 de 300
+ticks**.
 
 ### Plataforma y contenido
 
@@ -308,6 +351,18 @@ simulacro, no sobre el producto.
 | **F12-C4** — el coste crece con las luces visibles | **2,11–2,24×** | 1,3× | El pase de escena **no crece** con las luces declaradas; el compute de reparto sí, porque recorre las 256 para decidir cuáles tocan cada clúster |
 | **F12-C14** — el muestreo de altura cabe | **0,46–1,16 ms** | 0,5 ms | La caché correcta interpola cada frame. Y **el veredicto cruza el umbral según la temperatura**: en frío pasa |
 | **F13-C4** — la red es una fracción de la simulación | **15,17–24,92×** | 0,35× | Un `encode` de Python **por cliente**, 50 llamadas por tick |
+| **F14-N2** — el lote baja el coste de serializar | **0,67–0,85×** | 0,25× | El coste es por **par cliente-entidad**, no por cliente: agrupar llamadas compra 1,2–1,5×. El lote **no se entregó** |
+
+### Criterios emitidos SIN VEREDICTO, con el motivo
+
+No es lo mismo que rojo. Es que **el instrumento no puede decidir**, y publicarlo
+igualmente sería inventar precisión.
+
+| Criterio | Medido | Por qué no hay veredicto |
+|---|---|---|
+| **F13-C7** — el techo de clientes | banda de **10 a 200** | Sobre esta máquina un techo absoluto no es publicable: 20× de dispersión contra la varianza de 1,52× esperada |
+| **F14-N3a** — la serialización cabe en el `sim` | **0,6276×** (umbral 0,35) | `sim/suelo = 0,9203` contra el **1,5** que la regla exige. El suelo de plataforma no se distingue de la simulación |
+| **F14-N6** — el delta pesa menos que la foto | correcto **0,9382**, sabotaje **0,7327** | El criterio está **invertido en su propio estadístico**: calcular el delta contra una base que el cliente no tiene produce paquetes más pequeños *por estar mal*. Mover el umbral no arregla el signo |
 
 ### Criterios que no arbitran
 
@@ -342,6 +397,20 @@ que sí.
   **lejos del borde**: dos implementaciones ciegas en el filo pasan 250 tests. No
   cubre el **36,7 % del mundo**.
 
+**Los tres se reemitieron en la Fase 14 y hoy arbitran** (N5, N6, N7 — ver §5).
+Quedan aquí porque son el registro contra el que se comprueba esa afirmación: los
+criterios de la Fase 13 siguen en su sitio y no se borraron.
+
+**De la Fase 14**, y es una tercera clase — el criterio arbitra, pero **se midió
+en el régimen donde su conclusión era cierta**:
+
+- **N4, tal como se publicó al principio.** El cociente sabía a 7,09× con el 10 %
+  de las entidades moviéndose; en el **71,7 %** que el §3 declara normativo son
+  **1,373×**. Y el vigilante de fotos que aquel commit declaró inútil **sí separa
+  ahí: 56 contra 1**. Corregido antes de cerrar la fase, pero es el hallazgo que
+  más dice de este proyecto: la regla 7 de la Constitución incumplida por quien
+  la estaba citando en el mismo fichero.
+
 ### Mediciones que no son reproducibles en esta máquina
 
 - **F13-C7 — el techo de clientes.** Cuatro barridos dieron una banda de **10 a
@@ -370,6 +439,11 @@ que sí.
 | 12 | **`Client._apply` no es atómico**. Ya no lo promete el docstring, pero el mundo local puede quedar a medias | Fase 13 |
 | 13 | **19 hallazgos medios y leves de la Fase 13 sin refutar**: no pasaron por adversario y no tienen el mismo estatus | Fase 13 |
 | 14 | **Tres tests dependen del estado térmico sin declararlo**: `test_audio` C4Underruns, `test_shadow` C6 y el HUD de `test_slice_completo` fallan bajo carga y pasan en aislamiento | Fase 13 |
+| 15 | **El servidor NO autentica al cliente**: `ack` y `ack_bits` los escribe él, así que el 51 cierra el camino por la carga y no el de la cabecera. Sin testigo no predecible, un `write` que falla una vez da **21/300 divergentes** | Fase 14 |
+| 16 | **Sin `connection_id`**: un tercero deja muda a una víctima **27,31 minutos** con un solo datagrama. Estaba en la revisión de la Fase 13 y se ha aplazado **dos veces** | Fase 13/14 |
+| 17 | **N1 se ejecuta a 1/37 de su alcance**: 400 pares de los 15.000 que su enunciado pide, y el 52,3 % son fotos donde los dos brazos coinciden trivialmente | Fase 14 |
+| 18 | **`was_acked` y `latest_acked` son API pública muerta**: nadie las llama en producción. Hay un test que lo fija hasta que se cablee o se borre | Fase 14 |
+| 19 | **19 hallazgos medios y leves de la Fase 14 sin refutar**, más 10 corruptores/graves que no vieron refutador por recorte declarado | Fase 14 |
 
 ---
 
@@ -381,18 +455,25 @@ verde**. El panel juzga el diseño *antes de la primera línea de código*. El
 séptimo paso existe porque faltaba: la Fase 11 entera se cerró en local y se
 acumularon 38 commits sin subir.
 
-**Lo que el panel ha atrapado antes de implementar, en trece fases:** un esquema
+**Lo que el panel ha atrapado antes de implementar, en catorce fases:** un esquema
 de timestamps inimplementable (F2), un `world.iter` con proxies vivos a 3× el
 presupuesto —medido, no opinado: 1.081 ns/entidad— (F3), el GIL retenido por
 `json.loads` que refundó la arquitectura de assets (F5), una escala objetivo
-autoimpuesta por una cita invertida (F11), y en la F13 **seis de los ocho
+autoimpuesta por una cita invertida (F11), en la F13 **seis de los ocho
 criterios de salida a la vez** —uno de ellos, C1, aprobado por su propio sabotaje
-con nota perfecta—.
+con nota perfecta—, y en la F14 la **premisa central del diseño**, derribada con
+una cifra que el propio documento escribía una página antes: «1 a 3 ticks base
+distintos» contra los **18** que su §51 implicaba.
 
-**Lo que la revisión adversarial ha atrapado después:** entre 10 y 45 defectos
-confirmados por fase. Las tres últimas: **23 en la Fase 11**, **33 en la Fase
-12**, **45 en la Fase 13** (todos con número ejecutado, 24 confirmados tras
-refutación).
+**Lo que la revisión adversarial ha atrapado después:** entre 10 y 61 defectos
+por fase. Las cuatro últimas: **23 en la Fase 11**, **33 en la Fase 12**, **45 en
+la Fase 13** y **61 en la Fase 14** — todos con número ejecutado.
+
+Y un dato de la Fase 14 que dice algo del método: de 17 hallazgos que pasaron por
+refutador, **solo 1 quedó tumbado**, y las nueve gravedades movidas fueron
+**todas a la baja**. En la Fase 13 los refutadores tumbaron 2 de 26 y movieron en
+los dos sentidos. Cuanto mejor apunta el revisor, menos trabajo le queda al
+refutador — pero el refutador sigue haciendo falta para saberlo.
 
 **Y una regla de operación que la Fase 13 aprendió a base de perderla**: la
 revisión se lanza **en dos tandas** —las áreas primero, los refutadores después—.
@@ -411,11 +492,25 @@ lo que juzga**. Van trece fases y la forma concreta ha cambiado tres veces:
 | hasta la 11 | **el banco elige el caso donde su defecto es indetectable** — una semilla, un régimen sin truncado, mallas axiales |
 | 12 | **el criterio mide media ruta** — C4 sumaba solo el pase que no puede crecer; C14 se evaluaba sobre la mediana del mejor bloque |
 | 13 | **el banco mide un simulacro del producto** — C6 reimplementa el delta dentro del test, y el mecanismo que justifica no lo llama nadie |
+| **14** | **volvió a la primera** — N4 se midió al 10 % de fracción móvil, el único régimen donde su conclusión era cierta |
 
-La tercera es la peor de las tres, porque el banco puede estar impecable y el
-producto no tener nada que ver con él. Lo que la destapó fue **cerrar el lazo**:
-hasta que no hubo un cliente que consumiera lo que el servidor manda, no había
-forma de saber que el banco y el producto habían dejado de ser lo mismo.
+La tercera es la peor, porque el banco puede estar impecable y el producto no
+tener nada que ver con él. Lo que la destapó fue **cerrar el lazo**: hasta que no
+hubo un cliente que consumiera lo que el servidor manda, no había forma de saber
+que el banco y el producto habían dejado de ser lo mismo.
+
+**Y la cuarta fila es la que obliga a reescribir esta sección entera.** Hasta la
+Fase 14 se podía contar como una progresión: cada fase descubría una forma más
+sutil que la anterior. No lo es. La 14 arregló la forma de la 13 —los tres
+criterios que medían un simulacro hoy arbitran— **y cometió la forma de la 11**,
+la más antigua y la más burda: elegir el régimen en el que la conclusión sale.
+
+Lo hizo, además, en un fichero que citaba la regla que lo prohíbe. No hace falta
+mala fe: se elige el parámetro «para que el banco separe», y eso *es* elegir la
+escena por su resultado. La lección operativa cabe en una línea:
+
+> **Un parámetro normativo no se ajusta para que el banco separe. Si a la
+> fracción normativa el criterio no separa, el resultado es que no separa.**
 
 Solo en la Fase 11 fueron seis casos de la primera forma:
 
@@ -465,3 +560,19 @@ Están en la Constitución §4 porque cada una costó una corrida inválida:
     con `k` por pura aritmética—, el residuo del ajuste —que aquí lo domina el
     ruido, 4,6 % a 51,0 % en siete corridas— y por fin el recorrido entre
     extremos, que aguanta 10 de 10.
+11. **Un parámetro normativo no se ajusta para que el banco separe** (Fase 14).
+    N4 se publicó en 7,09× con el 10 % de las entidades moviéndose; en el 71,7 %
+    normativo son **1,373×**, y el vigilante que aquel commit declaró inútil sí
+    separaba —56 contra 1—. Es la regla 7 otra vez, y esta vez la incumplió quien
+    la citaba en el mismo fichero.
+12. **Una campaña de mutación corre sobre un árbol AISLADO** (Fase 14). Sobre el
+    compartido, tres corridas de la misma batería en el mismo commit dieron
+    **0, 2 y 4 fallos**, y un `finally` no sobrevive a un `kill`: un agente dejó
+    `udp.py` mutado. El barrido levanta su `git worktree` y comprueba que no tocó
+    el repositorio.
+13. **Un resultado que solo existió en la sesión que lo produjo no cuenta**
+    (Fase 14). Un commit afirmó «4 mutantes, 0 sobreviven» con la campaña corrida
+    desde un directorio temporal y sin guardar — el mismo reproche que esa fase le
+    hacía a la 12 con sus 17 hallazgos sin expediente. Es el paso 7 del proceso
+    —una fase que solo existe en una máquina no está cerrada— aplicado a las
+    mediciones.

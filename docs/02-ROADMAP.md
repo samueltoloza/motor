@@ -333,15 +333,70 @@ porque de una sola vez el panel se quedó sin sesión y la refutación es lo pri
 que se pierde—: 45 hallazgos **todos con número ejecutado**, 24 confirmados, 2
 refutados, **7 cerrados** (los seis corruptores y un grave).
 
-## Fase 14+ — Sin abrir
+## Fase 14 — La deuda de red ✅ (cerrada 2026-08-15 · [informe](fase14-informe.md) · [diseño v2](design/fase14-v2.md) · [panel](design/fase14-v1-panel.md) · [revisión](fase14-revision.md))
+
+**Cuatro subsistemas de cinco. Tres criterios limpios, uno con el alcance
+recortado y dicho, DOS SIN VEREDICTO y uno no superado — el que la fase había
+prometido como su razón de ser.**
+
+Fase de deuda, elegida por el director sobre el subsistema 44 de la Fase 12 y
+sobre frente nuevo. No trae funcionalidad: **294 líneas de producción contra
+2.870 de instrumento**, un cociente de 9,8× que la describe entera. 1.493 tests.
+
+Se entregaron el **bucle arreglado** (52a: `np.isin` → marcado, 0,586×; y
+`ack_bits()` izado, 16.000 recorridos por tick contra 1.600), el **barrido de
+mutantes** de la 13 (54), el **acuse cableado** (51: el servidor deriva la base
+del delta de sus propios acuses, y el vigilante de fotos separa 56 a 1) y los
+**bancos sobre el producto** (53: N5 por divergencia, N7 con oráculo de fuerza
+bruta y banda derivada, 0 de 30 semillas fuera).
+
+**La codificación por lotes (52b) NO se entregó**, y salió por la puerta que el
+diseño le dejó escrita antes de medir: exigía `lote/bucle ≤ 0,25` y dio
+**0,67–0,85×**. Vive verificada byte a byte en `benchmarks/m52b_lote.py`.
+
+**El muro NO era la forma del bucle, y ese es el hallazgo de la fase.** El
+desglose del lote: **73 % el diff** —trabajo por *par cliente-entidad*— contra el
+**0,8 %** de reunir columnas, que era justo lo que el diseño optimizaba. La
+analogía con `global_poses_many` era falsa: allí el eje colapsaba, aquí no.
+
+**Y el modo de fallo dominante no mutó: RETROCEDIÓ.** La Fase 13 dijo que había
+pasado de «el banco elige el caso donde su defecto es indetectable» a «el banco
+mide un simulacro del producto». Esta fase arregló lo segundo y cometió lo
+primero: N4 se publicó en 7,09× midiendo al 10 % de fracción móvil, y al 71,7 %
+normativo son **1,373×**. Un parámetro normativo no se ajusta para que el banco
+separe.
+
+Panel de seis jueces: 54 hallazgos, **13 bloqueantes**, y la premisa central del
+diseño derribada con una cifra que el propio documento escribía una página antes.
+Revisión adversarial: **61 hallazgos**, 5 corruptores, y de 17 que pasaron por
+refutador **solo 1 quedó tumbado**. Los nueve bloqueantes se arreglaron antes del
+informe. Campaña de mutación: **25 mutantes, ninguno sobrevive**, sobre árbol
+aislado.
+
+**Dos defectos de proceso, los dos propios y con la misma forma —un resultado que
+solo existió en la sesión que lo produjo—**: las campañas de mutación corrían
+sobre el árbol compartido (0, 2 y 4 fallos en tres corridas del mismo commit) y
+un commit afirmó una campaña sin expediente escrito, que es el reproche que esta
+misma fase le hace a la Fase 12.
+
+---
+
+## Fase 15+ — Sin abrir
 
 Lo que la deuda acumulada pide, por orden de peso:
 
-1. **La deuda de red**: C6 medido sobre el producto, el mapa de acuse cableado o
-   declarado sin consumidor, y la serialización de los N clientes a la vez.
-2. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14, y sus 17
+1. **El trabajo por par cliente-entidad**, que es el muro **medido**: el 73 % del
+   coste de serializar. Agrupar llamadas ya se probó y compra 1,2–1,5×.
+2. **La seguridad de la red**: `connection_id` de 8 B —sin él un tercero deja
+   muda a una víctima **27,31 minutos** con un solo datagrama— y el testigo no
+   predecible que el 51 necesita para autenticar de verdad. Aplazado **dos
+   veces**: estaba en la revisión de la Fase 13.
+3. **Un `sim` publicable**. `sim/suelo = 0,9203` contra el 1,5 que la regla
+   exige: mientras el suelo de plataforma no se distinga de la simulación, N3a y
+   cualquier presupuesto que la use quedan sin veredicto por construcción.
+4. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14, y sus 17
    hallazgos de revisión — que **no tienen expediente escrito**.
-3. Lo que quedaba del catálogo: UI, post-proceso, visual scripting, editor (que
+5. Lo que quedaba del catálogo: UI, post-proceso, visual scripting, editor (que
    llega **después** de que el runtime demuestre su presupuesto: un editor sobre
    un runtime sin validar es el modo de muerte clásico).
 
