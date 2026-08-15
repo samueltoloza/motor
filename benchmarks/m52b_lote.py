@@ -152,6 +152,7 @@ class BatchEncoder:
         *,
         tick: int,
         acked_ticks: list[int | None],
+        modified: np.ndarray | None = None,
     ) -> list[bytes]:
         """Empaqueta el tick para los `k` clientes. Devuelve `k` `bytes`.
 
@@ -168,7 +169,9 @@ class BatchEncoder:
         self.stats.bytes_full += int(por_entidad * ids.size + k * self.schema.fixed_overhead)
 
         t0 = time.perf_counter()
-        enviar, bajas_de, base_usada = self._select(clients, offsets, ids, columns, acked_ticks)
+        enviar, bajas_de, base_usada = self._select(
+            clients, offsets, ids, columns, acked_ticks, modified
+        )
         self.stats.select_ms += (time.perf_counter() - t0) * 1000.0
         salida = self._pack(clients, offsets, ids, columns, enviar, bajas_de, base_usada, tick)
 
@@ -184,7 +187,7 @@ class BatchEncoder:
 
     # -- el trabajo vectorizado (partida 1) --------------------------------
 
-    def _select(self, clients, offsets, ids, columns, acked_ticks):
+    def _select(self, clients, offsets, ids, columns, acked_ticks, modified=None):
         """Qué filas manda cada cliente y qué `NetId` da de baja. **Sin bucle
         sobre clientes en el trabajo pesado**: se recorren los ticks base
         distintos, que son 18 a los parámetros normativos, no los 50 clientes.
@@ -205,10 +208,33 @@ class BatchEncoder:
 
         for base_tick, quienes in por_base.items():
             foto = self._pending[base_tick]
-            self._diff_group(foto, quienes, clients, offsets, ids, columns, enviar, bajas_de)
+            self._diff_group(
+                foto,
+                quienes,
+                clients,
+                offsets,
+                ids,
+                columns,
+                enviar,
+                bajas_de,
+                modified,
+                base_tick,
+            )
         return enviar, bajas_de, base_usada
 
-    def _diff_group(self, foto, quienes, clients, offsets, ids, columns, enviar, bajas_de):
+    def _diff_group(
+        self,
+        foto,
+        quienes,
+        clients,
+        offsets,
+        ids,
+        columns,
+        enviar,
+        bajas_de,
+        modified=None,
+        base_tick=None,
+    ):
         """El diff de todos los clientes que comparten base, de una vez."""
         # Tramos actuales y de la base, concatenados con su cliente en la clave.
         actual_idx = np.concatenate(
@@ -242,14 +268,22 @@ class BatchEncoder:
         # Las ALTAS —lo que entra y no estaba— viajan aunque no hayan cambiado.
         cambia = ~conocido
         if conocido.any():
-            fila_base = base_idx[orden[pos[conocido]]]
-            for nombre, columna in columns.items():
-                antes = foto.columns[nombre][fila_base]
-                ahora = np.asarray(columna)[actual_idx[conocido]]
-                difiere = antes != ahora
-                if difiere.ndim > 1:
-                    difiere = difiere.any(axis=tuple(range(1, difiere.ndim)))
-                cambia[np.flatnonzero(conocido)[difiere]] = True
+            if modified is not None:
+                # El marcado del subsistema 56, tambien en el lote: si no, este
+                # banco compararia lote-sin-marcado contra bucle-con-marcado, que
+                # son dos productos distintos.
+                cambia[np.flatnonzero(conocido)] |= np.asarray(modified)[
+                    actual_idx[conocido]
+                ] > int(base_tick or 0)
+            else:
+                fila_base = base_idx[orden[pos[conocido]]]
+                for nombre, columna in columns.items():
+                    antes = foto.columns[nombre][fila_base]
+                    ahora = np.asarray(columna)[actual_idx[conocido]]
+                    difiere = antes != ahora
+                    if difiere.ndim > 1:
+                        difiere = difiere.any(axis=tuple(range(1, difiere.ndim)))
+                    cambia[np.flatnonzero(conocido)[difiere]] = True
         self.stats.spawns_sent += int((~conocido).sum())
 
         enviar[actual_idx] = cambia
@@ -404,12 +438,14 @@ def _mundo(seed: int):
     return rng, xz, grid, clientes, columnas
 
 
-def _mover(rng, xz, grid, clientes, columnas) -> None:
+def _mover(rng, xz, grid, clientes, columnas, modified=None, tick: int = 0) -> None:
     cuantos = int(ENTIDADES * FRACCION_MOVIL)
     quienes = rng.choice(ENTIDADES, cuantos, replace=False)
     xz[quienes] += rng.normal(0.0, 0.6, (cuantos, 2)).astype(np.float32)
     np.clip(xz, 0.0, LADO, out=xz)
     columnas["pos"][:, :2] = xz
+    if modified is not None:
+        modified[quienes] = tick  # quien muta, marca (subsistema 56)
     grid.rebuild(xz)
     clientes += rng.normal(0.0, 0.8, clientes.shape).astype(np.float32)
     np.clip(clientes, 0.0, LADO, out=clientes)
