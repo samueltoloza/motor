@@ -354,8 +354,23 @@ antes del informe y no después.
 
 Dos graves, diez medios y cinco leves. **Ninguno falsea un criterio ni corrompe
 estado**, que es la razón por la que se cierra la fase con ellos declarados en
-vez de abiertos en silencio. Su detalle está en los informes de la revisión;
+vez de abiertos en silencio. ~~Su detalle está en los informes de la revisión;~~
 pasan a la Fase 13 como deuda.
+
+> **Corrección escrita en la Fase 16 (subsistema P9).** La frase tachada era
+> falsa: **esos informes nunca se escribieron**. De la revisión de esta fase solo
+> quedaron el recuento por gravedad y la descripción de los dieciséis cerrados,
+> que están más arriba en este mismo documento. Los diecisiete restantes se
+> perdieron, y cuatro fases después no hay forma de reconstruirlos.
+>
+> Lo que hay en su lugar es [`fase12-revision.md`](fase12-revision.md): la
+> revisión de esta superficie **rehecha sobre el código de hoy**. **No los
+> recupera — los sustituye**, y lo dice en su cabecera. 39 hallazgos, los 39 con
+> número ejecutado, sobre las **4.465 líneas** de la Fase 12 que siguen vivas.
+>
+> Lo que sí se pudo comprobar de entonces: **ninguna de las dieciséis
+> correcciones está muerta**, verificado reintroduciendo cada defecto y
+> ejecutando su test.
 
 ---
 
