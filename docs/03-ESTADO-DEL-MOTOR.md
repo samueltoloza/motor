@@ -1,13 +1,13 @@
 # Estado del motor — informe transversal
 
-**Fecha:** 2026-08-15 · **Fases 0–14 cerradas** · **1.493 tests** con `--hardware`
+**Fecha:** 2026-08-16 · **Fases 0–15 cerradas** · **1.530 tests** con `--hardware`
 
 Este documento reúne, en un solo sitio, **qué hay implementado y qué mide cada
 pieza**. No sustituye a los informes de fase: cada número de aquí sale de uno de
 ellos y enlaza a él. Lo que añade es la vista de conjunto — qué se optimizó, con
 qué factor, y qué sigue sin cerrarse.
 
-**Máquina de referencia, la misma en las quince fases:** Intel Core i7-1065G7 (Ice
+**Máquina de referencia, la misma en las dieciséis fases:** Intel Core i7-1065G7 (Ice
 Lake, 4c/8t) · 16 GB · Intel Iris Plus (iGPU) · Windows 10 · CPython 3.14.6
 (MSVC, GIL) · numpy 2.5.1 · wgpu-py 0.31.1 · glfw 2.10.2.
 
@@ -26,7 +26,7 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | `engine.render` | 22 | 8.193 | Features, pases, PBR, sombras y cascadas, post, raymarcher, partículas, skinning, transform, terreno |
 | `engine.assets` | 12 | 3.673 | Identidad, cocinado, glTF, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
 | `engine.rhi` | 4 | 2.835 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
-| `engine.net` | 10 | 2.757 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
+| `engine.net` | 10 | 3.269 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
 | `engine.ecs` | 8 | 1.846 | Arquetipos columnar, queries duales, command buffers, prefabs y escenas |
 | `engine.light` | 4 | 1.142 | Luces, clustering Forward+, IBL difuso y especular |
 | `engine.anim` | 5 | 1.041 | Contactos, mezcla por peso, grafo con *stride warping*, root motion |
@@ -47,24 +47,28 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **31.062 líneas** |
+| **Motor** (`src/engine`, Python) | **31.574 líneas** |
 | **Nivel C** (`src/engine/native/*.c`) | **664 líneas** |
-| **Tests** | **31.834 líneas** · 69 ficheros · 1.493 tests |
-| **Bancos** (`benchmarks/`) | **10.707 líneas** · 42 ficheros |
-| **Juegos** (`games/`) | **3.613 líneas** |
-| **Documentación** (`docs/`) | **19.841 líneas** · 73 ficheros |
+| **Tests** | **33.129 líneas** · 72 ficheros · 1.530 tests |
+| **Bancos** (`benchmarks/`) | **11.662 líneas** · 46 ficheros |
+| **Juegos** (`games/`) | **3.753 líneas** |
+| **Documentación** (`docs/`) | **21.366 líneas** · 78 ficheros |
 
 La proporción que importa, y **sigue separándose**: hay **más líneas de test y
-banco (42.541) que de motor y juego (34.675)**. En la Fase 11 estaban casi
-empatadas (30.186 contra 27.845), en la 13 el instrumento pesaba un 15 % más, y
-hoy pesa un **23 %** más.
+banco (44.791) que de motor y juego (35.327)**. En la Fase 11 estaban casi
+empatadas (30.186 contra 27.845), en la 13 el instrumento pesaba un 15 % más, en
+la 14 un 23 %, y hoy un **27 %**.
 
-La Fase 14 lo enseña en un solo cociente: entregó **294 líneas de producción y
-2.870 de instrumento**, o sea **9,8×**. Fue una fase de deuda y por eso el número
-es extremo, pero la dirección es la de siempre.
+La Fase 14 lo enseñó en un cociente extremo: 294 líneas de producción contra
+2.870 de instrumento, **9,8×**. La Fase 15 baja a **2,5×** (+382 contra +960), y
+**no por virtud**: tuvo que escribir producción para arreglar lo que la 14 dio
+por cerrado — la prueba de recepción entera, la confirmación de ruta, la poda de
+fichas y el camino de reconexión.
 
-No es celo. Es que en catorce fases el modo de fallo dominante no ha sido escribir
+No es celo. Es que en quince fases el modo de fallo dominante no ha sido escribir
 código incorrecto, sino **medirlo con un instrumento que no podía verlo fallar**.
+La Fase 15 lo llevó al extremo: sus **cinco criterios nuevos aprobaban el código
+sin el mecanismo que existían para medir**.
 
 ---
 
@@ -223,6 +227,20 @@ byte— compra solo **1,2×–1,5×**, y el desglose dice por qué:
 **El coste es por PAR cliente-entidad, no por cliente**, y agrupar llamadas no lo
 quita. Reunir las columnas —lo que aquel diseño optimizaba— cuesta el **0,8 %**.
 
+**La Fase 15 lo intentó por los dos caminos que quedaban, y ninguno pasa.**
+Quitar la comparación de columnas —el 59-60 % del diff— con un marcado por
+entidad da **0,6640×**, IC90 [0,6101..0,7027] contra una puerta de 0,60:
+**NO SUPERADO**, y con el estadístico correcto, no con la banda que antes lo
+dejaba «sin veredicto». Y reabrir el lote con el diff ya abaratado da **0,8798×**
+[0,8087..0,9836] contra la puerta de 0,25 — el número que aquel commit publicó
+como 1,0519× no reproduce en 22 corridas de dos revisores independientes.
+
+Con eso, **el descarte algorítmico está medido** y lo que queda es la escalada de
+la Constitución §3: vectorizar el eje que no colapsa y, si no, Cython o mypyc
+antes que C, con el camino puro conservado de oráculo. Con una condición previa
+que hoy no se cumple: **el marcado del 56 no tiene productor en producción**, así
+que ese 59-60 % no está quitado en el juego, solo en el banco.
+
 Con el `sim` normativo fijado **por comando** (`games.colonia 20000 --headless`,
 física ON), la Fase 14 publicó:
 
@@ -320,10 +338,37 @@ mutantes que sobrevivían al banco de producto bajan de **7 a 3**, y los tres qu
 quedan están nombrados —`was_acked` y `latest_acked` son API muerta, y el vuelco
 de `sequence_newer` no lo alcanza ningún banco—.
 
-**Lo que estos números NO garantizan**: el 51 **no autentica**. Quita el camino
-por la carga, no el de la cabecera, y sin un testigo no predecible basta con que
-el `write` del juego falle una vez para que el cliente diverja **21 de 300
-ticks**.
+**Y la autoridad del 51 no era autoridad hasta la Fase 15.** `ack` y `ack_bits`
+los escribe el cliente: el 51 cerró el camino por la carga y dejó abierto el de
+la cabecera, y el 58 añadió una ficha **sin retirar el viejo**, así que hubo dos
+autoridades sobre `acked_tick` y ganaba la débil —`acked_tick = 9` con cero ticks
+aplicados, 5 de 5 semillas—. Lo cerró la Fase 15:
+
+| Pieza | Criterio | El número |
+|---|---|---|
+| **Autoridad** | N3: la prueba de recepción no se fabrica | **0 de 40** secuencias plausibles la consiguen · con el camino viejo, `delivered_tick = 6` |
+| | N3: ni tirando fragmentos | 30 de 90 datagramas aceptados, **0 mensajes reensamblados, `acked_tick = None`** (con ficha por tick: 29 de 30) |
+| **Sesión** | N4: un tercero no entra en la sesión ajena | **20 de 20** órdenes legítimas · el sabotaje —sesión por dirección— da **0 de 20 y +20 rancios** |
+| | N4: el saludo no es un generador ni un amplificador | 200 saludos falsificados → **1 sesión, 0 B de estado, 0,867×** (antes: 13.485,6× sobre socket real) |
+| **Higiene** | N6: las fichas no crecen con la partida | **32 vivas** a los ticks 100/200/400, horizonte 40 (antes: lineal, 344 MiB/h con 50 clientes) |
+| | N6: una prueba repetida no confirma nada | `acked_tick` sigue en `None` (antes: **+33 ticks** de adelanto) |
+| | N6: el cliente vuelve tras un corte | **17 ticks aplicados** tras un corte de 35 (antes: **NUNCA**) |
+
+Los once los verifica una **campaña de mutantes** ejecutable
+(`benchmarks/m58_mutantes_sesion.py`): doce mutantes, once mueren, el control
+inocuo sobrevive.
+
+**Lo que estos números NO garantizan**: un atacante **on-path** ve la prueba y el
+`connection_id` en claro —exige cifrar el canal— y una inundación de saludos
+**desde muchas direcciones distintas** sigue gastando memoria hasta
+`max_sessions = 200`, porque no hay cookie sin estado.
+
+**Y C10 y C2 no ven la cabecera.** C10 publicaba `8,84 MB/s` de **carga útil**, y
+por eso dio el mismo número antes y después de que el 58 subiera la cabecera un
+86 %. Medido en el cable: **9,08 MB/s**, la cabecera es el 2,71 % del tráfico y la
+holgura real son **0,92 MB/s** — el único denominador, donde antes había tres
+(2,74 / 1,16 / 0,95, con un factor 2,36× entre los dos primeros). C2 sigue
+publicando un suelo de 16 B cuando el del cable pasó de 30 a **42 B**.
 
 ### Plataforma y contenido
 
@@ -439,11 +484,21 @@ en el régimen donde su conclusión era cierta**:
 | 12 | **`Client._apply` no es atómico**. Ya no lo promete el docstring, pero el mundo local puede quedar a medias | Fase 13 |
 | 13 | **19 hallazgos medios y leves de la Fase 13 sin refutar**: no pasaron por adversario y no tienen el mismo estatus | Fase 13 |
 | 14 | **Tres tests dependen del estado térmico sin declararlo**: `test_audio` C4Underruns, `test_shadow` C6 y el HUD de `test_slice_completo` fallan bajo carga y pasan en aislamiento | Fase 13 |
-| 15 | **El servidor NO autentica al cliente**: `ack` y `ack_bits` los escribe él, así que el 51 cierra el camino por la carga y no el de la cabecera. Sin testigo no predecible, un `write` que falla una vez da **21/300 divergentes** | Fase 14 |
-| 16 | **Sin `connection_id`**: un tercero deja muda a una víctima **27,31 minutos** con un solo datagrama. Estaba en la revisión de la Fase 13 y se ha aplazado **dos veces** | Fase 13/14 |
-| 17 | **N1 se ejecuta a 1/37 de su alcance**: 400 pares de los 15.000 que su enunciado pide, y el 52,3 % son fotos donde los dos brazos coinciden trivialmente | Fase 14 |
-| 18 | **`was_acked` y `latest_acked` son API pública muerta**: nadie las llama en producción. Hay un test que lo fija hasta que se cablee o se borre | Fase 14 |
-| 19 | **19 hallazgos medios y leves de la Fase 14 sin refutar**, más 10 corruptores/graves que no vieron refutador por recorte declarado | Fase 14 |
+| 15 | ~~El servidor NO autentica al cliente~~ · ~~Sin `connection_id`~~ | **cerrados en la Fase 15** (N3 y N4) |
+| 16 | **El 56 no tiene productor en producción**: `DeltaEncoder(` = 0 en `src/` y `games/`, y `engine.net` no aparece en `sys.modules` tras 630 frames de colonia. El 59-60 % que dice haber quitado **no está quitado en el producto** | Fase 15 |
+| 17 | **El contrato del 56 exige orden de fase** —«marcar antes de serializar»— sin escribir ni comprobar: 300 filas mutadas tarde dan **200 divergentes permanentes**. Inofensivo hasta que haya productor; corruptor en cuanto lo haya | Fase 15 |
+| 18 | **`modified` desalineado por ORDEN pasa mudo**: el 66,5 % del conjunto enviado sale erróneo sin excepción ni contador. (Por tamaño sí revienta) | Fase 15 |
+| 19 | **N2b no caza su corruptor**: el mutante que hace que `encode` ignore `modified` en silencio pasa la batería entera (medido sobre los 1.514 de entonces) | Fase 15 |
+| 20 | **Cuatro puertas por absoluto de tiempo vivas**: `partida_ecs_3ms`, `python_total_6ms`, `PRESUPUESTO_MS` —decide el N sostenible del proyecto— y `TICK_MS`, que **corre en el CI** | Fase 12/15 |
+| 21 | **C14 publica 5,20×, que no reproduce** (5 corridas: 4,09..4,28), y su banda por ronda cruza el umbral 2,0: por la regla que la propia Fase 15 impone a N2a quedaría sin veredicto | Fase 15 |
+| 22 | **La foto completa de 20.000 entidades NO cabe**: el tope real es 255 × 1.170 = **298.350 B ≈ 17.545 entidades**, y no cabía tampoco antes del 58 | Fase 13/15 |
+| 23 | **`sim_p50` de la Fase 15 no es comparable** con el de las anteriores por el bloque de suelo intercalado. Si contamina el frame que mide quedó **SIN VEREDICTO**: 0,9650 [0,6297..1,2983] | Fase 15 |
+| 24 | **El coste de CPU del 58 quedó SIN VEREDICTO**: `step_once` con prueba / sin prueba da **1,0522 [0,8710..1,2873]**, banda que cruza 1,0 | Fase 15 |
+| 25 | **Atacante on-path e inundación desde muchas direcciones**: fuera de alcance y escritos en el modelo de amenaza. Lo primero exige cifrar el canal; lo segundo, una cookie con `HMAC(secreto, source, época)` | Fase 15 |
+| 26 | **`m52b_lote.py` se importa por ruta y ningún test del CI lo toca** (`grep BatchEncoder tests/*.py` = 0). El 57 apoya su conclusión sobre él | Fase 14/15 |
+| 27 | **Los controles nulos del 56 y el 57 corren siempre en última posición**, fuera de la inversión de orden: barren 0,88-1,10 alrededor de un 1,00 teórico | Fase 15 |
+| 28 | **`was_acked` y `latest_acked` son API pública muerta**: nadie las llama en producción. Hay un test que lo fija hasta que se cablee o se borre | Fase 14 |
+| 29 | **19 hallazgos medios y leves de la Fase 14 sin refutar**, más 10 corruptores/graves por recorte declarado; y de la Fase 15, **25 corruptores/graves sin refutar** de 43 emitidos | Fase 14/15 |
 
 ---
 
@@ -455,7 +510,7 @@ verde**. El panel juzga el diseño *antes de la primera línea de código*. El
 séptimo paso existe porque faltaba: la Fase 11 entera se cerró en local y se
 acumularon 38 commits sin subir.
 
-**Lo que el panel ha atrapado antes de implementar, en catorce fases:** un esquema
+**Lo que el panel ha atrapado antes de implementar, en quince fases:** un esquema
 de timestamps inimplementable (F2), un `world.iter` con proxies vivos a 3× el
 presupuesto —medido, no opinado: 1.081 ns/entidad— (F3), el GIL retenido por
 `json.loads` que refundó la arquitectura de assets (F5), una escala objetivo
@@ -465,15 +520,16 @@ con nota perfecta—, y en la F14 la **premisa central del diseño**, derribada 
 una cifra que el propio documento escribía una página antes: «1 a 3 ticks base
 distintos» contra los **18** que su §51 implicaba.
 
-**Lo que la revisión adversarial ha atrapado después:** entre 10 y 61 defectos
-por fase. Las cuatro últimas: **23 en la Fase 11**, **33 en la Fase 12**, **45 en
-la Fase 13** y **61 en la Fase 14** — todos con número ejecutado.
+**Lo que la revisión adversarial ha atrapado después:** entre 10 y 64 defectos
+por fase. Las cinco últimas: **23 en la Fase 11**, **33 en la Fase 12**, **45 en
+la Fase 13**, **61 en la Fase 14** y **64 en la Fase 15** — todos con número
+ejecutado.
 
-Y un dato de la Fase 14 que dice algo del método: de 17 hallazgos que pasaron por
-refutador, **solo 1 quedó tumbado**, y las nueve gravedades movidas fueron
-**todas a la baja**. En la Fase 13 los refutadores tumbaron 2 de 26 y movieron en
-los dos sentidos. Cuanto mejor apunta el revisor, menos trabajo le queda al
-refutador — pero el refutador sigue haciendo falta para saberlo.
+Y una tendencia que dice algo del método: los refutadores tumbaron **2 de 26** en
+la Fase 13, **1 de 17** en la 14 y **0 de 18** en la 15, con las gravedades
+movidas **todas a la baja** en las dos últimas. Cuanto mejor apunta el revisor,
+menos trabajo le queda al refutador — pero el refutador sigue haciendo falta para
+saberlo, y que no tumbe nada es el peor resultado posible para el revisado.
 
 **Y una regla de operación que la Fase 13 aprendió a base de perderla**: la
 revisión se lanza **en dos tandas** —las áreas primero, los refutadores después—.
@@ -485,7 +541,7 @@ sentidos, y en un caso **agrandó** el hallazgo al intentar tumbarlo.
 ### El modo de fallo dominante de este proyecto, y cómo ha mutado
 
 No es escribir código incorrecto. Es **escribir un banco que no puede ver fallar
-lo que juzga**. Van trece fases y la forma concreta ha cambiado tres veces:
+lo que juzga**. Van quince fases y la forma concreta ha cambiado cuatro veces:
 
 | Fase | La forma que tomó |
 |---|---|
@@ -493,6 +549,7 @@ lo que juzga**. Van trece fases y la forma concreta ha cambiado tres veces:
 | 12 | **el criterio mide media ruta** — C4 sumaba solo el pase que no puede crecer; C14 se evaluaba sobre la mediana del mejor bloque |
 | 13 | **el banco mide un simulacro del producto** — C6 reimplementa el delta dentro del test, y el mecanismo que justifica no lo llama nadie |
 | **14** | **volvió a la primera** — N4 se midió al 10 % de fracción móvil, el único régimen donde su conclusión era cierta |
+| **15** | **el criterio aprueba el código SIN el mecanismo** — los cinco a la vez: quitar la ficha del cable dejaba la batería entera en verde |
 
 La tercera es la peor, porque el banco puede estar impecable y el producto no
 tener nada que ver con él. Lo que la destapó fue **cerrar el lazo**: hasta que no
@@ -512,6 +569,22 @@ escena por su resultado. La lección operativa cabe en una línea:
 > **Un parámetro normativo no se ajusta para que el banco separe. Si a la
 > fracción normativa el criterio no separa, el resultado es que no separa.**
 
+**Y la quinta fila cierra el argumento de que esto sea una progresión.** La Fase
+15 no descubrió una forma más sutil: descubrió que las cinco anteriores compartían
+una raíz. El banco se escribe **contra el mecanismo que uno acaba de poner, en
+vez de contra el fallo que el código podría cometer**. Por eso N3 aprobaba un
+árbol sin ficha, N4 daba 20 de 20 con el código de antes del 58, y N1 leía un
+diccionario escrito en el propio test.
+
+Lo que separa las dos cosas no es más cuidado al escribir el banco: es **romper el
+código a propósito y comprobar que el banco lo nota**. La Fase 15 dejó la campaña
+como paso obligatorio antes de cerrar, y su primera corrida encontró que **tres de
+los arreglos de esa misma fase sobrevivían**: el código estaba arreglado y el test
+no estaba escrito.
+
+> **Un mecanismo sin sabotaje ejecutado no está verificado, aunque lo haya
+> escrito quien conoce el fallo.**
+
 Solo en la Fase 11 fueron seis casos de la primera forma:
 
 | Criterio | Por qué no podía ver su defecto |
@@ -523,7 +596,8 @@ Solo en la Fase 11 fueron seis casos de la primera forma:
 | C20 pausa | el banco eligió un sistema de presentación de **solo lectura** |
 | C5 física | el guardián llevaba dos fases corriendo solo en C, sin ejecutar la línea de Python que fue escrito para vigilar |
 
-Y arreglándolos, **tres veces mi propio banco tampoco discriminaba**. Por eso la
+Y arreglándolos, **tres veces mi propio banco tampoco discriminaba**; en la Fase
+15 volvieron a ser tres, esta vez sobre arreglos recién escritos. Por eso la
 campaña de mutación no es una formalidad del proceso: **es la única parte que
 comprueba el resto.**
 
@@ -576,3 +650,21 @@ Están en la Constitución §4 porque cada una costó una corrida inválida:
     hacía a la 12 con sus 17 hallazgos sin expediente. Es el paso 7 del proceso
     —una fase que solo existe en una máquina no está cerrada— aplicado a las
     mediciones.
+14. **La banda de un criterio es el INTERVALO DE CONFIANZA del estimador, no la
+    dispersión de la muestra** (Fase 15). N2a publicaba el p10-p90 de los
+    cocientes por ronda, que describe cómo varían las rondas entre sí y **no
+    encoge al medir más**: anchura 0,383 con n=12 y 0,329 con n=40, y **11 de 11
+    corridas sin veredicto**. Con el IC bootstrap de la mediana pareada la
+    anchura baja a 0,0926 y el veredicto existe — y es **NO SUPERADO**. Un
+    criterio que no puede concluir por construcción no es un criterio: es una
+    excusa con formato de número.
+15. **Un criterio se comprueba contra el fallo, no contra el mecanismo**
+    (Fase 15). Los cinco criterios nuevos de esa fase aprobaban el código **sin**
+    el mecanismo que existían para medir: quitar la ficha del cable dejaba la
+    batería entera en `rc = 0`. Todo criterio nuevo entra con su mutante, y el
+    mutante corre **antes de cerrar la fase**.
+16. **Un registro escrito a mano no ata nada** (Fase 15). N1 recorría un
+    diccionario dentro del propio test: un banco con umbral por absoluto de 8,0
+    ms imprimía «SUPERADO» y el criterio pasaba 6 de 6. Lo que se declara se
+    **descubre** —quien publica veredicto declara contra qué— y lo declarado se
+    contrasta con la constante que el código usa de verdad.

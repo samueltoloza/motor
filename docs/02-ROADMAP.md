@@ -381,22 +381,84 @@ misma fase le hace a la Fase 12.
 
 ---
 
-## Fase 15+ — Sin abrir
+## Fase 15 — El par, la seguridad y el instrumento ✅ (cerrada 2026-08-16 · [informe](fase15-informe.md) · [diseño v2](design/fase15-v2.md) · [panel](design/fase15-v1-panel.md) · [revisión](fase15-revision.md))
+
+**Cuatro subsistemas entregados y NINGUNO como se publicó. La revisión midió que
+los cinco criterios nuevos —N1 a N5— no arbitraban: ninguno era falso, todos
+aprobaban el código sin el mecanismo que existían para medir.**
+
+Tres frentes de los cinco que el director propuso; el catálogo y la deuda de la
+12 se sacaron del alcance por decisión suya. **+382 líneas de producción y +960
+de instrumento** —cociente 2,5×, la mitad que el 9,8× de la 14, y no por virtud:
+esta fase tuvo que escribir producción para arreglar lo que la anterior dio por
+cerrado—. CI local: **1.530 pasan, 1 saltado, 4 xfail**.
+
+Se entregaron el **instrumento** (55: `publicabilidad()` como cociente pareado y
+el suelo intercalado con los frames), el **marcado por entidad** (56), el **lote
+reabierto** (57) y la **sesión con prueba de recepción** (58).
+
+**El lote NO se entrega, por segunda fase consecutiva.** Corregido el número que
+el commit publicó: no es 1,0519× sino **0,8798× [0,8087..0,9836]**, contra una
+puerta de 0,25. La frase «el 56 se comió la ventaja del lote» es falsa.
+
+**N2a emite veredicto por primera vez, y es NO SUPERADO.** Su banda era el
+p10-p90 de la muestra —dispersión poblacional, que no encoge al medir más: 0,383
+con n=12 y 0,329 con n=40, y 11 de 11 corridas sin veredicto—. Con el IC
+bootstrap de la mediana pareada: **0,6640×, IC90 [0,6101..0,7027]**. El suspenso
+llevaba ahí desde el principio, tapado por el estadístico equivocado.
+
+**La seguridad de red se cierra en tres de sus cuatro frentes.** La prueba pasó
+de ser una ficha por tick —falsificable tirando fragmentos, y **más barata cuanto
+más normativa la población**: 1,4 % del tráfico a cinco mil entidades— a una
+ficha por datagrama con prueba por XOR. Y el saludo pasó de **13.485,6× de
+amplificación medida sobre socket real a 0,867×**, porque ya no se manda estado a
+quien no ha probado retorno de ruta. Queda fuera el atacante *on-path*.
+
+**Y ACU-1 de la Fase 14 seguía vivo dos fases después.** El 58 añadió la ficha
+sin retirar el camino de cabecera: dos autoridades sobre `acked_tick` y ganando
+la que el cliente escribe —`acked_tick = 9` con cero ticks aplicados, 5 de 5
+semillas—.
+
+Revisión adversarial: **64 hallazgos**, 61 con número ejecutado, y de 18 que
+pasaron por refutador **ninguno quedó tumbado** — el peor resultado de las cinco
+revisiones del proyecto. Los once bloqueantes se arreglaron antes del informe.
+
+**El defecto de proceso, y es el tercero seguido con la misma forma:** el
+mecanismo se escribe, el banco se escribe, y el banco se escribe **contra el
+mecanismo que uno acaba de poner en vez de contra el fallo que podría cometer**.
+NET-2 en la 13, ACU-1 en la 14, los cinco criterios en la 15. La defensa que esta
+fase añade es la **campaña de mutantes obligatoria antes de cerrar**
+(`benchmarks/m58_mutantes_sesion.py`): doce mutantes, once mueren, un control
+inocuo sobrevive. Tres de los arreglos de esta fase la sobrevivieron a la
+primera, porque el código estaba arreglado y el test no estaba escrito.
+
+---
+
+## Fase 16+ — Sin abrir
 
 Lo que la deuda acumulada pide, por orden de peso:
 
-1. **El trabajo por par cliente-entidad**, que es el muro **medido**: el 73 % del
-   coste de serializar. Agrupar llamadas ya se probó y compra 1,2–1,5×.
-2. **La seguridad de la red**: `connection_id` de 8 B —sin él un tercero deja
-   muda a una víctima **27,31 minutos** con un solo datagrama— y el testigo no
-   predecible que el 51 necesita para autenticar de verdad. Aplazado **dos
-   veces**: estaba en la revisión de la Fase 13.
-3. **Un `sim` publicable**. `sim/suelo = 0,9203` contra el 1,5 que la regla
-   exige: mientras el suelo de plataforma no se distinga de la simulación, N3a y
-   cualquier presupuesto que la use quedan sin veredicto por construcción.
+1. **Cablear el 56 en producción, o declararlo prototipo de banco.**
+   `DeltaEncoder(` = 0 en `src/` y `games/`; `engine.net` no aparece en
+   `sys.modules` tras 630 frames de colonia. El 59-60 % que el 56 dice haber
+   quitado **no está quitado en el producto** — es la forma de NET-2 un piso más
+   abajo. Y con productor, el contrato «marcar **antes** de serializar» pasa de
+   inofensivo a corruptor: 300 filas mutadas tarde dan 200 divergentes
+   permanentes.
+2. **El trabajo por par cliente-entidad, ahora con el descarte algorítmico
+   medido.** Es el muro: 73 % del coste. Agrupar llamadas se probó dos veces y no
+   compra —0,88× contra una puerta de 0,25—. Lo que queda es la escalada de la
+   Constitución §3: vectorizar el eje que no colapsa, y si no, Cython/mypyc antes
+   que C, con el camino puro conservado de oráculo.
+3. **Las cuatro puertas por absoluto de tiempo que siguen vivas**:
+   `partida_ecs_3ms`, `python_total_6ms`, `PRESUPUESTO_MS` —que decide el N
+   sostenible del proyecto— y `TICK_MS`, que **corre en el CI**.
 4. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14, y sus 17
    hallazgos de revisión — que **no tienen expediente escrito**.
-5. Lo que quedaba del catálogo: UI, post-proceso, visual scripting, editor (que
+5. **El atacante on-path y la cookie sin estado.** Lo primero exige cifrar el
+   canal; lo segundo, `HMAC(secreto, source, época)` para que una inundación
+   desde muchas direcciones no gaste memoria hasta `max_sessions`.
+6. Lo que quedaba del catálogo: UI, post-proceso, visual scripting, editor (que
    llega **después** de que el runtime demuestre su presupuesto: un editor sobre
    un runtime sin validar es el modo de muerte clásico).
 
