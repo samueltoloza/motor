@@ -50,6 +50,7 @@ nada contra lo que comprobarse.
 
 import numpy as np
 
+from conftest import entrar_en_sesion
 from engine.net import (
     Client,
     DeltaEncoder,
@@ -81,6 +82,18 @@ LATENCIA_ACUSE = 2
 FRACCION_MOVIL = 0.717
 #: Umbral de N6, heredado de C3.
 N6_UMBRAL = 0.85
+
+#: Lo que este banco compara (N1). Ver `benchmarks/m56_diff.py`.
+PUERTAS = {
+    "N6/bytes": {
+        "magnitud": "bytes",
+        "denominador": "la foto completa del mismo tick",
+        "umbral": 0.85,  # literal: ver `benchmarks/m56_diff.PUERTAS`
+        "constante": "N6_UMBRAL",
+    },
+    "N5/divergencia": {"magnitud": "distancia", "denominador": None, "umbral": 0.0},
+}
+
 #: Umbral de N7 sobre la MEDIA de los clientes, no por cliente — y **derivado de
 #: la dispersión del propio oráculo**, no heredado.
 #:
@@ -266,8 +279,7 @@ def _lazo_real(*, base: str, seed: int, ticks: int = 300, perdida: float = PERDI
     # una vez: el criterio firmaría «divergencia 0,000000» sobre un lazo por el
     # que no viajó un byte. Las tres semillas del banco sobrevivían por suerte.
     for intento in range(20):
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=intento)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=intento)
         link.pump(intento)
         if srv.session("cli") is not None:
             break

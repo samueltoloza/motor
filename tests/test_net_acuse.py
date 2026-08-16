@@ -55,6 +55,7 @@ después.
 
 import numpy as np
 
+from conftest import entrar_en_sesion
 from engine.net import Connection, DeltaEncoder, FieldSpec, LocalLink, Server, WireSchema
 from engine.net.client import ACK_SIZE, acked_tick_of
 from engine.net.protocol import MAX_FRAGMENT_PAYLOAD, MAX_FRAGMENTS
@@ -125,10 +126,12 @@ class _ClienteMentiroso:
         cabecera, mensaje = self.connection.receive(datagrama)
         if cabecera.connection_id and not self.connection.connection_id:
             self.connection.connection_id = cabecera.connection_id
-        # Devuelve la ficha solo cuando el mensaje llega ENTERO, como el cliente
-        # de verdad: la ficha es prueba de recepción, no de haber visto un trozo.
+        # Devuelve la PRUEBA —el XOR de las fichas de todos los fragmentos— y
+        # solo cuando el mensaje llega entero, como el cliente de verdad. Con la
+        # ficha suelta de la cabecera no bastaba: la revisión adversarial midió
+        # que un cliente que tira todo `index != 0` conseguía el tick igual.
         if mensaje is not None:
-            self.connection.outgoing_token = cabecera.token
+            self.connection.outgoing_token = self.connection.incoming_proof
 
     def ack(self, tick: int, *, relleno: int = 0) -> None:
         """`relleno` engorda la carga para que el acuse viaje **fragmentado**.
@@ -151,8 +154,7 @@ class TestLaBaseLaDiceElServidor:
         rng, estado = _mundo(4)
         srv, _enc = _servidor(link, estado, base_del_cliente=False)
         cli = _ClienteMentiroso(link, srv.address, "cli")
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         for t in range(ticks):
             _mover(rng, estado)
             srv.step_once()
@@ -188,8 +190,7 @@ class TestLaBaseLaDiceElServidor:
         rng, estado = _mundo(9)
         srv, _enc = _servidor(link, estado, base_del_cliente=False)
         cli = _ClienteMentiroso(link, srv.address, "cli")
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
 
         # **El saludo primero.** Desde el 58 el servidor contesta el saludo con
         # un datagrama que solo trae la sesión; si la «pérdida» se comiera ése,
@@ -236,8 +237,7 @@ class TestLaBaseLaDiceElServidor:
         rng, estado = _mundo(5)
         srv, _enc = _servidor(link, estado, base_del_cliente=False)
         cli = _ClienteMentiroso(link, srv.address, "cli")
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         _mover(rng, estado)
         srv.step_once()
         link.pump(0)
@@ -270,8 +270,7 @@ class TestLaBaseLaDiceElServidor:
         rng, estado = _mundo(13)
         srv, _enc = _servidor(link, estado, base_del_cliente=False)
         cli = _ClienteMentiroso(link, srv.address, "cli")
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
 
         entero = cli._on_datagram
         retenido: list[bytes] = []
@@ -323,8 +322,7 @@ class TestLaBaseLaDiceElServidor:
         rng, estado = _mundo(17)
         srv, _enc = _servidor(link, estado, base_del_cliente=False)
         cli = _ClienteMentiroso(link, srv.address, "cli")
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
 
         # Se pierde un fragmento del mensaje del cliente, así que **ese mensaje
         # no se completa nunca**. Es la única forma de que el caso separe: si el
@@ -366,8 +364,7 @@ class TestLaBaseLaDiceElServidor:
         rng, estado = _mundo(6)
         srv, _enc = _servidor(link, estado, base_del_cliente=False)
         cli = _ClienteMentiroso(link, srv.address, "cli")
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         # Menos que `timeout_ticks`: pasado el plazo el servidor da al cliente
         # por ido y borra la sesión entera, que también acota los mapas pero por
         # otra razón. Lo que aquí se mide es la poda, no el plazo.
@@ -396,8 +393,7 @@ class TestN4:
         rng, estado = _mundo(21)
         srv, enc = _servidor(link, estado, base_del_cliente=base_del_cliente)
         cli = _ClienteMentiroso(link, srv.address, "cli")
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         for t in range(self.TICKS):
             _mover(rng, estado)
             srv.step_once()
@@ -494,12 +490,10 @@ class TestElEnvioEstaAislado:
             return b"x" * 64
 
         srv = Server(object(), step=lambda _dt: None, link=link, state_for=state_for)
-        _ClienteMentiroso(link, srv.address, "malo")
-        _ClienteMentiroso(link, srv.address, "bueno")
         for quien in ("malo", "bueno"):
-            for d in Connection().send(b"hola"):
-                link.send(quien, srv.address, d, tick=0)
-        srv.step_once()  # abre las dos sesiones
+            cli = _ClienteMentiroso(link, srv.address, quien)
+            entrar_en_sesion(link, srv, cli.connection, quien, tick=0)
+        srv.step_once()
         del rng, estado
         return link, srv, llamadas
 
@@ -542,10 +536,14 @@ class TestElEnvioEstaAislado:
         assert "bueno" in vivas, "se llevó por delante a la sesión que sí funcionaba"
 
     def test_una_foto_que_no_cabe_en_los_fragmentos_no_tira_el_tick(self, capsys) -> None:
-        """**ACU-4.** El tope son 255 fragmentos × 1.182 B = 301.410 B, o sea
-        **17.731 entidades** con los 17 B/entidad de los propios bancos — por
+        """**ACU-4.** El tope son 255 fragmentos × 1.170 B = **298.350 B**, o sea
+        **17.545 entidades** con los 17 B/entidad de los propios bancos — por
         debajo de las **20.000** que el §3 declara normativas. Con la escala de
         la fase, la foto completa de un cliente que lo ve todo **no cabe**.
+
+        Los números eran 1.182 / 301.410 / 17.731 con la cabecera de 14 B. El 58
+        la subió a 26 y **nadie los republicó**: lo cazó la revisión adversarial
+        de la Fase 15, y por eso ahora salen de las constantes y no de un literal.
         """
         link = LocalLink()
         enorme = b"y" * (MAX_FRAGMENTS * MAX_FRAGMENT_PAYLOAD + 1)
@@ -554,9 +552,8 @@ class TestElEnvioEstaAislado:
             return enorme
 
         srv = Server(object(), step=lambda _dt: None, link=link, state_for=state_for)
-        _ClienteMentiroso(link, srv.address, "cli")
-        for d in Connection().send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        cli = _ClienteMentiroso(link, srv.address, "cli")
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         srv.step_once()
         antes = srv.tick
         for _ in range(5):

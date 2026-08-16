@@ -54,6 +54,13 @@ _m52b = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_m52b)
 BatchEncoder = _m52b.BatchEncoder
 
+# El estadístico vive en el banco de N2a y se importa: dos implementaciones del
+# mismo intervalo es cómo se acaban teniendo dos veredictos.
+_spec56 = importlib.util.spec_from_file_location("m56", RAIZ / "benchmarks" / "m56_diff.py")
+_m56 = importlib.util.module_from_spec(_spec56)
+_spec56.loader.exec_module(_m56)
+ic_bootstrap = _m56.ic_bootstrap
+
 ESQUEMA = WireSchema(
     [
         FieldSpec("pos", "float32", width=3),
@@ -71,6 +78,16 @@ FRACCION_MOVIL = 0.717
 BASES_DISTINTAS = 18
 #: La misma puerta que suspendió en la Fase 14. No se mueve.
 UMBRAL = 0.25
+
+#: Lo que este banco compara (N1). Ver `benchmarks/m56_diff.py`.
+PUERTAS = {
+    "57/lote": {
+        "magnitud": "tiempo",
+        "denominador": "el bucle por cliente con marcado, pareado",
+        "umbral": 0.25,  # literal: ver `m56_diff.PUERTAS`
+        "constante": "UMBRAL",
+    }
+}
 
 
 def _mundo(seed: int):
@@ -214,7 +231,10 @@ def main(rondas: int = 16) -> int:
     por_ronda = [x / y for x, y in zip(medidas["lote"], medidas["bucle"], strict=True)]
     nulos = [x / y for x, y in zip(medidas["control"], medidas["bucle"], strict=True)]
     cociente = statistics.median(por_ronda)
-    banda = (statistics.quantiles(por_ronda, n=10)[0], statistics.quantiles(por_ronda, n=10)[-1])
+    # **IC bootstrap de la mediana pareada, no el p10-p90.** Ver el porqué en
+    # `m56_diff.ic_bootstrap`: el segundo es dispersión poblacional y no encoge
+    # al medir más, así que un criterio que lo use no concluye nunca.
+    banda = ic_bootstrap(por_ronda)
     print(
         f"\n57 - el lote reabierto, LOS DOS BRAZOS CON MARCADO\n"
         f"  {ENTIDADES:,} entidades · {CLIENTES} clientes · B = {BASES_DISTINTAS} · "
@@ -224,7 +244,10 @@ def main(rondas: int = 16) -> int:
         f"LOTE: {statistics.median(medidas['lote']):.4f} ms\n"
         f"  cociente lote/bucle: {cociente:.4f}x   (umbral {UMBRAL}, el de la Fase 14)\n"
         f"  CONTROL NULO: {statistics.median(nulos):.4f}x\n"
-        f"  banda p10-p90 [{banda[0]:.4f} .. {banda[1]:.4f}] · "
+        f"  IC90 bootstrap de la mediana pareada [{banda[0]:.4f} .. {banda[1]:.4f}]\n"
+        f"  p10-p90 por ronda (dispersion, NO intervalo): "
+        f"[{statistics.quantiles(por_ronda, n=10)[0]:.4f} .. "
+        f"{statistics.quantiles(por_ronda, n=10)[-1]:.4f}] · "
         f"cv {statistics.pstdev(por_ronda) / statistics.fmean(por_ronda):.1%}\n"
         f"  argsort por tick: lote {argsorts['lote']} · bucle {argsorts['bucle']}"
         f"   <- la hipotesis del §57"

@@ -86,6 +86,15 @@ DEFAULT_MAX_SEND_FAILURES = 10
 #: a nadie.
 DEFAULT_TIMEOUT_TICKS = 100
 
+#: Tope de sesiones vivas. **El plazo de silencio acota la vida de cada sesión,
+#: no cuántas hay**, y esa distinción costó un corruptor: sin tope, un atacante
+#: abre las que quiera y todas viven los 100 ticks del plazo. La confirmación de
+#: ruta las saca del bucle de producción; el tope acota además la memoria.
+#:
+#: 200 son cuatro veces los 50 clientes normativos: holgura para una avalancha de
+#: reconexiones legítimas sin dejar la puerta abierta.
+DEFAULT_MAX_SESSIONS = 200
+
 
 @dataclass(slots=True)
 class Session:
@@ -108,17 +117,40 @@ class Session:
     #: La secuencia de ese mensaje. Es lo que permite descartar lo viejo sin
     #: entender el contenido.
     last_sequence: int | None = None
-    #: **El tick base que el servidor SABE que este cliente tiene entero** (51).
-    #: No lo escribe el cliente: sale de qué datagramas propios le acusaron.
+    #: **El tick base que el servidor SABE que este cliente tiene entero.**
+    #: Autoridad única: la prueba de ficha (58). Ver `_absorb_token`.
+    #:
+    #: El 51 lo derivaba de los acuses de cabecera y **eso no era saber nada**: la
+    #: revisión adversarial midió que un cliente que escribe `ack`/`ack_bits` a
+    #: mano lo pone donde quiera. Ahí estaba ACU-1 de la Fase 14, que el 58 creyó
+    #: cerrar añadiendo la ficha **sin retirar el camino viejo**: con las dos
+    #: autoridades sobre el mismo campo ganaba la débil, porque `_absorb_acks`
+    #: corría antes y solo podía subir el valor. Medido en 5 de 5 semillas:
+    #: `acked_tick = 9` con **cero** ticks aplicados, y el tick siguiente saliendo
+    #: como delta de 59 B contra una base que el cliente nunca tuvo.
     acked_tick: int | None = None
+    #: **Lo que el cliente DICE haber recibido**, derivado de sus acuses de
+    #: cabecera. No decide nada: es el testigo de entrega del 51, y se conserva
+    #: porque mide algo real —qué datagramas volvieron— siempre que no se le
+    #: llame autoridad. Un cliente lo pone donde quiera.
+    delivered_tick: int | None = None
     #: **La sesión, emitida por el servidor** (58). Ocho bytes aleatorios: el
     #: `source` del datagrama no autentica nada y un tercero que conozca la
     #: dirección de la víctima entra en su sesión.
     connection_id: int = 0
-    #: `ficha -> tick`. La ficha va en la cabecera de lo que se manda y el
-    #: cliente la devuelve cuando **aplica** ese tick. Lo que no recibió no lo
-    #: puede producir, y eso es lo que hace verdad la autoridad del 51.
+    #: `prueba -> tick`. La prueba es el **XOR de una ficha por fragmento**, y el
+    #: cliente la devuelve cuando **aplica** ese tick. Lo que no recibió entero no
+    #: lo puede producir, y eso es lo que hace verdad la autoridad del 51.
     tick_of_token: dict[int, int] = field(default_factory=dict)
+    #: Pruebas descartadas por repetirse. Con 32 bits y ≤40 vivas la colisión es
+    #: rarísima, pero cuando pasa **las dos entradas se tiran**: confirmar el tick
+    #: equivocado es exactamente el fallo que la ficha existe para impedir, y
+    #: perder una confirmación solo cuesta una foto completa.
+    token_collisions: int = 0
+    #: **Ha probado retorno de ruta**: ha llegado algo suyo con el
+    #: `connection_id` que solo se dijo a su dirección. Hasta entonces no se le
+    #: manda estado — ver `Server._abrir`.
+    confirmed: bool = False
     #: `secuencia -> tick` de lo mandado y aún sin confirmar.
     tick_of_sequence: dict[int, int] = field(default_factory=dict)
     #: Ticks seguidos en los que producir o enviar su estado ha fallado. Se
@@ -154,6 +186,10 @@ class TickReport:
     #: porque un fallo que no se publica es indistinguible de un cliente que no
     #: recibe nada.**
     send_errors: int = 0
+    #: Sesiones que este tick no recibieron estado por no haber probado retorno
+    #: de ruta. **Se publica**: si crece, o hay clientes que no consiguen
+    #: repetir su `connection_id`, o alguien está inundando de saludos.
+    unconfirmed: int = 0
 
     @property
     def net_ms(self) -> float:
@@ -190,7 +226,9 @@ class Server:
         "address",
         "max_catchup",
         "max_send_failures",
+        "max_sessions",
         "netids",
+        "rejected_sessions",
         "send_errors",
         "skipped_ticks",
         "stale_datagrams",
@@ -214,6 +252,7 @@ class Server:
         timeout_ticks: int = DEFAULT_TIMEOUT_TICKS,
         ack_horizon: int = DEFAULT_ACK_HORIZON,
         max_send_failures: int = DEFAULT_MAX_SEND_FAILURES,
+        max_sessions: int = DEFAULT_MAX_SESSIONS,
         arena: ScratchArena | None = None,
     ) -> None:
         if tick_rate <= 0.0:
@@ -225,8 +264,13 @@ class Server:
         self.timeout_ticks = int(timeout_ticks)
         self.ack_horizon = max(int(ack_horizon), 1)
         self.max_send_failures = max(int(max_send_failures), 1)
+        self.max_sessions = max(int(max_sessions), 1)
         #: Total de fallos de producción o envío desde que arrancó.
         self.send_errors = 0
+        #: Saludos que no consiguieron sesión, o desalojaron a una sin confirmar,
+        #: por estar el servidor en el tope. **Se publica**: si crece sin que
+        #: crezcan los clientes, alguien está inundando.
+        self.rejected_sessions = 0
         self.tick = 0
         self.skipped_ticks = 0
         #: Datagramas descartados por venir de una secuencia ya vista.
@@ -296,7 +340,22 @@ class Server:
                 # Trae una sesión que no existe: o caducó o se la inventó.
                 self.stale_datagrams += 1
                 return
-            session = self._abrir(source)
+            # **Un fragmento suelto no abre sesión.** Con `connection_id = 0` todo
+            # datagrama llamaba a `_abrir`, así que un primer mensaje fragmentado
+            # abría **una sesión por fragmento**: medido, 4.000 B del mismo cliente
+            # dejaban `len(sessions) == 4`. El saludo cabe de sobra en un
+            # datagrama, y quien mande un mensaje grande sin sesión ya está
+            # haciendo algo que el protocolo no contempla.
+            if header.fragmented and header.fragment_index != 0:
+                self.stale_datagrams += 1
+                return
+            session = self._open_session(source)
+            if session is None:
+                return
+        else:
+            # **Retorno de ruta probado**: este datagrama trae el `connection_id`
+            # que solo se mandó a la dirección de la sesión. Ver `_abrir`.
+            session.confirmed = True
         session.address = source  # puede cambiar de puerto; la sesión no
         session.last_seen = self.tick
         try:
@@ -392,6 +451,12 @@ class Server:
             # servidor entero por un paquete que no cabe: la foto completa a
             # 20.000 entidades pasa del tope de fragmentación (17.731 con el
             # esquema de los bancos) y `send` lanza.
+            # **A quien no ha probado retorno de ruta no se le manda estado.**
+            # Ver `_abrir`: es lo que separa 13.485,6× de amplificación de 1×, y
+            # lo que impide que 1.000 sesiones fantasma se coman el tick.
+            if not session.confirmed:
+                report.unconfirmed += 1
+                continue
             try:
                 t0 = time.perf_counter()
                 payload = self._state_for(session, self.tick)
@@ -400,18 +465,17 @@ class Server:
                     session.send_failures = 0
                     continue
                 t0 = time.perf_counter()
-                # **Una ficha distinta por tick y por sesión.** Se emite antes de
-                # mandar y viaja en la cabecera de todos sus fragmentos.
-                token = secrets.randbits(32) or 1
-                session.tick_of_token[token] = self.tick
-                session.connection.outgoing_token = token
                 first_sequence = session.connection.local_sequence
-                for datagram in session.connection.send(payload):
+                # **Una ficha por fragmento**, y lo que se guarda es el XOR: la
+                # prueba de haber recibido el mensaje entero. Se anota después de
+                # mandar porque el número de fragmentos lo decide `send`.
+                for datagram in session.connection.send(payload, prove=True):
                     self._link.send(self.address, session.address, datagram, tick=self.tick)
                     session.bytes_sent += len(datagram)
                     session.packets_sent += 1
                     report.bytes_sent += len(datagram)
                     report.packets_sent += 1
+                self._record_proof(session, session.connection.token_proof)
                 self._record_sent(session, first_sequence, session.connection.local_sequence)
                 report.send_ms += (time.perf_counter() - t0) * 1000.0
                 session.send_failures = 0
@@ -431,13 +495,61 @@ class Server:
 
     # -- la sesion y la ficha (subsistema 58) ------------------------------
 
-    def _abrir(self, source: object) -> Session:
+    def _open_session(self, source: object) -> Session | None:
         """Abre una sesión y le emite su `connection_id`.
 
         **No predecible.** Un identificador secuencial o derivado de la
         dirección no valdría: lo que impide entrar en la sesión ajena es que un
-        tercero no pueda adivinarlo.
+        tercero no pueda adivinarlo. Son 64 bits del CSPRNG y la revisión
+        adversarial lo comprobó: 2,71e-18 por intento con 50 sesiones vivas, y un
+        id inexistente devuelve **0 datagramas**, así que tampoco hay oráculo.
+
+        ## Lo que este método NO puede hacer: creer al `source`
+
+        La dirección de origen de un datagrama UDP no la autentica nadie. Hasta
+        que vuelva algo con el `connection_id` —que solo se dijo a esa
+        dirección— la sesión está **sin confirmar** y `step_once` no le manda
+        estado. La revisión adversarial midió lo que costaba no hacerlo, y sobre
+        socket real, no sobre el enlace de mentira:
+
+        - **Amplificación 13.485,6×**: un saludo de 26 B con dirección
+          falsificada sacaba 350.626 B en 301 datagramas contra la víctima.
+        - **Inundación de CPU 448,9×** [354,3..517,4]: cada sesión fantasma
+          entraba en el bucle de producción durante los 100 ticks del plazo, a
+          0,0455 ms cada una, así que el presupuesto de 50 ms se agotaba con
+          **11 saludos por tick — 5,7 KB/s**, y eso con 200 entidades.
+
+        Con la confirmación, lo que un saludo falsificado saca es **el saludo de
+        vuelta y nada más**. No es una cookie sin estado —eso exige un HMAC con
+        secreto y época, y sale de esta fase— así que el estado por sesión sigue
+        existiendo y por eso hay `max_sessions`.
         """
+        # Un cliente que aún no sabe su sesión reintenta el saludo. Si cada
+        # reintento abriera una sesión, el propio cliente honesto sería el
+        # generador: medido, 1.000 datagramas idénticos → 1.000 sesiones.
+        existing = self._sessions.get(source)
+        if (
+            existing is not None
+            and not existing.confirmed
+            and existing.connection_id in self._by_id
+        ):
+            for datagram in existing.connection.send(b""):
+                self._link.send(self.address, source, datagram, tick=self.tick)
+            return existing
+        if len(self._by_id) >= self.max_sessions:
+            # Se desaloja a la **más joven sin confirmar**: la que menos ha
+            # probado y la que más probablemente sea del que está inundando.
+            # Sacrificar a una confirmada premiaría al atacante.
+            newest = max(
+                (s for s in self._by_id.values() if not s.confirmed),
+                key=lambda s: s.last_seen,
+                default=None,
+            )
+            if newest is None:
+                self.rejected_sessions += 1
+                return None
+            self._forget_session(newest)
+            self.rejected_sessions += 1
         session = Session(address=source, connection_id=secrets.randbits(64))
         session.connection.connection_id = session.connection_id
         self._sessions[source] = session
@@ -452,21 +564,44 @@ class Server:
             self._link.send(self.address, source, datagram, tick=self.tick)
         return session
 
-    def _absorb_token(self, session: Session, header) -> None:
-        """La ficha que vuelve dice qué tick **aplicó** el cliente.
+    def _record_proof(self, session: Session, proof: int) -> None:
+        """Guarda `prueba -> tick`, y **no pisa nunca**.
 
-        Es lo que el 51 no podía saber: `ack` y `ack_bits` los escribe el
-        cliente, así que puede reclamar ticks que no recibió —medido, 300 de 300
-        falsificaciones aceptadas—. La ficha no, porque no la tiene.
+        `tick_of_token[p] = tick` a secas era un corruptor sin atacante: dos ticks
+        con la misma prueba y un acuse retrasado legítimo confirma el que no se
+        aplicó — justo lo que la ficha existe para impedir. Medido forzando la
+        colisión: un cliente que aplicó hasta el tick 6 y devuelve esa prueba se
+        lleva `acked_tick = 39`, **33 ticks de adelanto**.
+
+        Cuando choca se tiran **las dos**. Perder una confirmación cuesta una foto
+        completa; confirmar el tick equivocado cuesta la partida. Y el 0 se
+        descarta igual, porque `_absorb_token` lo lee como «sin ficha».
+        """
+        if proof == 0 or proof in session.tick_of_token:
+            session.tick_of_token.pop(proof, None)
+            session.token_collisions += 1
+            return
+        session.tick_of_token[proof] = self.tick
+
+    def _absorb_token(self, session: Session, header) -> None:
+        """La prueba que vuelve dice qué tick **aplicó** el cliente.
+
+        **Es la única autoridad sobre `acked_tick`.** Es lo que el 51 no podía
+        saber: `ack` y `ack_bits` los escribe el cliente, así que puede reclamar
+        ticks que no recibió —medido, 300 de 300 falsificaciones aceptadas—. La
+        prueba no, porque es el XOR de una ficha por fragmento y solo la tiene
+        quien recibió el mensaje entero.
 
         Y de paso resuelve lo que `protocol.py` no puede: una secuencia entra en
         `_received` **antes de reensamblar**, así que un tick a medias contaba
-        como recibido. El cliente solo devuelve la ficha del tick que aplicó, y
-        aplicar exige el mensaje entero.
+        como recibido.
+
+        La prueba **se consume**. Un cliente que repita la misma no vuelve a
+        mover nada, y eso cierra de paso el reenvío de un datagrama capturado.
         """
         if not header.token:
             return
-        tick = session.tick_of_token.get(int(header.token))
+        tick = session.tick_of_token.pop(int(header.token), None)
         if tick is None:
             return
         if session.acked_tick is None or tick > session.acked_tick:
@@ -494,6 +629,12 @@ class Server:
     def _absorb_acks(self, session: Session, header) -> None:
         """Marca como recibidas las secuencias que esta cabecera reconoce.
 
+        **Escribe `delivered_tick`, NO `acked_tick`.** Lo segundo es lo que hacía
+        y era la raíz de tres hallazgos de la revisión: el cliente escribe
+        `ack`/`ack_bits`, así que esto es *lo que el cliente dice*, no lo que el
+        servidor sabe. Sigue aquí porque medir la entrega es útil; lo que no vale
+        es que decida la base del delta.
+
         **Es incremental y no un barrido, y la razón está medida.** El panel de
         la fase midió que `_acked` se poda a la ventana —40 secuencias, o sea
         **4,0 ticks** a diez fragmentos; el 3,67 que se publicó al principio era
@@ -517,8 +658,8 @@ class Server:
             if missing:
                 continue
             del session.missing_of_tick[tick]
-            if session.acked_tick is None or tick > session.acked_tick:
-                session.acked_tick = tick
+            if session.delivered_tick is None or tick > session.delivered_tick:
+                session.delivered_tick = tick
 
     def _forget_old(self, session: Session) -> None:
         """Olvida los ticks que ya no pueden servir de base.
@@ -527,15 +668,27 @@ class Server:
         partida entera — que es el mismo fallo que `Connection._prune` evita una
         capa más abajo, y por el mismo motivo: un mapa que crece con la historia
         no es estado, es registro de sesión.
+
+        ## Las pruebas se podan SIEMPRE, y por qué estaban detrás del `return`
+
+        Estaban, y era una fuga cuyo disparador es **la conducta correcta**. El
+        `return` temprano mira `missing_of_tick`, que un cliente honesto vacía en
+        cuanto acusa: con pérdida 0,00 el mapa llegaba a **1.000 fichas en 1.000
+        ticks** —crecimiento exactamente lineal, 960 de ellas podables— y con
+        pérdida 0,05 se quedaba en 42, o sea que **cuanto mejor iba la conexión,
+        más fugaba**. Medido con `tracemalloc`: 100,2 B por entrada, **344 MiB por
+        hora con 50 clientes**. Es la misma inversión de régimen que NET-1 en la
+        Fase 13, y multiplicaba por 900 la probabilidad de que dos pruebas
+        colisionaran.
         """
+        horizon = self.tick - self.ack_horizon
+        for token in [f for f, tk in session.tick_of_token.items() if tk < horizon]:
+            del session.tick_of_token[token]
         if len(session.missing_of_tick) <= self.ack_horizon:
             return
         for oldest in sorted(session.missing_of_tick)[: -self.ack_horizon]:
             for seq in session.missing_of_tick.pop(oldest):
                 session.tick_of_sequence.pop(seq, None)
-        horizon = self.tick - self.ack_horizon
-        for token in [f for f, tk in session.tick_of_token.items() if tk < horizon]:
-            del session.tick_of_token[token]
 
     def _drop_silent(self) -> int:
         """Da de baja a los que callan **y a los que no se pueden servir**.
@@ -551,12 +704,16 @@ class Server:
             or s.send_failures >= self.max_send_failures
         ]
         for s in gone:
-            self._by_id.pop(s.connection_id, None)
-            # Solo si el índice por dirección sigue apuntando a ESTA sesión: otra
-            # puede haberlo tomado, y borrarlo dejaría a la viva sin buscar.
-            if self._sessions.get(s.address) is s:
-                del self._sessions[s.address]
+            self._forget_session(s)
         return len(gone)
+
+    def _forget_session(self, session: Session) -> None:
+        """Saca una sesión de los dos índices."""
+        self._by_id.pop(session.connection_id, None)
+        # Solo si el índice por dirección sigue apuntando a ESTA sesión: otra
+        # puede haberlo tomado, y borrarlo dejaría a la viva sin buscar.
+        if self._sessions.get(session.address) is session:
+            del self._sessions[session.address]
 
     def close(self) -> None:
         self._sessions.clear()

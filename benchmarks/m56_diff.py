@@ -27,6 +27,7 @@ Si el cociente sale **sin veredicto** —la banda cruza el umbral—, la conclus
 **no** es «hay que bajar a C». Es que no se pudo medir, y se dice.
 """
 
+import random
 import statistics
 import sys
 import time
@@ -53,6 +54,23 @@ LADO, CELDA = 240.0, 12.0
 FRACCION_MOVIL = 0.717
 BASES_DISTINTAS = 18
 UMBRAL = 0.60
+
+#: **Lo que este banco compara, declarado donde vive el umbral** (N1).
+#:
+#: El registro estaba escrito a mano dentro del test, así que nada lo ataba al
+#: código: la revisión adversarial metió aquí un `UMBRAL = 8.0` en milisegundos
+#: con veredicto por absoluto y `tests/test_publicabilidad.py` **pasó 6 de 6 sin
+#: tocar**, mientras el banco imprimía «N2a: SUPERADO» aprobando por
+#: milisegundos. Ahora el test descubre estas declaraciones y comprueba que
+#: `constante` vale lo que aquí se dice.
+PUERTAS = {
+    "N2a/diff": {
+        "magnitud": "tiempo",
+        "denominador": "el mismo diff por columnas, pareado",
+        "umbral": 0.60,  # LITERAL a proposito: ver abajo
+        "constante": "UMBRAL",
+    }
+}
 
 
 def _mundo(seed: int):
@@ -89,6 +107,32 @@ def _bases(tick: int) -> list[int | None]:
     if tick == 0:
         return [None] * CLIENTES
     return [max(0, tick - 1 - (i % BASES_DISTINTAS)) for i in range(CLIENTES)]
+
+
+#: Remuestreos del bootstrap. 20.000 es donde la anchura del IC deja de moverse
+#: en la tercera cifra entre corridas del mismo dato.
+REMUESTREOS = 20_000
+
+
+def ic_bootstrap(muestra, *, confianza: float = 0.90, semilla: int = 7):
+    """IC de la **mediana** por bootstrap percentil.
+
+    Es la pregunta que N2a hace —«¿dónde está la mediana pareada?»— y no la que
+    el p10-p90 contesta, que es «¿cómo se dispersan las rondas?». La diferencia
+    no es de estilo: la segunda **no encoge al medir más**, así que un criterio
+    que la use no puede concluir nunca. Medido: anchura 0,383 a n=12 y 0,329 a
+    n=40.
+
+    Semilla fija: un intervalo que cambiara de corrida a corrida sobre el mismo
+    dato sería un instrumento con ruido propio.
+    """
+    rng = random.Random(semilla)
+    n = len(muestra)
+    medianas = sorted(
+        statistics.median([muestra[rng.randrange(n)] for _ in range(n)]) for _ in range(REMUESTREOS)
+    )
+    alfa = (1.0 - confianza) / 2.0
+    return medianas[int(alfa * REMUESTREOS)], medianas[int((1.0 - alfa) * REMUESTREOS) - 1]
 
 
 def main(rondas: int = 12) -> int:
@@ -149,15 +193,21 @@ def main(rondas: int = 12) -> int:
     nulos = [n / c for n, c in zip(medidas["control"], medidas["columnas"], strict=True)]
     cociente = statistics.median(por_ronda)
     nulo = statistics.median(nulos)
-    # **La banda es la del ESTIMADOR PAREADO, no el min/max de dos series
-    # sueltas.** El panel refutó un hallazgo por confundirlas: el rango por
-    # ronda dispersa ±43,9 % y la mediana pareada ±7,8 %. Cada ronda tiene sus
-    # dos brazos medidos consecutivamente y con el orden invertido, así que el
-    # cociente de la ronda ya está pareado; lo que se publica es su dispersión.
-    banda = (
-        statistics.quantiles(por_ronda, n=10)[0],
-        statistics.quantiles(por_ronda, n=10)[-1],
-    )
+    # **La banda es el INTERVALO DE CONFIANZA DEL ESTIMADOR, y ese cambio decide
+    # si N2a puede emitir veredicto.**
+    #
+    # Era el p10-p90 de `por_ronda`, o sea **dispersión poblacional**: describe
+    # cómo varían las rondas entre sí y **no encoge al medir más**. La revisión
+    # adversarial lo midió: anchura 0,383 con n=12 y 0,329 con n=40 —
+    # prácticamente la misma con 3,3× más muestras— y el resultado era **11 de 11
+    # corridas SIN VEREDICTO**. Un criterio que no puede concluir por
+    # construcción no es un criterio: es una excusa con formato de número.
+    #
+    # Lo que corresponde a «¿dónde está la mediana pareada?» es el IC bootstrap
+    # de esa mediana. Con él la banda sí encoge con n, el veredicto existe, y lo
+    # que sale es **NO SUPERADO**: IC90 [0,6087..0,7332] a 40 rondas contra un
+    # umbral de 0,60. El suspenso estaba ahí desde el principio, tapado.
+    banda = ic_bootstrap(por_ronda)
     print(
         f"\nN2a - diff con marcado contra diff por columnas\n"
         f"  {ENTIDADES:,} entidades · {CLIENTES} clientes · radio {NORMATIVE_RADIUS} m\n"
@@ -172,7 +222,11 @@ def main(rondas: int = 12) -> int:
         f"  CONTROL NULO (columnas contra columnas): {nulo:.4f}x\n"
         f"  cociente de las medianas (informativo): "
         f"{p50['marcado'] / p50['columnas']:.4f}x\n"
-        f"  banda p10-p90 del estimador [{banda[0]:.4f} .. {banda[1]:.4f}] · "
+        f"  IC90 bootstrap de la mediana pareada "
+        f"[{banda[0]:.4f} .. {banda[1]:.4f}]  (anchura {banda[1] - banda[0]:.4f})\n"
+        f"  p10-p90 por ronda (dispersion, NO intervalo): "
+        f"[{statistics.quantiles(por_ronda, n=10)[0]:.4f} .. "
+        f"{statistics.quantiles(por_ronda, n=10)[-1]:.4f}] · "
         f"cv {statistics.pstdev(por_ronda) / statistics.fmean(por_ronda):.1%}"
     )
     if banda[0] < UMBRAL < banda[1]:

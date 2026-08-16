@@ -50,6 +50,7 @@ cuál falta.
 
 from __future__ import annotations
 
+import secrets
 import struct
 from dataclasses import dataclass, field
 
@@ -77,12 +78,22 @@ MTU = 1200
 #:   la dirección de origen, que nadie autentica: un tercero que la conozca entra
 #:   en la sesión de una víctima y la deja muda **27,31 minutos** con un solo
 #:   datagrama de secuencia alta.
-#: - `token` (4 B) es la **ficha del tick**: el servidor manda una distinta con
-#:   cada tick y el cliente la devuelve. Lo que no recibiste no lo puedes
-#:   producir, y eso es lo único que hace verdad la autoridad que el 51 decía
-#:   tener. `ack` y `ack_bits` los escribe el cliente, así que puede reclamar
-#:   ticks que no le llegaron: medido, **300 de 300** falsificaciones aceptadas y
-#:   `acked_tick` en 65.535 con **cero** ticks recibidos.
+#: - `token` (4 B) es la **ficha**: el servidor emite una distinta **por
+#:   datagrama** y el cliente devuelve el XOR de las del mensaje que aplicó. Lo
+#:   que no recibiste no lo puedes producir, y eso es lo único que hace verdad la
+#:   autoridad que el 51 decía tener. `ack` y `ack_bits` los escribe el cliente,
+#:   así que puede reclamar ticks que no le llegaron: medido, **300 de 300**
+#:   falsificaciones aceptadas y `acked_tick` en 65.535 con **cero** ticks
+#:   recibidos.
+#:
+#:   **Una ficha por TICK no bastaba, y lo midió la revisión adversarial.** Si la
+#:   misma ficha viaja en la cabecera de los diez fragmentos, un cliente que tire
+#:   todo `index != 0` la consigue igual: **acked_tick = 29 de 30 con cero
+#:   mensajes reensamblados**, y le cuesta el 34,1 % del tráfico a 200 entidades,
+#:   el 6,9 % a mil y el **1,4 % a cinco mil** — cuanto más normativa la
+#:   población, más barato el ataque. Una ficha por fragmento y la prueba por XOR
+#:   exigen el mensaje **entero**: falta un trozo, falta un sumando, y el XOR no
+#:   sale. Cuesta los mismos 4 B.
 HEADER = struct.Struct("<IHHIBBQI")
 #: Bloque extra cuando el paquete es un fragmento: `id, índice, total`.
 FRAGMENT = struct.Struct("<HBB")
@@ -104,7 +115,11 @@ MAX_PAYLOAD = MTU - HEADER.size
 MAX_FRAGMENT_PAYLOAD = MTU - HEADER.size - FRAGMENT.size
 
 #: Un mensaje no puede partirse en más de esto: el índice del fragmento es un
-#: byte. 255 × 1.182 B son 301.410 B por mensaje.
+#: byte. 255 × 1.170 B son **298.350 B** por mensaje — el número era 301.410 con
+#: la cabecera de 14 B y la revisión adversarial midió que nadie lo republicó al
+#: crecer a 26. Con el esquema de los bancos eso son **~17.545 entidades**, o sea
+#: que la foto completa del escenario normativo —20.000— **no cabe**, y no cabía
+#: tampoco antes del 58. Un mensaje más grande se parte en varios mensajes.
 MAX_FRAGMENTS = 255
 
 
@@ -264,6 +279,27 @@ def fragment(payload: bytes, fragment_id: int) -> list[tuple[int, int, bytes]]:
     return [(i, len(chunks), t) for i, t in enumerate(chunks)]
 
 
+def wire_bytes(payload_size: int) -> int:
+    """Lo que un mensaje de `payload_size` B ocupa **en el cable**, cabeceras
+    incluidas.
+
+    Existe porque C10 llevaba dos fases midiendo un número que nadie manda.
+    `DeltaStats.bytes_sent` cuenta carga útil, así que el criterio publicó
+    **8,84 MB/s idénticos antes y después** de que el 58 subiera la cabecera un
+    86 % (14 → 26 B). Medido de verdad sobre un `Server` con 20 clientes y 50
+    ticks: **9,05 MB/s**, y la cabecera es el 2,19 % del tráfico.
+
+    Y de ahí salían **tres holguras en circulación** —2,74, 1,16 y 0,95 MB/s—
+    con un factor 2,36× entre las dos primeras, según a qué documento se
+    preguntara. Con esta función hay una.
+    """
+    n = int(payload_size)
+    if n <= MAX_PAYLOAD:
+        return n + HEADER.size
+    chunks = -(-n // MAX_FRAGMENT_PAYLOAD)
+    return n + chunks * (HEADER.size + FRAGMENT.size)
+
+
 #: Empujones que sobrevive un mensaje incompleto antes de descartarse. A 20 Hz y
 #: nueve fragmentos por foto son unos veinte ticks: de sobra para que lleguen los
 #: trozos retrasados, y poco para que una entrada huérfana se quede de mina.
@@ -275,6 +311,8 @@ class _Reassembly:
     count: int
     age: int
     pieces: dict[int, bytes] = field(default_factory=dict)
+    #: XOR de las fichas de los trozos vistos. Ver `Reassembler.last_proof`.
+    proof: int = 0
 
 
 class Reassembler:
@@ -307,13 +345,21 @@ class Reassembler:
     paquetes— que es mucho después de que la caducidad haya barrido la entrada.
     """
 
-    __slots__ = ("_clock", "_order", "_pending", "capacity", "dropped", "max_age")
+    __slots__ = ("_clock", "_order", "_pending", "capacity", "dropped", "last_proof", "max_age")
 
     def __init__(self, *, capacity: int = 64, max_age: int = MAX_REASSEMBLY_AGE) -> None:
         self.capacity = int(capacity)
         self.max_age = int(max_age)
         self._pending: dict[int, _Reassembly] = {}
         self._order: list[int] = []
+        #: **La prueba del último mensaje completado**: el XOR de las fichas de
+        #: todos sus trozos. Vale solo hasta el siguiente `push` que complete algo;
+        #: quien la necesite la lee en el acto, que es lo que hace `Connection`.
+        #:
+        #: El XOR se acumula **una vez por índice**. Un fragmento duplicado
+        #: —legal en UDP— lo aplicaría dos veces y se cancelaría solo, y el
+        #: cliente honesto perdería el tick por haber recibido de más.
+        self.last_proof = 0
         #: Reloj de empujones. No es tiempo real a propósito: un reensamblador
         #: que dependiera del reloj de la máquina caducaría distinto según la
         #: carga, y el banco mediría el portátil.
@@ -334,6 +380,7 @@ class Reassembler:
     def push(self, header: Header, payload: bytes) -> bytes | None:
         """Mete un trozo. Devuelve el mensaje entero cuando se completa."""
         if not header.fragmented:
+            self.last_proof = int(header.token)
             return payload
         self._clock += 1
         self._expire()
@@ -350,11 +397,14 @@ class Reassembler:
             # entrada. Se queda el nuevo.
             entry = _Reassembly(count=header.fragment_count, age=self._clock)
             self._pending[key] = entry
+        if header.fragment_index not in entry.pieces:
+            entry.proof ^= int(header.token)
         entry.pieces[header.fragment_index] = payload
         if len(entry.pieces) != entry.count:
             return None
         del self._pending[key]
         self._order.remove(key)
+        self.last_proof = entry.proof
         return b"".join(entry.pieces[i] for i in range(entry.count))
 
     def _expire(self) -> None:
@@ -393,12 +443,14 @@ class Connection:
         "_next_fragment_id",
         "_received",
         "connection_id",
+        "incoming_proof",
         "local_sequence",
         "outgoing_token",
         "reassembler",
         "received_count",
         "remote_sequence",
         "started",
+        "token_proof",
     )
 
     def __init__(self) -> None:
@@ -415,24 +467,46 @@ class Connection:
         #: La sesión (58). El servidor la emite; el cliente la copia de lo que
         #: le llega y la repite en todo lo que manda.
         self.connection_id = 0
-        #: Lo que este extremo pone en el campo `token` de lo que manda. En el
-        #: servidor, la ficha del tick que está enviando; en el cliente, la del
-        #: último tick que **aplicó**.
+        #: Lo que este extremo pone en el campo `token` de lo que manda cuando no
+        #: emite fichas propias: en el cliente, la **prueba** del último tick que
+        #: aplicó. El servidor no lo usa — emite una ficha por fragmento.
         self.outgoing_token = 0
+        #: XOR de las fichas emitidas en el último `send(prove=True)`. Es lo que
+        #: el servidor guarda como `ficha -> tick`.
+        self.token_proof = 0
+        #: XOR de las fichas del último mensaje **completo** que entró. Es lo que
+        #: el cliente devuelve, y solo lo puede tener quien recibió todos los
+        #: trozos.
+        self.incoming_proof = 0
         self.reassembler = Reassembler()
 
     # -- salida ------------------------------------------------------------
 
-    def send(self, payload: bytes, *, channel: int = 0) -> list[bytes]:
+    def send(self, payload: bytes, *, channel: int = 0, prove: bool = False) -> list[bytes]:
         """Empaqueta una carga. Devuelve **los datagramas** a poner en el cable.
 
         Son varios cuando la carga no cabe. Cada uno lleva su propia secuencia,
         porque perder un fragmento no puede invalidar el acuse de los demás.
+
+        Con `prove=True` cada datagrama lleva una **ficha propia** y `token_proof`
+        queda con el XOR de todas: es la prueba que solo puede devolver quien
+        recibió el mensaje entero. Ver el campo `token` en la cabecera del módulo.
+
+        Las fichas salen de **una sola llamada** al CSPRNG por mensaje y no una
+        por fragmento: a los parámetros normativos —50 clientes, 10 fragmentos, 20
+        Hz— la diferencia son 1.000 llamadas por segundo contra 10.000.
         """
         chunks = fragment(payload, self._next_fragment_id)
         fid = self._next_fragment_id
         if len(chunks) > 1:
             self._next_fragment_id = (self._next_fragment_id + 1) & 0xFFFF
+        tokens: list[int] | None = None
+        if prove:
+            raw = secrets.token_bytes(4 * len(chunks))
+            tokens = [int.from_bytes(raw[i * 4 : i * 4 + 4], "little") for i in range(len(chunks))]
+            self.token_proof = 0
+            for f in tokens:
+                self.token_proof ^= f
         out = []
         # El bit de acuse solo se pone cuando de verdad hemos recibido algo. Ver
         # `FLAG_ACK`: sin él, un extremo recién nacido reconoce el paquete 0 que
@@ -452,7 +526,7 @@ class Connection:
                 ack=self.remote_sequence,
                 ack_bits=acks,
                 connection_id=self.connection_id,
-                token=self.outgoing_token,
+                token=self.outgoing_token if tokens is None else tokens[index],
                 channel=channel,
                 flags=base_flags | (FLAG_FRAGMENT if count > 1 else 0),
                 fragment_id=fid,
@@ -487,7 +561,13 @@ class Connection:
         self._received.add(header.sequence)
         self._prune()
         self._absorb_acks(header)
-        return header, self.reassembler.push(header, payload)
+        message = self.reassembler.push(header, payload)
+        if message is not None:
+            # **La prueba se toma aquí y solo al completar.** El `header.token` de
+            # un fragmento suelto no vale nada por sí mismo: ese es justo el
+            # camino que dejaba conseguir el tick tirando todo `index != 0`.
+            self.incoming_proof = self.reassembler.last_proof
+        return header, message
 
     def _absorb_acks(self, header: Header) -> None:
         self._acked.update(acked_sequences(header))

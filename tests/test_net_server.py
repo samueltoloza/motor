@@ -9,6 +9,7 @@ informe separe las partidas que C4 va a juzgar.
 import numpy as np
 import pytest
 
+from conftest import entrar_en_sesion
 from engine.ecs import World, component, f32
 from engine.net import DEFAULT_TICK_RATE, Header, LocalLink, Server
 from engine.net.protocol import Connection
@@ -113,17 +114,23 @@ class TestSesiones:
                 conn.connection_id = cabecera.connection_id
 
         link.bind(nombre, entra)
-        for datagram in conn.send(b"hola"):
-            link.send(nombre, srv.address, datagram, tick=srv.tick)
+        entrar_en_sesion(link, srv, conn, nombre, tick=srv.tick)
         return conn, recibidos
 
     def test_un_cliente_desconocido_abre_sesion(self) -> None:
         _m, link, srv = _servidor()
-        self._cliente(link, "a", srv)
+        conn = Connection()
+        link.bind("a", lambda _s, _d: None)
+        # **A mano y sin el ayudante**, porque lo que se mide es el alta y el
+        # ayudante la consumiría en sus propios `pump`.
+        for d in conn.send(b"hola"):
+            link.send("a", srv.address, d, tick=0)
         srv.step_once()
         assert len(srv.sessions) == 1
         assert srv.session("a") is not None
         assert srv.last_report.joined == 1
+        # Y todavía no se le manda nada: no ha probado que la dirección es suya.
+        assert srv.last_report.unconfirmed == 1
 
     def test_un_cliente_nuevo_pide_foto_completa(self) -> None:
         """Un cliente que entra a mitad de partida **no puede** recibir un
@@ -184,8 +191,7 @@ class TestOrdenDeLasFases:
         srv = Server(m.world, step=lambda dt: visto.append(len(srv.sessions)), link=link)
         conn = Connection()
         link.bind("a", lambda _s, _d: None)
-        for d in conn.send(b"hola"):
-            link.send("a", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, conn, "a", tick=0)
         srv.step_once()
         assert visto == [1], "el mundo simuló sin ver al cliente que ya había llegado"
 
@@ -243,8 +249,7 @@ class TestInforme:
         recibidos = []
         conn = Connection()
         link.bind("a", lambda _s, d: recibidos.append(d))
-        for d in conn.send(b"hola"):
-            link.send("a", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, conn, "a", tick=0)
         srv.step_once()
         for _ in range(20):
             srv.step_once()
@@ -272,8 +277,7 @@ class TestInforme:
         _m, link, srv = _servidor()
         conn = Connection()
         link.bind("a", lambda _s, _d: None)
-        for d in conn.send(b"hola"):
-            link.send("a", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, conn, "a", tick=0)
         srv.step_once()
         srv.step_once()
         assert srv.last_report.packets_sent == 0

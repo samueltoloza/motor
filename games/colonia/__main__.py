@@ -44,6 +44,23 @@ HEADLESS = "--headless" in sys.argv
 #: intercalado**. Ver el bucle: calibrarlo aislado y usarlo entre frames da otro
 #: coste, y el suelo publicado salía 1,1–2,1× el del frame en 8 de 8 corridas.
 AJUSTE_INTERCALADO = 120
+
+#: **Lo que este juego compara, declarado** (N1, subsistema 55).
+#:
+#: Las dos primeras son las puertas por absoluto de tiempo que la Fase 15 **no**
+#: arregla, y aquí es donde dejan de estar sin nombre: `partida_ecs_3ms` da hoy
+#: False con la simulación en 30,2264 ms, 10,1× su umbral. Están en
+#: `ABSOLUTOS_HEREDADOS` del banco de N1, que es lo que permite que el criterio
+#: las vea sin suspender por deuda ya declarada.
+PUERTAS = {
+    "partida_ecs_3ms": {"magnitud": "tiempo", "denominador": None, "umbral": 3.0},
+    "python_total_6ms": {"magnitud": "tiempo", "denominador": None, "umbral": 6.0},
+    "p99_publicable": {
+        "magnitud": "tiempo",
+        "denominador": "el suelo calibrado del mismo frame, intercalado",
+        "umbral": None,
+    },
+}
 DEV = "--dev" in sys.argv
 # El brazo OFF del pareado del criterio B. No es un interruptor de comodidad: el
 # sobrecoste de la física se mide física-ON contra física-OFF, y sin este brazo

@@ -61,6 +61,12 @@ class ClientStats:
     unusable: int = 0
     #: Saludos del servidor: traen la sesión y ningún estado (58).
     handshakes: int = 0
+    #: Veces que el cliente ha soltado la sesión y ha vuelto a saludar tras un
+    #: silencio largo. Si crece sin que la partida se corte, el plazo está corto.
+    reconnects: int = 0
+    #: Saludos reintentados por no haber recibido sesión. Distinto de
+    #: `reconnects`: aquí no se había llegado a jugar.
+    handshake_retries: int = 0
     #: Paquetes descartados por venir de un tick que ya se aplicó. Reordenación y
     #: duplicados son legales en UDP, así que esto no es un error: lo que sería
     #: un error es aplicarlos, porque el mundo retrocedería.
@@ -81,12 +87,15 @@ class Client:
         "_despawn",
         "_link",
         "_pending_ack",
+        "_silence",
         "_spawn",
+        "_tick",
         "_write",
         "address",
         "connection",
         "last_applied_tick",
         "netids",
+        "reconnect_after",
         "schema",
         "server",
         "stats",
@@ -104,6 +113,7 @@ class Client:
         write: Callable[[np.ndarray, dict[str, np.ndarray]], None],
         address: object = "client",
         server: object = "server",
+        reconnect_after: int = 60,
         arena: ScratchArena | None = None,
     ) -> None:
         self.world = world
@@ -122,6 +132,17 @@ class Client:
         if arena is not None:
             arena.register(world)
         self._pending_ack = False
+        #: Ticks seguidos sin recibir nada. Lo cuenta `ack()`, que el bucle llama
+        #: una vez por tick; el cliente no tiene reloj propio a propósito.
+        self._silence = 0
+        #: El último tick que le dijeron. El cliente no tiene reloj: lo aprende
+        #: en `ack()` y lo usa para poner marca a lo que manda por su cuenta.
+        self._tick = 0
+        #: Tras cuántos ticks de silencio se suelta la sesión. **Tiene que ser
+        #: menor que el plazo del servidor** (100 por defecto): si fuera mayor, el
+        #: cliente repetiría un `connection_id` ya caducado y el servidor lo
+        #: descartaría sin abrirle nada.
+        self.reconnect_after = int(reconnect_after)
         link.bind(address, self._on_datagram)
 
     # -- entrada -----------------------------------------------------------
@@ -130,6 +151,7 @@ class Client:
         del source
         self.stats.received += 1
         self.stats.bytes_received += len(datagram)
+        self._silence = 0
         try:
             header, message = self.connection.receive(datagram)
             # **La sesión la emite el servidor y el cliente la repite** (58). Sin
@@ -157,6 +179,11 @@ class Client:
             # contarlo haría que `unusable` empezara en 1 en toda sesión y el
             # contador dejaría de significar «algo va mal».
             self.stats.handshakes += 1
+            # **Y se contesta en el acto**, porque hasta que el servidor reciba
+            # algo con este `connection_id` no manda estado: es lo que prueba que
+            # esta dirección es de verdad la nuestra. Contestar aquí y no en el
+            # `ack()` del tick siguiente ahorra un tick de espera al entrar.
+            self._confirm_route(self._tick)
             return
         try:
             packet = self.schema.unpack(message)
@@ -165,10 +192,11 @@ class Client:
             return
         try:
             self._apply(packet)
-            # **La ficha se devuelve solo si el tick se APLICÓ** (58). Es lo que
-            # la hace prueba de recepción: un tick a medias no llega aquí, y uno
-            # que no se recibió no tiene ficha que devolver.
-            self.connection.outgoing_token = header.token
+            # **La prueba se devuelve solo si el tick se APLICÓ** (58). Es lo que
+            # la hace prueba de recepción: es el XOR de una ficha por fragmento,
+            # así que un tick a medias no la produce, y uno que no se recibió no
+            # tiene nada que devolver.
+            self.connection.outgoing_token = self.connection.incoming_proof
         except Exception:
             # **El cliente no puede matar al servidor.** `_on_datagram` lo llama
             # el enlace desde dentro del `pump` del tick, así que una excepción
@@ -272,15 +300,80 @@ class Client:
         Lleva **el tick que se aplicó**, no el que se recibió. Ver la cabecera:
         acusar lo recibido hace que el servidor construya el delta siguiente
         sobre un estado que el cliente no tiene.
+
+        También es donde el cliente **cuenta el silencio**: se llama una vez por
+        tick y es el único punto del cliente que sabe que el tiempo pasa.
         """
+        self._tick = int(tick)
+        self._silence += 1
+        # **Sin la sesión también se reintenta**, y este guardián llevaba la
+        # condición `and self.connection.connection_id`, que lo hacía disparar
+        # UNA sola vez: `_reconnect` pone el identificador a 0, así que el
+        # cliente cuyo saludo de vuelta se perdiera no volvía a intentarlo nunca
+        # — la misma regresión que venía a arreglar, un piso más abajo. Lo cazó
+        # la campaña de mutantes al escribir el test que faltaba.
+        if self._silence >= self.reconnect_after:
+            return self._reconnect(tick)
         if self.last_applied_tick is None:
-            return 0
+            # Todavía no hay nada que acusar. Si ya tenemos sesión, se repite la
+            # confirmación: el saludo del servidor pudo perderse, y sin esto el
+            # cliente se quedaría esperando un estado que no va a llegar.
+            return self._confirm_route(tick) if self.connection.connection_id else 0
         payload = int(self.last_applied_tick).to_bytes(4, "little")
         sent = 0
         for datagram in self.connection.send(payload):
             self._link.send(self.address, self.server, datagram, tick=tick)
             sent += 1
         self._pending_ack = False
+        return sent
+
+    def _confirm_route(self, tick: int) -> int:
+        """Devuelve un datagrama vacío con la sesión puesta.
+
+        Es la prueba de retorno de ruta que el servidor exige antes de mandar
+        estado. Un tercero que falsifique la dirección de la víctima recibe el
+        saludo —26 B por 26 B— y nunca llega aquí, porque el `connection_id` va
+        a la dirección de la víctima y no a la suya.
+        """
+        sent = 0
+        for datagram in self.connection.send(b""):
+            self._link.send(self.address, self.server, datagram, tick=tick)
+            sent += 1
+        return sent
+
+    def _reconnect(self, tick: int) -> int:
+        """Suelta la sesión y vuelve a saludar.
+
+        **Esto faltaba, y era una regresión que el 58 introdujo contra su propio
+        padre.** El cliente adopta el `connection_id` una sola vez —tiene que ser
+        así: si adoptara lo último que llega, un tercero que salude desde su
+        dirección le robaría la sesión— pero no lo soltaba **nunca**. Tras
+        caducar la sesión por silencio, el cliente seguía repitiendo un id muerto
+        y el servidor lo descartaba. Medido, pareado contra el commit padre y en
+        las tres semillas por igual: 0 sesiones, 0 aplicados, **200 datagramas
+        rancios** y ticks hasta volver a jugar = **NUNCA**. El padre volvía en 1.
+
+        Se tira todo el estado de conexión, no solo el id: las secuencias, la
+        ventana de acuse y el reensamblador son de la sesión vieja. Y
+        `last_applied_tick` vuelve a `None` porque el servidor de después puede
+        estar en un tick más bajo —uno reiniciado empieza en 0— y el descarte de
+        lo viejo dejaría al cliente mudo para siempre por segunda vez.
+        """
+        if self.connection.connection_id:
+            self.stats.reconnects += 1
+        else:
+            # No había sesión que soltar: esto es el saludo reintentado, y se
+            # cuenta aparte para que `reconnects` siga significando «se perdió
+            # una partida en curso».
+            self.stats.handshake_retries += 1
+        self.connection = Connection()
+        self.last_applied_tick = None
+        self._pending_ack = False
+        self._silence = 0
+        sent = 0
+        for datagram in self.connection.send(b""):
+            self._link.send(self.address, self.server, datagram, tick=tick)
+            sent += 1
         return sent
 
     @property

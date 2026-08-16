@@ -18,6 +18,7 @@ import pytest
 
 from engine.net import DeltaEncoder, FieldSpec, WireError, WireSchema, apply_packet
 from engine.net.interest import NORMATIVE_RADIUS, visible
+from engine.net.protocol import wire_bytes
 from engine.spatial import SpatialGrid
 
 ESQUEMA = WireSchema(
@@ -357,14 +358,28 @@ class TestC10ConDelta:
     )
 
     def test_el_caudal_con_delta(self, capsys) -> None:
+        """**Se mide el CABLE, no la carga útil.**
+
+        Hasta la revisión adversarial de la Fase 15 esto sumaba
+        `DeltaStats.bytes_sent`, que son bytes de carga y cero de cabecera. El
+        síntoma es que C10 publicó **8,84 MB/s idénticos** antes y después de que
+        el 58 subiera la cabecera de 14 a 26 B: el criterio no podía ver el coste
+        del subsistema que se estaba cobrando contra su holgura.
+        """
         stats = TestC3._partida(mover_todo=False, seed=33)
         completo = TestC3._partida(mover_todo=True, seed=33)
         cuantizado = TestC3._partida(mover_todo=False, seed=33, schema=self.ESQUEMA_CUANTIZADO)
         clientes, tick_rate = 50, 20.0
 
         def mbs(s):
+            """Carga útil. **No es lo que se manda**: ver `mbs_cable`."""
             return s.bytes_sent / TICKS * clientes * tick_rate / 1e6
 
+        def mbs_cable(s):
+            return wire_bytes(s.bytes_sent / TICKS) * clientes * tick_rate / 1e6
+
+        cable = mbs_cable(cuantizado)
+        sobrecoste = cable / mbs(cuantizado) - 1.0
         with capsys.disabled():
             print(
                 f"\nC10/con delta - 50 clientes a 20 Hz, radio {NORMATIVE_RADIUS} m\n"
@@ -372,8 +387,12 @@ class TestC10ConDelta:
                 f"(el 47 midio 15,44 extrapolando)\n"
                 f"  con delta:                  {mbs(stats):>6.2f} MB/s  "
                 f"-> reduce {mbs(completo) / mbs(stats):.2f}x, y SIGUE sin caber\n"
-                f"  delta + posicion cuantizada:{mbs(cuantizado):>6.2f} MB/s  "
-                f"(umbral {C10_MB_POR_SEGUNDO})  <- el arreglo medido\n"
+                f"  delta + posicion cuantizada:{mbs(cuantizado):>6.2f} MB/s de carga util\n"
+                f"  EN EL CABLE (con cabeceras): {cable:>6.2f} MB/s  "
+                f"(umbral {C10_MB_POR_SEGUNDO})  <- el numero que arbitra\n"
+                f"  la cabecera se lleva el {sobrecoste:.2%} del trafico\n"
+                f"  HOLGURA de C10: {C10_MB_POR_SEGUNDO - cable:.2f} MB/s  "
+                f"<- el UNICO denominador; antes habia tres (2,74 / 1,16 / 0,95)\n"
                 f"  precio: 1 cm de resolucion en la posicion (48b: 0,9995 cm)"
             )
         assert mbs(stats) < mbs(completo), "el delta tiene que reducir algo"
@@ -383,6 +402,10 @@ class TestC10ConDelta:
             "si el delta solo cerrara C10, la cuantización sobraría y habría que "
             "quitarla del esquema en vez de pagarla"
         )
-        assert mbs(cuantizado) <= C10_MB_POR_SEGUNDO, (
-            f"ni con la posición cuantizada cabe: {mbs(cuantizado):.2f} MB/s"
+        assert cable <= C10_MB_POR_SEGUNDO, (
+            f"ni con la posición cuantizada cabe en el cable: {cable:.2f} MB/s"
+        )
+        assert sobrecoste > 0.0, (
+            "el cable no puede costar lo mismo que la carga útil: si esto se cumple, "
+            "`wire_bytes` no está contando la cabecera y C10 vuelve a estar ciego"
         )

@@ -13,6 +13,7 @@ import time
 import numpy as np
 import pytest
 
+from conftest import entrar_en_sesion
 from engine.net import Client, DeltaEncoder, FieldSpec, LocalLink, Server, WireSchema
 from engine.net.client import acked_tick_of
 from engine.net.interest import NORMATIVE_RADIUS, visible
@@ -28,6 +29,16 @@ ESQUEMA = WireSchema(
 LADO, CELDA = 240.0, 12.0
 #: Umbral de C4: la red como fracción de la simulación, cociente pareado.
 C4_UMBRAL = 0.35
+
+#: Lo que este banco compara (N1). Ver `benchmarks/m56_diff.py`.
+PUERTAS = {
+    "C4/red-sobre-sim": {
+        "magnitud": "tiempo",
+        "denominador": "la simulacion del mismo tick, pareada",
+        "umbral": 0.35,  # literal: ver `benchmarks/m56_diff.PUERTAS`
+        "constante": "C4_UMBRAL",
+    }
+}
 
 
 class _MundoLocal:
@@ -100,8 +111,7 @@ class TestCliente:
 
     def test_el_cliente_materializa_con_sus_propios_enteros(self) -> None:
         link, srv, cli, mundo, _estado, _ = _montar()
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         srv.step_once()
         link.pump(0)
         assert cli.stats.applied == 1 and cli.stats.baselines == 1
@@ -112,8 +122,7 @@ class TestCliente:
 
     def test_el_cliente_reproduce_las_posiciones(self) -> None:
         link, srv, cli, mundo, estado, _ = _montar()
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         srv.step_once()
         link.pump(0)
         for i, net in enumerate(estado["ids"].tolist()):
@@ -122,8 +131,7 @@ class TestCliente:
 
     def test_una_baja_borra_la_entidad_local(self) -> None:
         link, srv, cli, mundo, estado, _enc = _montar()
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         srv.step_once()
         link.pump(0)
         cli.ack(tick=0)
@@ -139,8 +147,7 @@ class TestCliente:
         """Sin esto, reconectar deja los restos de la sesión anterior mezclados
         con el mundo nuevo, y el jugador ve dos mundos superpuestos."""
         link, srv, cli, mundo, estado, enc_del_servidor = _montar()
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         srv.step_once()
         link.pump(0)
         assert len(mundo.filas) == 200
@@ -159,8 +166,7 @@ class TestCliente:
         """Acusar lo recibido hace que el servidor construya el delta siguiente
         sobre un estado que el cliente no tiene."""
         link, srv, cli, _mundo, _estado, _ = _montar()
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         srv.step_once()
         link.pump(0)
         assert cli.owes_ack and cli.last_applied_tick == 0
@@ -188,8 +194,7 @@ class TestCliente:
             raise RuntimeError("el juego se atragantó")
 
         cli._write = write_que_revienta
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         # No puede lanzar: el tick del servidor tiene que completarse.
         srv.step_once()
         link.pump(0)
@@ -257,8 +262,7 @@ class TestCliente:
     def test_una_entidad_que_sale_y_vuelve_al_interes_no_mata_al_cliente(self, capsys) -> None:
         """El corruptor entero, por el camino del producto."""
         link, srv, cli, mundo, estado, _enc = _montar(entidades=40)
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         srv.step_once()
         link.pump(0)
         cli.ack(tick=0)
@@ -308,8 +312,7 @@ class TestCliente:
 
         link._endpoints["cli"] = espiar
 
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         srv.step_once()
         link.pump(0)
         primera = cli.netids.entity_of(1)
@@ -345,8 +348,7 @@ class TestCliente:
         # **Primero el saludo, y se bombea**: desde el 58 el cliente necesita el
         # `connection_id` que el servidor le contesta, y sin él cada datagrama
         # suyo abriría una sesión nueva en vez de volver a la misma.
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         link.pump(0)
         acuses: list[bytes] = []
         for t in range(3):
@@ -375,8 +377,7 @@ class TestLazoCompleto:
 
     def test_el_cliente_sigue_al_servidor_durante_la_partida(self, capsys) -> None:
         link, srv, cli, mundo, estado, _enc = _montar(entidades=300)
-        for d in cli.connection.send(b"hola"):
-            link.send("cli", srv.address, d, tick=0)
+        entrar_en_sesion(link, srv, cli.connection, "cli", tick=0)
         rng = np.random.default_rng(11)
         for t in range(40):
             # El mundo cambia: se mueven, se van y llegan.

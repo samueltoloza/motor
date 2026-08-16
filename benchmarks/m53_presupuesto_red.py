@@ -68,6 +68,16 @@ LADO, CELDA = 240.0, 12.0
 FRACCION_MOVIL = 0.717
 #: Umbral de N3a, heredado de C4 y del §5 de la v2.
 N3A_UMBRAL = 0.35
+
+#: Lo que este banco compara (N1). Ver `benchmarks/m56_diff.py`.
+PUERTAS = {
+    "N3a/red-sobre-sim": {
+        "magnitud": "tiempo",
+        "denominador": "la simulacion del mismo tick, pareada",
+        "umbral": 0.35,  # literal: ver `m56_diff.PUERTAS`
+        "constante": "N3A_UMBRAL",
+    }
+}
 #: Por debajo de esto, `sim` no se distingue del suelo y se emite sin veredicto.
 MARGEN_SOBRE_EL_SUELO = 1.5
 RONDAS = 8

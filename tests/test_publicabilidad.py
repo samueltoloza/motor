@@ -19,19 +19,25 @@ su umbral**, y este test los recorre. Lo que no está declarado, no existe; y lo
 que se declara como absoluto de tiempo, falla.
 """
 
+import ast
+import importlib.util
+import pathlib
+import sys
+
 import pytest
 
-#: Lo que cada puerta de la Fase 15 compara y contra qué.
+RAIZ = pathlib.Path(__file__).resolve().parent.parent
+
+#: Dónde se buscan bancos. `src/` no: ahí no se emiten veredictos.
+CARPETAS = ("benchmarks", "tests", "games")
+
+#: **Cómo se reconoce un banco: por lo que PUBLICA**, no por cómo compara.
 #:
-#: `denominador` describe **contra qué se divide** la magnitud medida. `None`
-#: significa que no hay denominador, o sea que el umbral se aplica a un valor
-#: absoluto — y eso es lo que N1 prohíbe cuando la magnitud es tiempo.
-PUERTAS_DE_LA_FASE = {
-    "N2a/diff": {"magnitud": "tiempo", "denominador": "diff_actual", "umbral": 0.60},
-    "N2b/marcado": {"magnitud": "cuenta", "denominador": None, "umbral": 0},
-    "N3/ficha": {"magnitud": "cuenta", "denominador": None, "umbral": 0},
-    "N4/sesion": {"magnitud": "cuenta", "denominador": None, "umbral": 0},
-}
+#: Reconocer la comparación era lo que el panel refutó — dos implementaciones
+#: razonables del mismo enunciado dieron **0 y 6 hallazgos** sobre 54 ficheros—.
+#: Reconocer «este fichero emite un veredicto» es trivial y no falla, y de ahí
+#: sale la obligación: quien emite veredicto declara contra qué.
+MARCAS = ("SUPERADO", "SIN VEREDICTO")
 
 #: **Las puertas por absoluto que siguen vivas en el repositorio**, y que el
 #: diseño v1 no nombraba. Las destapó el panel. No se arreglan en esta fase: se
@@ -40,36 +46,155 @@ ABSOLUTOS_HEREDADOS = {
     "partida_ecs_3ms": "games/colonia — hoy False con sim a 30,2264 ms, 10,1x el umbral",
     "python_total_6ms": "games/colonia — mismo problema, otro umbral",
     "PRESUPUESTO_MS": "benchmarks/s13_cierre.py — decide el N sostenible del proyecto",
+    "TICK_MS": "tests/test_net_client.py — informativo, pero se imprime junto al veredicto",
 }
 
 
-class TestN1:
-    """**N1 — ninguna puerta de esta fase se aprueba por un absoluto de tiempo.**"""
+def _emite_veredicto(ruta: pathlib.Path) -> bool:
+    """¿Este fichero **imprime** un veredicto, o solo habla de veredictos?
 
-    @pytest.mark.parametrize("nombre", sorted(PUERTAS_DE_LA_FASE))
-    def test_ninguna_puerta_de_tiempo_va_sin_denominador(self, nombre: str) -> None:
-        puerta = PUERTAS_DE_LA_FASE[nombre]
-        if puerta["magnitud"] != "tiempo":
-            pytest.skip("no es una magnitud de tiempo; el absoluto no aplica")
-        assert puerta["denominador"], (
-            f"{nombre} compara un tiempo absoluto contra {puerta['umbral']}: en esta "
-            f"máquina eso mide la máquina. Necesita denominador (Constitución §4.2)"
+    Buscar la palabra en el texto crudo daba falsos positivos en cuanto un
+    módulo la mencionaba en un comentario o en su cabecera — le pasó a
+    `benchmarks/m58_mutantes_sesion.py`, que explica la campaña de mutantes y no
+    publica nada. Se miran solo los **literales de cadena que no son
+    docstrings**: los comentarios no llegan al AST, y una cabecera que describe
+    un criterio no es un criterio.
+    """
+    arbol = ast.parse(ruta.read_text(encoding="utf-8", errors="ignore"))
+    cabeceras = set()
+    for nodo in ast.walk(arbol):
+        cuerpo = getattr(nodo, "body", None)
+        if not (isinstance(cuerpo, list) and cuerpo and isinstance(cuerpo[0], ast.Expr)):
+            continue
+        primera = cuerpo[0].value
+        if isinstance(primera, ast.Constant) and isinstance(primera.value, str):
+            cabeceras.add(id(primera))
+    return any(
+        isinstance(n, ast.Constant)
+        and isinstance(n.value, str)
+        and id(n) not in cabeceras
+        and any(m in n.value for m in MARCAS)
+        for n in ast.walk(arbol)
+    )
+
+
+def _bancos_que_publican_veredicto():
+    """Todo fichero del repositorio que imprime un veredicto."""
+    fuera = {pathlib.Path(__file__).resolve()}
+    for carpeta in CARPETAS:
+        for ruta in sorted((RAIZ / carpeta).rglob("*.py")):
+            if "__pycache__" in ruta.parts or ruta.resolve() in fuera:
+                continue
+            if _emite_veredicto(ruta):
+                yield ruta
+
+
+def _importar(ruta: pathlib.Path):
+    """Importa el módulo **ejecutándolo**, que es la diferencia con leerlo.
+
+    `games/colonia/__main__.py` mira `sys.argv` al importarse, así que se le da
+    uno limpio; sin eso el descubrimiento moriría en el único fichero de juego.
+    """
+    nombre = f"_puertas_{ruta.stem}_{abs(hash(str(ruta))) % 10_000}"
+    spec = importlib.util.spec_from_file_location(nombre, ruta)
+    modulo = importlib.util.module_from_spec(spec)
+    guardado = sys.argv
+    sys.argv = [ruta.stem]
+    try:
+        spec.loader.exec_module(modulo)
+    finally:
+        sys.argv = guardado
+    return modulo
+
+
+#: Se resuelve **una vez** y se usa para parametrizar: si el descubrimiento
+#: fallara, fallan los tests, no se quedan en cero casos en silencio.
+BANCOS = list(_bancos_que_publican_veredicto())
+
+
+class TestN1:
+    """**N1 — ninguna puerta de esta fase se aprueba por un absoluto de tiempo.**
+
+    ## El registro se DESCUBRE, y esto era un literal
+
+    La primera versión recorría un diccionario escrito dentro de este mismo
+    fichero. Nada lo ataba al código, y la revisión adversarial lo midió: metió
+    en `benchmarks/m56_diff.py` un `UMBRAL = 8.0` en milisegundos con veredicto
+    por absoluto, el banco imprimió **«N2a: SUPERADO» aprobando por
+    milisegundos**, y este fichero pasó **6 de 6 sin tocar**. Era la misma
+    «verificación leyendo» que el panel había refutado, mudada de AST a literal.
+
+    Hoy: se descubre qué ficheros publican veredicto, se **importan**, y se les
+    exige que declaren `PUERTAS`. Y la declaración no puede ser cosmética,
+    porque el umbral declarado se compara con la constante que el banco usa de
+    verdad — el mutante de arriba habría chocado ahí.
+    """
+
+    def test_el_descubrimiento_encuentra_algo(self) -> None:
+        """El control sin el que todo lo demás pasaría con cero casos."""
+        assert len(BANCOS) >= 5, (
+            f"solo {len(BANCOS)} ficheros publican veredicto: o el repositorio "
+            f"cambió mucho o el descubrimiento está roto, y un criterio con cero "
+            f"casos pasa siempre"
         )
+
+    @pytest.mark.parametrize("ruta", BANCOS, ids=lambda r: r.name)
+    def test_todo_banco_que_publica_veredicto_declara_sus_puertas(self, ruta) -> None:
+        modulo = _importar(ruta)
+        puertas = getattr(modulo, "PUERTAS", None)
+        assert isinstance(puertas, dict) and puertas, (
+            f"{ruta.relative_to(RAIZ)} imprime un veredicto y no declara `PUERTAS`. "
+            f"Lo que no se declara no se puede comprobar, y así entró el umbral por "
+            f"absoluto que N1 existe para impedir"
+        )
+
+    @pytest.mark.parametrize("ruta", BANCOS, ids=lambda r: r.name)
+    def test_ninguna_puerta_de_tiempo_va_sin_denominador(self, ruta) -> None:
+        modulo = _importar(ruta)
+        for nombre, puerta in getattr(modulo, "PUERTAS", {}).items():
+            if puerta["magnitud"] != "tiempo":
+                continue
+            if nombre in ABSOLUTOS_HEREDADOS:
+                continue
+            assert puerta["denominador"], (
+                f"{ruta.name}:{nombre} compara un tiempo absoluto contra "
+                f"{puerta['umbral']}: en esta máquina eso mide la máquina. "
+                f"Necesita denominador (Constitución §4.2)"
+            )
+
+    @pytest.mark.parametrize("ruta", BANCOS, ids=lambda r: r.name)
+    def test_el_umbral_declarado_es_el_que_el_banco_usa(self, ruta) -> None:
+        """**Lo que impide que la declaración sea decorativa.**
+
+        Sin esto, un banco podría declarar «cociente contra 0,60» y comparar
+        milisegundos contra 8,0 tres líneas más abajo — que es exactamente el
+        mutante que la revisión coló.
+        """
+        modulo = _importar(ruta)
+        for nombre, puerta in getattr(modulo, "PUERTAS", {}).items():
+            constante = puerta.get("constante")
+            if not constante:
+                continue
+            assert getattr(modulo, constante) == puerta["umbral"], (
+                f"{ruta.name}:{nombre} declara umbral {puerta['umbral']} y la "
+                f"constante {constante} vale {getattr(modulo, constante)}: la "
+                f"declaración y el código se han separado"
+            )
 
     def test_los_absolutos_heredados_estan_declarados(self, capsys) -> None:
         """No se arreglan aquí, pero **dejan de estar sin nombrar**.
 
         El diseño v1 afirmaba que ninguna puerta usaba absolutos y no había
-        mirado. El panel destapó tres, y el CI de esta fase una cuarta —el
-        sabotaje de C14, que falló dos veces con el árbol intacto—. **Esa cuarta
-        se arregló**: pasó a cociente pareado y da 4,12–5,20× contra un umbral de
-        2,0. Quedan tres, y una decide el N sostenible del proyecto entero.
+        mirado. El panel destapó tres, el CI una cuarta —el sabotaje de C14, que
+        pasó a cociente pareado— y la revisión adversarial una quinta, el
+        `TICK_MS = 50,0` de `test_net_client.py`, que **corre en el CI**.
         """
         with capsys.disabled():
             print("\nN1 - puertas por absoluto que la Fase 15 NO arregla:")
             for clave, donde in sorted(ABSOLUTOS_HEREDADOS.items()):
                 print(f"  {clave:18} {donde}")
-        assert len(ABSOLUTOS_HEREDADOS) == 3, (
+            print(f"  bancos con veredicto descubiertos: {len(BANCOS)}")
+        assert len(ABSOLUTOS_HEREDADOS) == 4, (
             "si esta lista cambia, la deuda del informe cambia con ella"
         )
 
