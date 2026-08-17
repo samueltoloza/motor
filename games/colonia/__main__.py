@@ -45,6 +45,19 @@ HEADLESS = "--headless" in sys.argv
 #: coste, y el suelo publicado salía 1,1–2,1× el del frame en 8 de 8 corridas.
 AJUSTE_INTERCALADO = 120
 
+#: **El trabajo del bloque de suelo, fijo y declarado** (Fase 16, U3).
+#:
+#: Doce vueltas de dos `ufunc` sobre 30.000 `float32` = **720.000 operaciones de
+#: coma flotante por muestra**, siempre las mismas. Su coste es una propiedad de
+#: esta máquina, no del frame que acompaña, y por eso se puede dividir por él.
+#:
+#: Antes se recalibraba contra `median(total)` hasta caer en [0,95..1,05]: el
+#: suelo valía lo que el frame **por construcción**, así que `sim/suelo` daba
+#: ~1,0 midiera lo que midiera el motor y la regla de publicabilidad —que pide
+#: ≥ 1,5— no podía cumplirse nunca. Es un suelo que se ajusta a lo que mide, o
+#: sea un espejo.
+SUELO_ITERACIONES = 12
+
 #: **Lo que este juego compara, declarado** (N1, subsistema 55).
 #:
 #: Las dos primeras son las puertas por absoluto de tiempo que la Fase 15 **no**
@@ -324,20 +337,19 @@ def _suelo_de_plataforma(
         "suelo_p99_sobre_p50": round(_pct(muestras, 99) / max(p50, 1e-9), 2),
         "suelo_frames": len(muestras),
         "suelo_bloques": bloques,
+        # **El trabajo del suelo, declarado en operaciones y no en milisegundos.**
+        # Es lo que lo hace un suelo: su coste es una propiedad de esta máquina,
+        # no del frame que acompaña.
         "suelo_iteraciones": iters,
-        "suelo_p50_objetivo_ms": round(objetivo_ms, 4),
-        # **Certifica la SONDA y el SUELO PUBLICADO, no solo la sonda.** El panel
-        # del diseño de la Fase 15 midió que la banda 0,9–1,1 se comprobaba sobre
-        # los 15 bloques de calibración y que `suelo_p50_ms` se remedía DESPUÉS
-        # sobre 600 sin volver a mirar: `suelo_ajuste` quedaba **fuera de banda
-        # en 17 de 32** corridas con `convergio = True` en **32 de 32**.
-        "suelo_calibracion_convergio": bool(
-            convergio and (objetivo_ms <= 0.0 or 0.9 <= p50 / max(objetivo_ms, 1e-9) <= 1.1)
-        ),
+        "suelo_flops_por_muestra": iters * 2 * 30_000,
+        # `suelo_ajuste` y `suelo_calibracion_convergio` **se retiran** (Fase 16,
+        # U3). Medían si el suelo se había conseguido parecer al frame, que era
+        # justo el defecto: con `objetivo = median(total)` el cociente `sim/suelo`
+        # valía ~1,0 por construcción y la regla de publicabilidad —que pide
+        # ≥ 1,5— no podía cumplirse midiera lo que midiera el motor.
+        # `suelo_iteraciones` iba de 12 a 753..1594 entre corridas del mismo
+        # commit. Hoy es la constante `SUELO_ITERACIONES` y no se mueve.
         "suelo_sonda_convergio": convergio,
-        # Si esto se aleja de 1, el suelo NO está emparejado con el frame y su
-        # p99 no es comparable con el del motor. Se publica, no se esconde.
-        "suelo_ajuste": round(p50 / max(objetivo_ms, 1e-9), 3) if objetivo_ms > 0 else None,
         # La dispersión DEL LISTÓN. Sin esto, el booleano de publicabilidad es
         # una moneda y nadie puede verlo.
         "suelo_cola_p10_p50_p90_ms": [round(_pct(colas, q), 4) for q in (10, 50, 90)],
@@ -414,7 +426,6 @@ def main() -> dict:
     suelo_intercalado: list[float] = []
     bloque_suelo = None
     iters_suelo = 0
-    objetivo_suelo = 0.0
     draws_total = instancias_total = 0
     picos = []
     conservacion_rota = 0
@@ -494,29 +505,24 @@ def main() -> dict:
             gc.append(stats.gc_ms)
             picos.append(stats.python_total_ms)
             if bloque_suelo is None:
-                # **El suelo se calibra y se INTERCALA con los frames.** Medirlo
-                # después de la corrida lo deja en otra ventana térmica que el
-                # motor, y entonces comparar sus p99 es restar dos absolutos que
-                # derivan por separado: el panel del diseño midió el veredicto
-                # cambiando 2 de 8 veces sobre el mismo commit.
-                bloque_suelo, iters_suelo, _sonda = calibrar_bloque(0.0)
-                iters_suelo = 12
+                # **El suelo se INTERCALA con los frames**, que es lo que la Fase
+                # 15 arregló: medirlo después de la corrida lo deja en otra
+                # ventana térmica que el motor, y comparar sus p99 es restar dos
+                # absolutos que derivan por separado.
+                #
+                # **Y su trabajo es FIJO y declarado** (Fase 16, U3). Se
+                # recalibraba contra `median(total)` hasta caer en [0,95..1,05],
+                # o sea que **el suelo valía lo que el frame por construcción** y
+                # el cociente `sim/suelo` daba ~1,0 midiera lo que midiera el
+                # motor. El panel lo cazó: `suelo_iteraciones` iba de 12 a
+                # **753..1594** entre corridas (2,1×), y con suelo libre el mismo
+                # cociente vale **2746,7×** contra motor vacío y **80,89×**
+                # contra este bloque. Un suelo que se ajusta a lo que mide no es
+                # un suelo: es un espejo.
+                bloque_suelo = calibrar_bloque(0.0)[0]
+                iters_suelo = SUELO_ITERACIONES
             coste_suelo = bloque_suelo(iters_suelo)
             suelo_intercalado.append(coste_suelo)
-            if len(total) <= AJUSTE_INTERCALADO:
-                # **El bloque se ajusta MIENTRAS está intercalado, no antes.**
-                # Calibrarlo aislado y usarlo entre frames da otro coste —la
-                # caché y el estado térmico son otros— y `suelo_ajuste` salía
-                # entre **1,109 y 2,117 en 8 de 8** corridas, o sea que el suelo
-                # publicado nunca estuvo emparejado con el frame. La regla vieja
-                # emitía veredicto igual en las ocho.
-                objetivo_suelo = statistics.median(total)
-                razon_suelo = coste_suelo / max(objetivo_suelo, 1e-9)
-                if not (0.95 <= razon_suelo <= 1.05):
-                    iters_suelo = min(max(round(iters_suelo / max(razon_suelo, 1e-9)), 1), 8192)
-                # Lo de antes del ajuste es de otro bloque: mezclarlo sería
-                # comparar dos ventanas de exposición distintas.
-                suelo_intercalado.clear()
             almacenado, _ = _colonia(engine.world)
             total_ahora = _en_el_mundo(engine.world) + almacenado + _cargando(engine.world)
             if abs(total_ahora - inicial) > 0.5:
@@ -618,7 +624,7 @@ def main() -> dict:
             # El suelo se empareja con la MEDIANA DEL FRAME de esta misma
             # corrida: la cola crece con la ventana de exposición, así que un
             # suelo más corto que el frame subestima 4,96×.
-            **_suelo_de_plataforma(len(sim), objetivo_suelo, intercaladas=suelo_intercalado),
+            **_suelo_de_plataforma(len(sim), 0.0, intercaladas=suelo_intercalado),
             # -- criterios A/B/C: el instrumento de GPU y el veredicto
             **gpu,
             # -- criterio 2
@@ -676,7 +682,10 @@ def main() -> dict:
                 razon,
                 round(1.0 + p10 / suelo_p50, 4),
                 round(1.0 + p90 / suelo_p50, 4),
-                resultado["suelo_calibracion_convergio"],
+                # **El suelo ya no converge a nada: hace un trabajo fijo.** Lo
+                # que se certifica ahora es que la sonda arrancó, no que el
+                # suelo consiguiera parecerse al frame — que era el defecto.
+                resultado["suelo_sonda_convergio"],
             )
         )
         resultado["cola_suelo_ms"] = round(cola_suelo, 4)
@@ -895,8 +904,8 @@ if __name__ == "__main__":
         f"<- dispersión, NO umbral"
     )
     print(
-        f"  suelo de plataforma (sin motor, {r['suelo_iteraciones']} iters, "
-        f"ajuste {r['suelo_ajuste']}×): p50 {r['suelo_p50_ms']} · "
+        f"  suelo de plataforma (sin motor, {r['suelo_iteraciones']} iters fijas = "
+        f"{r['suelo_flops_por_muestra']:,} flops): p50 {r['suelo_p50_ms']} · "
         f"p99 {r['suelo_p99_ms']} ({r['suelo_p99_sobre_p50']}× la mediana) · "
         f"GC en {r['frames_con_gc']} frames, p99 {r['gc_p99_ms']} ms"
     )

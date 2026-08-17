@@ -22,8 +22,11 @@ que se declara como absoluto de tiempo, falla.
 import ast
 import importlib.util
 import pathlib
+import statistics
 import sys
+import time
 
+import numpy as np
 import pytest
 
 RAIZ = pathlib.Path(__file__).resolve().parent.parent
@@ -250,3 +253,108 @@ class TestPublicabilidad:
         """
         assert self._f(9.0, 3.0, 6.0, True)["p99_publicable_pareado"] is True
         assert self._f(9.0, 3.0, 6.0, True, pareado=False)["p99_publicable_pareado"] is False
+
+
+class TestP7Suelo:
+    """**P7 de la Fase 16 — un suelo publicable.**
+
+    El suelo del subsistema 55 **no era un suelo**: se recalibraba contra
+    `median(total)` hasta caer en [0,95..1,05], así que valía lo que el frame
+    **por construcción**. El panel de la Fase 16 lo midió: `suelo_iteraciones`
+    iba de 12 a **753..1594** entre corridas del mismo commit (2,1×), y
+    `sim/suelo` daba mediana **1,0879** con **0 de 6** por encima del 1,5 que la
+    regla pide — o sea que la regla no podía cumplirse midiera lo que midiera el
+    motor.
+
+    Hoy el bloque hace un trabajo **fijo y declarado**: 12 vueltas de dos `ufunc`
+    sobre 30.000 `float32` = 720.000 operaciones por muestra.
+    """
+
+    @staticmethod
+    def _colonia():
+        import sys
+
+        guardado = sys.argv
+        sys.argv = ["colonia"]
+        try:
+            from games.colonia import __main__ as c
+        finally:
+            sys.argv = guardado
+        return c
+
+    def test_el_trabajo_del_suelo_es_una_constante_declarada(self) -> None:
+        """Si esto vuelve a ser variable, alguien recalibró el suelo contra lo
+        que mide y el cociente vuelve a valer ~1,0 por construcción."""
+        c = self._colonia()
+        assert isinstance(c.SUELO_ITERACIONES, int) and c.SUELO_ITERACIONES > 0
+        assert "suelo_ajuste" not in c._suelo_de_plataforma(60, 0.0), (
+            "`suelo_ajuste` medía si el suelo había conseguido parecerse al "
+            "frame, que era el defecto: no puede volver"
+        )
+
+    def test_el_suelo_NO_persigue_a_lo_que_mide(self, capsys) -> None:
+        """**El sabotaje de P7.** Se restituye la calibración contra la mediana
+        del frame y se comprueba que el cociente colapsa a ~1,0 con dos motores
+        de coste **muy distinto**. Un suelo que da el mismo cociente para los dos
+        no está midiendo el motor: se está midiendo a sí mismo.
+        """
+        c = self._colonia()
+        bloque, _iters, _ok = c.calibrar_bloque(0.0)
+
+        def suelo_fijo() -> float:
+            return bloque(c.SUELO_ITERACIONES)
+
+        def suelo_que_persigue(objetivo_ms: float) -> float:
+            """El camino retirado: ajusta las iteraciones hasta parecerse."""
+            iters = c.SUELO_ITERACIONES
+            for _ in range(10):
+                coste = bloque(iters)
+                razon = coste / max(objetivo_ms, 1e-9)
+                if 0.95 <= razon <= 1.05:
+                    return coste
+                siguiente = min(max(round(iters / max(razon, 1e-9)), 1), 8192)
+                if siguiente == iters:
+                    return coste
+                iters = siguiente
+            return bloque(iters)
+
+        # Dos «motores» sintéticos con un orden de magnitud entre ellos. No hace
+        # falta el motor de verdad: lo que se juzga es el instrumento.
+        def motor(escala: int) -> float:
+            a = np.ones(30_000 * escala, dtype=np.float32)
+            t0 = time.perf_counter()
+            for _ in range(6):
+                np.multiply(a, np.float32(1.000001), out=a)
+            return (time.perf_counter() - t0) * 1e3
+
+        fijos, perseguidores = [], []
+        for escala in (1, 12):
+            coste_motor = statistics.median([motor(escala) for _ in range(9)])
+            fijos.append(
+                coste_motor / max(statistics.median([suelo_fijo() for _ in range(9)]), 1e-9)
+            )
+            perseguidores.append(
+                coste_motor
+                / max(statistics.median([suelo_que_persigue(coste_motor) for _ in range(9)]), 1e-9)
+            )
+
+        separa_fijo = max(fijos) / max(min(fijos), 1e-9)
+        separa_persigue = max(perseguidores) / max(min(perseguidores), 1e-9)
+        with capsys.disabled():
+            print(
+                f"\nU3/P7 - el suelo contra dos motores de coste distinto\n"
+                f"  SUELO FIJO (720.000 flops declarados):\n"
+                f"    cocientes {fijos[0]:.2f}x y {fijos[1]:.2f}x  ->  separa {separa_fijo:.2f}x\n"
+                f"  SUELO QUE PERSIGUE AL FRAME (el camino retirado):\n"
+                f"    cocientes {perseguidores[0]:.2f}x y {perseguidores[1]:.2f}x  ->  "
+                f"separa {separa_persigue:.2f}x\n"
+                f"  la regla de publicabilidad pide >= 1,5"
+            )
+        assert separa_fijo > 2.0, (
+            f"el suelo fijo solo separa {separa_fijo:.2f}x dos motores con un orden "
+            f"de magnitud entre ellos: no está midiendo el motor"
+        )
+        assert separa_persigue < separa_fijo, (
+            f"el suelo que persigue al frame separa {separa_persigue:.2f}x y el fijo "
+            f"{separa_fijo:.2f}x: si el sabotaje no es peor, P7 no arbitra"
+        )

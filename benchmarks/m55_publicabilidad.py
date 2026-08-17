@@ -84,7 +84,9 @@ def main(corridas: int = 8) -> int:
                 "nuevo": d["p99_publicable"],
                 "margen_ms": round(d["python_total_p99_ms"] - d["suelo_p99_ms"], 3),
                 "razon": d["motor_sobre_suelo_pareado"],
-                "ajuste": d["suelo_ajuste"],
+                # `suelo_ajuste` se retiro en la Fase 16 (U3): medía si el suelo
+                # habia conseguido parecerse al frame, que era el defecto.
+                "iters": d["suelo_iteraciones"],
                 "motivo": d["p99_publicable_motivo"],
             }
         )
@@ -92,7 +94,7 @@ def main(corridas: int = 8) -> int:
             f"  corrida {i + 1}: viejo={filas[-1]['viejo']!s:>5} "
             f"nuevo={filas[-1]['nuevo']!s:>5} · "
             f"margen {filas[-1]['margen_ms']:+9.3f} ms · razon {filas[-1]['razon']:.4f}x "
-            f"· ajuste {filas[-1]['ajuste']}"
+            f"· suelo {filas[-1]['iters']} iters fijas"
         )
 
     def cuenta(clave: str) -> tuple[int, int, int]:
@@ -100,11 +102,11 @@ def main(corridas: int = 8) -> int:
         return v.count(True), v.count(False), v.count(None)
 
     # **El estadistico que de verdad discrimina**, y no es el que yo esperaba.
-    # El suelo solo es comparable con el frame si su coste esta emparejado: la
-    # banda declarada es 0,9-1,1. Cuando se sale, la comparacion no vale — y la
-    # regla vieja lo daba por bueno igual, porque `sonda_convergio` certifica la
-    # SONDA de calibracion y no el suelo publicado.
-    fuera = [f for f in filas if not (0.9 <= f["ajuste"] <= 1.1)]
+    # **El desemparejamiento ya no se puede medir así**, porque el suelo dejó de
+    # perseguir al frame (Fase 16, U3). Lo que se comprueba ahora es que el
+    # trabajo del suelo sea el MISMO en todas las corridas: si `suelo_iteraciones`
+    # se mueve, alguien volvió a calibrarlo contra lo que mide.
+    fuera = [f for f in filas if f["iters"] != filas[0]["iters"]]
     margenes = [f["margen_ms"] for f in filas]
     razones = [f["razon"] for f in filas]
     vt, vf, vn = cuenta("viejo")
