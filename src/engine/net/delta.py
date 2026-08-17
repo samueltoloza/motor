@@ -137,10 +137,15 @@ class DeltaEncoder:
     medir C3 sin abrir un puerto.
     """
 
-    __slots__ = ("_pending", "_removed_of", "_verify", "schema", "stats")
+    __slots__ = ("_inverse", "_pairing", "_pending", "_removed_of", "_verify", "schema", "stats")
 
     def __init__(
-        self, schema: WireSchema, *, scan_removals: bool = False, verify: bool = False
+        self,
+        schema: WireSchema,
+        *,
+        scan_removals: bool = False,
+        verify: bool = False,
+        pairing: str = "table",
     ) -> None:
         self.schema = schema
         #: `tick -> foto enviada`. Se poda al reconocer. Ver la cabecera.
@@ -163,6 +168,16 @@ class DeltaEncoder:
         #: Validar la forma NO sirve: la desalineacion por tamano ya revienta con
         #: `IndexError`, asi que aporta 0 de 1 casos nuevos.
         self._verify = bool(verify)
+        #: Cómo se empareja `NetId` con fila de la base (Fase 16, U2).
+        #: `"table"` es la tabla inversa densa; `"sort"` es el camino por
+        #: `argsort` + `searchsorted`, **conservado como oráculo** y no como
+        #: cortesía: es contra lo que se comprueba que los dos producen los
+        #: mismos bytes. Ver `_diff`.
+        if pairing not in ("table", "sort"):
+            raise ValueError(f"pairing={pairing!r}: solo 'table' u 'sort'")
+        self._pairing = pairing
+        #: Scratch de `NetId → fila`. Ver `_tabla_inversa`.
+        self._inverse: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self._pending)
@@ -252,24 +267,56 @@ class DeltaEncoder:
         mueven entre ticks —el ECS borra con swap-remove— así que comparar
         `fila i` contra `fila i` compararía dos entidades distintas y mandaría
         el mundo entero creyendo que todo cambió.
+
+        ## Cómo se empareja, y por qué ya no se ordena (Fase 16, U2)
+
+        Se ordenaba: `argsort` + `searchsorted`, o sea **O(n log n)** para
+        contestar una pregunta que es una indirección. El panel de la Fase 16 lo
+        midió por ablación y el reparto estaba al revés de lo que el diseño
+        suponía: **`argsort` pesa 35,3–41,0 %** del emparejamiento y
+        `searchsorted` 19,2–38,6 %.
+
+        Hoy es una **tabla inversa densa**: `NetId → fila` en un array, llenada
+        de una pasada y consultada de otra. Ni ordena ni busca. Medido por el
+        panel, byte a byte idéntico al camino anterior en los 50 clientes:
+        **0,6044×** [0,5701..0,6268] cv 11,1 %.
+
+        El camino de ordenación **se conserva** —`pairing="sort"`— y no como
+        cortesía: es el oráculo con el que se comprueba que los dos producen los
+        mismos bytes, que es lo que la Constitución §2 exige de cualquier
+        sustitución del camino caliente.
         """
-        order = np.argsort(base.net_ids, kind="stable")
-        base_ids = base.net_ids[order]
+        if self._pairing == "sort":
+            return self._diff_ordenando(base, ids, columns, modified, base_tick)
+        base_ids = base.net_ids
         if base_ids.size == 0:
             # **Base vacía: todo es alta y no hay bajas.** El guardaespaldas
-            # `(len(base_ids) > 0) & ...` de abajo NO servía: numpy evalúa las
-            # dos ramas antes de combinarlas, así que `base_ids[pos]` reventaba
-            # con IndexError antes de llegar al `&`. Y el estado se alcanza desde
-            # el producto: un cliente cuyo interés se queda vacío un tick —se va
-            # a una esquina despoblada— reconoce esa foto vacía, y el tick
-            # siguiente el servidor la usa de base y muere.
+            # `(len(base_ids) > 0) & ...` de la primera versión NO servía: numpy
+            # evalúa las dos ramas antes de combinarlas, así que `base_ids[pos]`
+            # reventaba con IndexError antes de llegar al `&`. Y el estado se
+            # alcanza desde el producto: un cliente cuyo interés se queda vacío
+            # un tick —se va a una esquina despoblada— reconoce esa foto vacía, y
+            # el tick siguiente el servidor la usa de base y muere.
             return np.ones(ids.size, dtype=bool), base.net_ids[:0]
-        pos = np.searchsorted(base_ids, ids)
-        np.clip(pos, 0, len(base_ids) - 1, out=pos)
-        known = base_ids[pos] == ids
 
+        # La tabla se dimensiona al mayor `NetId` de la BASE, no del mundo: un
+        # cliente ve ~600 de 20.000 y su base es lo único que hay que indexar.
+        # Y es un scratch del codificador, no del `_Snapshot`: guardarla por foto
+        # serían 80 KB × 40 fotos × 50 clientes = 160 MB de tabla para consultar
+        # cada entrada una vez.
+        table = self._inverse_table(int(base_ids.max()) + 1)
+        table[base_ids] = np.arange(base_ids.size, dtype=np.int64)
+        dentro = ids < table.size
+        row = np.full(ids.size, -1, dtype=np.int64)
+        row[dentro] = table[ids[dentro]]
+        # **Se limpia lo que se tocó, no la tabla entera.** Un `fill(-1)` sobre
+        # el mayor NetId visto haría el coste proporcional a la historia de la
+        # partida en vez de al tamaño de la base.
+        table[base_ids] = -1
+
+        known = row >= 0
         changed = ~known  # las altas van siempre
-        base_row = order[pos[known]]
+        base_row = row[known]
         if known.any():
             if modified is not None:
                 # **Un entero contra un entero.** La pregunta «¿cambió desde la
@@ -280,14 +327,14 @@ class DeltaEncoder:
                 #
                 # `>` y no `>=`: el estado marcado EN el tick base ya viajó con
                 # esa foto. Con `>=` se reenviaría entero cada vez.
-                cambia = np.asarray(modified)[known] > int(base_tick or 0)
-                changed[np.flatnonzero(known)[cambia]] = True
+                changed_rows = np.asarray(modified)[known] > int(base_tick or 0)
+                changed[np.flatnonzero(known)[changed_rows]] = True
                 if self._verify:
                     # **La otra mitad de P3.** Se calcula el mismo conjunto por
                     # columnas y se cuenta la discrepancia. Duplica el trabajo
                     # que el 56 vino a quitar, y por eso está apagado por
                     # defecto: es un modo de diagnóstico, no el camino normal.
-                    by_columns = np.zeros(cambia.size, dtype=bool)
+                    by_columns = np.zeros(changed_rows.size, dtype=bool)
                     for name, col in columns.items():
                         before = base.columns[name][base_row]
                         now = np.asarray(col)[known]
@@ -296,7 +343,9 @@ class DeltaEncoder:
                             differs = differs.any(axis=tuple(range(1, differs.ndim)))
                         by_columns |= differs
                     self.stats.marking_checks += 1
-                    self.stats.marking_mismatches += int(np.count_nonzero(by_columns != cambia))
+                    self.stats.marking_mismatches += int(
+                        np.count_nonzero(by_columns != changed_rows)
+                    )
             else:
                 for name, col in columns.items():
                     before = base.columns[name][base_row]
@@ -306,6 +355,58 @@ class DeltaEncoder:
                         differs = differs.any(axis=tuple(range(1, differs.ndim)))
                     changed[np.flatnonzero(known)[differs]] = True
 
+        if self._removed_of is not None:
+            return changed, self._removed_of(base.net_ids, ids)
+        return changed, removed_by_marking(base.net_ids, base_row)
+
+    def _inverse_table(self, size: int) -> np.ndarray:
+        """El scratch de `NetId → fila`, a −1 y del tamaño que haga falta.
+
+        Crece y no encoge: en régimen el mayor `NetId` de la base es estable, así
+        que esto se asigna una vez por codificador. Preasignar en el
+        constructor no vale — el codificador no sabe cuántas entidades habrá— y
+        asignar por tick sería el patrón que la Constitución §5 prohíbe.
+        """
+        if self._inverse is None or self._inverse.size < size:
+            self._inverse = np.full(max(size, 1024), -1, dtype=np.int64)
+        return self._inverse
+
+    def _diff_ordenando(
+        self,
+        base: _Snapshot,
+        ids: np.ndarray,
+        columns: dict[str, np.ndarray],
+        modified: np.ndarray | None,
+        base_tick: int | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """**El oráculo**: el emparejamiento por ordenación, tal como estaba.
+
+        No se borra porque es contra lo que se comprueba que la tabla inversa
+        produce los mismos bytes. La Constitución §2 lo pide para la escalada a
+        nativo; aquí no se ha bajado de nivel, pero la razón vale igual: una
+        sustitución del camino caliente sin oráculo no se puede depurar.
+        """
+        order = np.argsort(base.net_ids, kind="stable")
+        base_ids = base.net_ids[order]
+        if base_ids.size == 0:
+            return np.ones(ids.size, dtype=bool), base.net_ids[:0]
+        pos = np.searchsorted(base_ids, ids)
+        np.clip(pos, 0, len(base_ids) - 1, out=pos)
+        known = base_ids[pos] == ids
+        changed = ~known
+        base_row = order[pos[known]]
+        if known.any():
+            if modified is not None:
+                changed_rows = np.asarray(modified)[known] > int(base_tick or 0)
+                changed[np.flatnonzero(known)[changed_rows]] = True
+            else:
+                for name, col in columns.items():
+                    before = base.columns[name][base_row]
+                    now = np.asarray(col)[known]
+                    differs = before != now
+                    if differs.ndim > 1:
+                        differs = differs.any(axis=tuple(range(1, differs.ndim)))
+                    changed[np.flatnonzero(known)[differs]] = True
         if self._removed_of is not None:
             return changed, self._removed_of(base.net_ids, ids)
         return changed, removed_by_marking(base.net_ids, base_row)

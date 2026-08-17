@@ -409,3 +409,98 @@ class TestC10ConDelta:
             "el cable no puede costar lo mismo que la carga útil: si esto se cumple, "
             "`wire_bytes` no está contando la cabecera y C10 vuelve a estar ciego"
         )
+
+
+class TestU2Emparejamiento:
+    """**U2 de la Fase 16** — la tabla inversa contra la ordenación.
+
+    El emparejamiento por `argsort` + `searchsorted` era **O(n log n)** para
+    contestar una indirección. Hoy es una tabla inversa densa, y el camino viejo
+    se conserva como oráculo (`pairing="sort"`).
+
+    Medido en `benchmarks/m60_emparejamiento.py`: **0,8482×** IC90
+    [0,8252..0,8669] contra el mismo diff con marcado, con control nulo 0,9346.
+    **No llega a la puerta de 0,60**, y eso hace falsa la predicción del diseño.
+    """
+
+    @staticmethod
+    def _mundo(n: int = 800):
+        """`NetId` **dispersos**, que es el caso que la tabla inversa tiene que
+        aguantar: el mayor identificador es 6× el número de entidades, así que
+        la tabla es rala y el dimensionado importa."""
+        rng = np.random.default_rng(11)
+        ids = np.sort(rng.choice(np.arange(1, 6 * n, dtype=np.uint32), n, replace=False))
+        cols = {
+            "pos": rng.uniform(-50.0, 50.0, (n, 3)).astype(np.float32),
+            "accion": rng.integers(0, 4, n, dtype=np.uint8),
+        }
+        return rng, ids, cols
+
+    @staticmethod
+    def _mover(rng, cols, fraccion: float = 0.2) -> None:
+        """**Solo una parte cambia.** Si cambiara todo, el codificador vuelve a la
+        foto y la igualdad byte a byte no ejercitaría ni un delta — que es
+        exactamente lo que P5 exige comprobar."""
+        n = cols["pos"].shape[0]
+        quienes = rng.choice(n, int(n * fraccion), replace=False)
+        cols["pos"][quienes] += rng.normal(0.0, 1.0, (quienes.size, 3)).astype(np.float32)
+
+    def test_los_dos_caminos_dan_LOS_MISMOS_BYTES(self) -> None:
+        """**P5.** Sin esto, el cociente de P4 no vale nada: se estaría
+        comparando la velocidad de dos codificadores distintos."""
+        esquema = WireSchema([FieldSpec("pos", "float32", width=3), FieldSpec("accion", "uint8")])
+        tabla = DeltaEncoder(esquema)
+        orden = DeltaEncoder(esquema, pairing="sort")
+        rng, ids, cols = self._mundo()
+        for tick in range(8):
+            if tick:
+                self._mover(rng, cols)
+            base = None if tick == 0 else tick - 1
+            a = tabla.encode(ids, cols, tick=tick, acked_tick=base)
+            b = orden.encode(ids, cols, tick=tick, acked_tick=base)
+            assert a == b, f"tick {tick}: los dos emparejamientos producen bytes distintos"
+        deltas = tabla.stats.deltas
+        assert deltas > 0, (
+            "0 deltas: la igualdad byte a byte no ha ejercitado el camino que "
+            "P5 juzga, y sin ese recuento puede estar cubriendo solo fotos"
+        )
+
+    def test_una_tabla_que_no_se_limpia_es_un_corruptor(self) -> None:
+        """**El mutante de U2.** La tabla es un scratch reutilizado: si no se
+        limpia lo que se tocó, la base del cliente siguiente hereda filas del
+        anterior y el delta se calcula contra entidades que no son.
+
+        Se comprueba por el efecto —bytes distintos del oráculo— y no leyendo el
+        código, que es lo que este proyecto lleva seis fases pagando.
+        """
+        esquema = WireSchema([FieldSpec("pos", "float32", width=3), FieldSpec("accion", "uint8")])
+        limpio = DeltaEncoder(esquema)
+        sucio = DeltaEncoder(esquema)
+        oraculo = DeltaEncoder(esquema, pairing="sort")
+
+        original = DeltaEncoder._inverse_table
+
+        def sin_limpiar(self, tamano):
+            # La tabla crece pero nunca vuelve a −1: es el mutante.
+            if self._inverse is None or self._inverse.size < tamano:
+                nueva = np.full(max(tamano, 1024), -1, dtype=np.int64)
+                if self._inverse is not None:
+                    nueva[: self._inverse.size] = self._inverse
+                self._inverse = nueva
+            return self._inverse
+
+        rng, ids, cols = self._mundo()
+        iguales_limpio = iguales_sucio = 0
+        for tick in range(6):
+            if tick:
+                self._mover(rng, cols)
+            base = None if tick == 0 else tick - 1
+            ref = oraculo.encode(ids, cols, tick=tick, acked_tick=base)
+            iguales_limpio += limpio.encode(ids, cols, tick=tick, acked_tick=base) == ref
+            DeltaEncoder._inverse_table = sin_limpiar
+            try:
+                sucio._inverse = None if tick == 0 else sucio._inverse
+                iguales_sucio += sucio.encode(ids, cols, tick=tick, acked_tick=base) == ref
+            finally:
+                DeltaEncoder._inverse_table = original
+        assert iguales_limpio == 6, "el camino limpio ya no coincide con el oráculo"
