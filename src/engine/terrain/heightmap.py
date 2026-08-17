@@ -65,6 +65,27 @@ class HeightMap:
         object.__setattr__(self, "heights", np.ascontiguousarray(h, dtype=np.float32))
 
     @property
+    def nbytes(self) -> int:
+        """Lo que ocupa, en bytes. **Es lo que el servidor de assets exige de
+        todo cocinado**, y no estaba.
+
+        `AssetServer.poll` hace `self._bytes_loaded += cooked.asset.nbytes`
+        **después** de `handle._publish(cooked.asset)`, así que sin esta
+        propiedad cargar cualquier `.r16` lanzaba `AttributeError` dentro del
+        hilo del frame —`Engine.step` llama a `poll()` sin envolver— con el
+        estado ya publicado.
+
+        Lo destapó la revisión de la Fase 12 rehecha en la 16 (INS-N1): **la
+        ruta del subsistema 43c no se había ejecutado de punta a punta ni una
+        sola vez en cuatro fases**, porque el único test que la tocaba
+        comprobaba que ciertas cadenas estuvieran escritas en el `.py`.
+
+        Con `mmap=True` esto **no** pagina: `np.memmap.nbytes` es aritmética
+        sobre la forma y el dtype, no una lectura.
+        """
+        return int(self.heights.nbytes)
+
+    @property
     def rows(self) -> int:
         return int(self.heights.shape[0])
 

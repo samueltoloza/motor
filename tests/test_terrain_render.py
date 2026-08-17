@@ -317,6 +317,16 @@ class TestC15Cocinado:
     """
 
     def test_los_seis_puntos_de_server_estan_puestos(self) -> None:
+        """**Este test no puede detectar ningún fallo de comportamiento, y se
+        deja escrito que no puede.**
+
+        Las cuatro últimas comprobaciones leen el **texto fuente** de
+        `server.py`. La revisión de la Fase 12 rehecha en la 16 (INS-N2) midió
+        lo que eso vale: poniendo un `raise RuntimeError` como primera sentencia
+        de la rama de heightmap, **176 tests de los 7 ficheros que tocan
+        `AssetServer` pasaban con la rama lanzando**. Quien comprueba la ruta es
+        `test_un_r16_entra_por_el_servidor_y_sale_como_HeightMap`.
+        """
         from engine.assets import server
 
         # (1) sufijo fuente → tipo, (2) tipo → sufijo cocinado
@@ -330,6 +340,62 @@ class TestC15Cocinado:
         assert "write_heightmap(cooked_path" in fuente
         assert "read_heightmap(cooked_path)" in fuente
         assert "| HeightMap" in fuente
+
+    def test_un_r16_entra_por_el_servidor_y_sale_como_HeightMap(self, tmp_path) -> None:
+        """**La ruta de punta a punta del 43c, que nunca se había ejecutado.**
+
+        INS-N1: `AssetServer.poll` hace `self._bytes_loaded += cooked.asset.nbytes`
+        **después** de publicar, y `HeightMap` no tenía `nbytes`. Cargar
+        cualquier `.r16` por el servidor lanzaba `AttributeError` dentro del
+        hilo del frame —`Engine.step` llama a `poll()` sin envolver— con el
+        estado ya publicado y `_pending` ya descartado.
+
+        Cuatro fases sin ejecutarse, porque el único test que tocaba la ruta
+        comprobaba que unas cadenas estuvieran escritas en un `.py`.
+
+        La escala viaja en el `.meta` a propósito: un `.r16` no la lleva dentro,
+        y sus 65.535 niveles pueden ser 100 m o 4.000.
+        """
+        import json
+
+        from engine.assets import AssetServer, AssetState
+        from engine.terrain import HeightMap
+
+        (tmp_path / "assets").mkdir()
+        lado = 64
+        rng = np.random.default_rng(11)
+        crudo = rng.integers(0, 65536, (lado, lado), dtype="<u2")
+        (tmp_path / "assets" / "valle.r16").write_bytes(crudo.tobytes())
+        (tmp_path / "assets" / "valle.r16.meta").write_text(
+            json.dumps(
+                {
+                    "id": "abcd1234-0000-4000-8000-000000000001",
+                    "options": {"texel_size": 2.0, "height_scale": 100.0},
+                }
+            ),
+            encoding="utf8",
+        )
+
+        server = AssetServer(tmp_path)
+        server.start()
+        try:
+            handle = server.load("assets/valle.r16")
+            assert server.wait_until_ready(handle), handle.error
+            mapa, version = handle.snapshot()
+        finally:
+            server.stop()
+
+        assert handle.state is AssetState.READY, handle.error
+        assert isinstance(mapa, HeightMap) and version == 1
+        assert (mapa.rows, mapa.cols) == (lado, lado)
+        assert mapa.texel_size == 2.0
+        # La escala del `.meta` llegó hasta el final: sin ella el terreno sale
+        # plausible y equivocado, que es lo que el importador dice evitar.
+        assert float(mapa.heights.min()) >= 0.0 and float(mapa.heights.max()) <= 100.0
+        assert float(mapa.heights.max()) > 90.0, "la escala del .meta no llegó"
+        # Y el contador que reventaba: es lo que INS-N1 rompía.
+        assert mapa.nbytes == lado * lado * 4
+        assert server.stats().bytes_loaded >= mapa.nbytes
 
     def test_un_r16_se_lee_y_se_escala(self) -> None:
         rng = np.random.default_rng(5)

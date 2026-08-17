@@ -540,9 +540,22 @@ class TestC4:
         "su coste crece con las 256 aunque solo 8 se vean: medido 6,467x contra "
         "1,027x del pase de escena, y 2,110x en total frente a un umbral de 1,3x. "
         "El criterio pasaba porque medía solo el pase que no puede fallar. "
-        "Arreglarlo exige descartar las luces fuera del frustum ANTES de "
-        "repartirlas, que es alcance nuevo; la disyuntiva va al informe de fase.",
-        strict=False,
+        "ARREGLARLO NO ES ALCANCE NUEVO, y la razón anterior lo afirmaba sin "
+        "haberlo medido: la revisión de la Fase 12 rehecha en la 16 (CLU-N1) "
+        "prototipó el descarte por frustum en ~40 líneas de WGSL y midió 0,9919x "
+        "en el frame completo —misma imagen, 0 niveles de diferencia; mismo "
+        "reparto, 7.663 asignaciones y 0 clústeres distintos— con un coste del "
+        "pase extra de +0,0227 ms/frame. Lo que sí hay que decidir antes de "
+        "aplicarlo: la compactación por atomicAdd NO conserva el orden y el "
+        "motor de hoy sí, así que el arreglo cambia la política de desbordamiento "
+        "por clúster, que hoy es «gana el índice menor» y no está escrita.",
+        # **strict=True desde la Fase 16** (CLU-N8). Con `False`, el día que
+        # alguien arregle C4 la batería sigue verde y esta razón se queda
+        # escrita como verdad — que es exactamente lo que acaba de pasar durante
+        # cuatro fases con la frase «exige alcance nuevo». El margen medido lo
+        # permite: 2,11–2,24x contra un umbral de 1,3x es un 62 % de holgura, muy
+        # lejos de un aprobado por deriva térmica.
+        strict=True,
     )
     def test_el_coste_lo_marcan_las_luces_visibles(self, capsys) -> None:
         import math as _m
