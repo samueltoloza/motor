@@ -41,6 +41,19 @@ from engine.net.identity import (
     NetIdRegistry,
     NetIdStatus,
 )
+
+#: **El interés se reexporta desde el paquete** (Fase 16, U1). No estaba, y eso
+#: era una carencia del motor y no del juego: `games/colonia/red.py` necesita
+#: `visible()` para saber qué manda a cada cliente, y sin export tenía que
+#: importar `engine.net.interest` — que el auditor de frontera de `test_slice.py`
+#: marca como violación, con razón. El subsistema 47 es API pública o no sirve.
+from engine.net.interest import (
+    NORMATIVE_RADIUS,
+    InterestSet,
+    visible,
+    visible_all,
+    visible_blind_at_edge,
+)
 from engine.net.link import LinkStats, LocalLink
 from engine.net.protocol import (
     ACK_WINDOW,
@@ -84,6 +97,7 @@ __all__ = [
     "MAX_NET_ID",
     "MAX_PAYLOAD",
     "MTU",
+    "NORMATIVE_RADIUS",
     "PROTOCOL_ID",
     "WIRE_VERSION",
     "Client",
@@ -93,6 +107,7 @@ __all__ = [
     "DeltaStats",
     "FieldSpec",
     "Header",
+    "InterestSet",
     "LinkStats",
     "LocalLink",
     "NetIdExhausted",
@@ -111,4 +126,7 @@ __all__ = [
     "removed_by_scan",
     "sequence_distance",
     "sequence_newer",
+    "visible",
+    "visible_all",
+    "visible_blind_at_edge",
 ]

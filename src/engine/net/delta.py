@@ -110,6 +110,13 @@ class DeltaStats:
     entities_sent: int = 0
     removed: int = 0
     dropped_bases: int = 0
+    #: Entidades en las que el conjunto por marcado y el conjunto por columnas
+    #: discrepan, con `verify=True`. **Si esto no es cero, `modified` esta
+    #: desalineado** y el cliente esta divergiendo en silencio.
+    marking_mismatches: int = 0
+    #: Veces que el modo de verificacion corrio. Va al lado del anterior porque
+    #: cero discrepancias con cero comprobaciones no dice nada.
+    marking_checks: int = 0
     #: Veces que el delta salió más caro que la foto y se mandó la foto. Si esto
     #: crece, o el cliente acusa mal o el interés le está cambiando entero cada
     #: tick — las dos cosas hay que mirarlas, y ninguna se ve sin el contador.
@@ -130,9 +137,11 @@ class DeltaEncoder:
     medir C3 sin abrir un puerto.
     """
 
-    __slots__ = ("_pending", "_removed_of", "schema", "stats")
+    __slots__ = ("_pending", "_removed_of", "_verify", "schema", "stats")
 
-    def __init__(self, schema: WireSchema, *, scan_removals: bool = False) -> None:
+    def __init__(
+        self, schema: WireSchema, *, scan_removals: bool = False, verify: bool = False
+    ) -> None:
         self.schema = schema
         #: `tick -> foto enviada`. Se poda al reconocer. Ver la cabecera.
         self._pending: dict[int, _Snapshot] = {}
@@ -143,6 +152,17 @@ class DeltaEncoder:
         #: cambiada** en vez de un producto contra una maqueta escrita en el
         #: test, que es el modo de fallo dominante que la Fase 14 arregla.
         self._removed_of = removed_by_scan if scan_removals else None
+        #: **El modo de verificacion del marcado** (P3 de la Fase 16). Calcula
+        #: TAMBIEN el conjunto por columnas y cuenta en cuantas entidades
+        #: discrepan. Apagado por defecto porque duplica el trabajo que el 56
+        #: existe para quitar; encendido es la unica forma de cazar un `modified`
+        #: **desalineado por orden**, que la revision de la Fase 15 midio como
+        #: silencioso: mismo tamano, mismos bytes, ni excepcion ni contador, y el
+        #: 66,5 % del conjunto enviado equivocado.
+        #:
+        #: Validar la forma NO sirve: la desalineacion por tamano ya revienta con
+        #: `IndexError`, asi que aporta 0 de 1 casos nuevos.
+        self._verify = bool(verify)
 
     def __len__(self) -> int:
         return len(self._pending)
@@ -262,6 +282,21 @@ class DeltaEncoder:
                 # esa foto. Con `>=` se reenviaría entero cada vez.
                 cambia = np.asarray(modified)[known] > int(base_tick or 0)
                 changed[np.flatnonzero(known)[cambia]] = True
+                if self._verify:
+                    # **La otra mitad de P3.** Se calcula el mismo conjunto por
+                    # columnas y se cuenta la discrepancia. Duplica el trabajo
+                    # que el 56 vino a quitar, y por eso está apagado por
+                    # defecto: es un modo de diagnóstico, no el camino normal.
+                    by_columns = np.zeros(cambia.size, dtype=bool)
+                    for name, col in columns.items():
+                        before = base.columns[name][base_row]
+                        now = np.asarray(col)[known]
+                        differs = before != now
+                        if differs.ndim > 1:
+                            differs = differs.any(axis=tuple(range(1, differs.ndim)))
+                        by_columns |= differs
+                    self.stats.marking_checks += 1
+                    self.stats.marking_mismatches += int(np.count_nonzero(by_columns != cambia))
             else:
                 for name, col in columns.items():
                     before = base.columns[name][base_row]
