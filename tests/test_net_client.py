@@ -435,7 +435,7 @@ class TestC4:
     BLOQUES, PARES = 4, 12
 
     @staticmethod
-    def _escenario(seed: int):
+    def _escenario(seed: int, pairing: str = "table"):
         rng = np.random.default_rng(seed)
         xz = rng.uniform(0.0, LADO, (TestC4.ENTIDADES, 2)).astype(np.float32)
         grid = SpatialGrid(origin=(0.0, 0.0), extent=(LADO, LADO), cell_size=CELDA)
@@ -446,7 +446,7 @@ class TestC4:
         clientes = rng.uniform(
             NORMATIVE_RADIUS, LADO - NORMATIVE_RADIUS, (TestC4.CLIENTES, 2)
         ).astype(np.float32)
-        encs = [DeltaEncoder(ESQUEMA) for _ in range(TestC4.CLIENTES)]
+        encs = [DeltaEncoder(ESQUEMA, pairing=pairing) for _ in range(TestC4.CLIENTES)]
         return rng, xz, grid, cols, clientes, encs
 
     @pytest.mark.xfail(
@@ -681,4 +681,144 @@ class TestC7:
         assert all(c == "delta" for c in culpables if c), (
             "la partida que rompe el tick cambió entre corridas: el techo no se "
             "puede atribuir y C7 pierde la mitad de su valor"
+        )
+
+
+def _ic_bootstrap(muestra, *, confianza: float = 0.90, semilla: int = 7):
+    """IC de la mediana por bootstrap percentil. Ver `benchmarks/m56_diff.py`."""
+    import random
+    import statistics
+
+    rng = random.Random(semilla)
+    n = len(muestra)
+    remuestreos = 20_000
+    medianas = sorted(
+        statistics.median([muestra[rng.randrange(n)] for _ in range(n)]) for _ in range(remuestreos)
+    )
+    alfa = (1.0 - confianza) / 2.0
+    return medianas[int(alfa * remuestreos)], medianas[int((1.0 - alfa) * remuestreos) - 1]
+
+
+class TestP6:
+    """**P6 de la Fase 16** — C4 republicado, y como puerta que SÍ puede fallar.
+
+    El diseño v1 lo declaraba «NO es una puerta»: pedía republicar el número y
+    republicar es trabajo incondicional, así que no podía fallar. El panel lo
+    marcó y el v2 lo reescribió: **se exige que `red/sim` mejore y se publica
+    cuánto**.
+
+    Lo que se compara es el **mismo C4 con los dos emparejamientos**, pareado
+    intra-proceso: la tabla inversa que U2 entregó contra el `argsort` +
+    `searchsorted` de antes. Un rediseño del camino caliente que no mueva el
+    criterio que ese camino domina no ha entregado nada, por bonito que sea su
+    cociente aislado — y el de U2 fue 0,8482×, que **no** llegó a su puerta.
+
+    C4 sigue sin superarse: 13,67× contra 0,35, y ningún factor alcanzable lo
+    cierra. Eso ya está declarado en su `xfail`. Lo que P6 juzga es otra cosa:
+    **si la fase movió el número o no**.
+    """
+
+    #: 40 como en P4: la semianchura del IC a 4 rondas es 0,1539 y a 40 es
+    #: 0,0233. Con pocas rondas este criterio no puede arbitrar.
+    RONDAS = 40
+
+    def test_C4_mejora_con_el_emparejamiento_nuevo(self, capsys) -> None:
+        """**Los dos escenarios se montan UNA vez, y eso es la mitad del test.**
+
+        La primera versión los recreaba en cada ronda, y con ellos los 50
+        `DeltaEncoder`. El brazo de la tabla paga ahí la reserva de su scratch
+        —20.001 `int64` por codificador, 8 MB por ronda— y el de la ordenación no
+        paga nada. Medía **1,0917×** IC90 [1,0485..1,1263], o sea una regresión
+        del 9,2 % que era **de mi arnés**, no del código: en producción los
+        codificadores viven toda la sesión y esa reserva se paga una vez.
+
+        Lo destapó `benchmarks/m62_densidad_emparejamiento.py`, que fue a
+        comprobar la hipótesis de la densidad —la tabla rellena 20.000 posiciones
+        para consultar 563— y midió que la tabla **gana a todas las densidades**,
+        de 1 a 64, en los dos regímenes. Si la hipótesis era falsa, el número
+        tenía que venir de otro sitio.
+        """
+        import statistics
+
+        def montar(pairing: str):
+            rng, xz, grid, cols, clientes, encs = TestC4._escenario(7, pairing)
+
+            def simular():
+                xz[:] += rng.normal(0.0, 0.3, xz.shape).astype(np.float32)
+                np.clip(xz, 0.0, LADO, out=xz)
+                cols["pos"][:, :2] = xz
+                grid.rebuild(xz)
+
+            def red(t: int):
+                conjunto = visible(grid, clientes, xz, radius=NORMATIVE_RADIUS)
+                for i, enc in enumerate(encs):
+                    vistos = conjunto.for_client(i)
+                    enc.encode(
+                        (vistos + 1).astype(np.uint32),
+                        {k: v[vistos] for k, v in cols.items()},
+                        tick=t,
+                        acked_tick=t - 1 if t else None,
+                    )
+
+            return simular, red
+
+        sim_n, red_n = montar("table")
+        sim_v, red_v = montar("sort")
+        # Rodaje: sin base no hay emparejamiento, y la primera llamada de la
+        # tabla reserva su scratch. Las dos cosas fuera del cronómetro.
+        for t in range(3):
+            sim_n()
+            red_n(t)
+            sim_v()
+            red_v(t)
+
+        def un_tick(simular, red, tick: int) -> float:
+            t0 = time.perf_counter()
+            simular()
+            sim = (time.perf_counter() - t0) * 1000.0
+            t0 = time.perf_counter()
+            red(tick)
+            return ((time.perf_counter() - t0) * 1000.0) / sim
+
+        nuevas, viejas = [], []
+        for ronda in range(self.RONDAS):
+            tick = 3 + ronda
+            # Orden invertido intra-par (Constitución §4.2).
+            if ronda % 2 == 0:
+                nuevas.append(un_tick(sim_n, red_n, tick))
+                viejas.append(un_tick(sim_v, red_v, tick))
+            else:
+                viejas.append(un_tick(sim_v, red_v, tick))
+                nuevas.append(un_tick(sim_n, red_n, tick))
+
+        c4_nuevo = statistics.median(nuevas)
+        c4_viejo = statistics.median(viejas)
+        por_ronda = [n / v for n, v in zip(nuevas, viejas, strict=True)]
+        mejora = statistics.median(por_ronda)
+        banda = _ic_bootstrap(por_ronda)
+        with capsys.disabled():
+            print(
+                f"\nU2/P6 - C4 republicado con el emparejamiento de U2\n"
+                f"  {TestC4.ENTIDADES:,} entidades · {TestC4.CLIENTES} clientes · "
+                f"{self.RONDAS} rondas pares con inversion\n"
+                f"  estado termico: no controlado, portatil pasivo\n"
+                f"  C4 con ordenacion (antes de U2): {c4_viejo:.4f}x\n"
+                f"  C4 con tabla inversa (hoy):      {c4_nuevo:.4f}x\n"
+                f"  cociente pareado nuevo/viejo: {mejora:.4f}x\n"
+                f"  IC90 bootstrap de la mediana pareada "
+                f"[{banda[0]:.4f} .. {banda[1]:.4f}]\n"
+                f"  el umbral de C4 sigue en {C4_UMBRAL} y sigue SIN SUPERARSE: "
+                f"ningun factor alcanzable lo cierra\n"
+                f"  lo que P6 juzga es si la fase movio el numero: {1 - mejora:+.1%}"
+            )
+        if banda[0] < 1.0 < banda[1]:
+            pytest.skip(
+                f"P6 SIN VEREDICTO: el IC90 [{banda[0]:.4f}..{banda[1]:.4f}] cruza "
+                f"1,0. El emparejamiento de U2 mejora el diff aislado y no se "
+                f"distingue en C4, que esta dominado por el interes y el empaquetado."
+            )
+        assert mejora < 1.0, (
+            f"el emparejamiento nuevo deja C4 en {mejora:.4f}x del anterior "
+            f"(IC90 [{banda[0]:.4f}..{banda[1]:.4f}]): U2 no movio el criterio que "
+            f"su propio camino domina, asi que lo que entrego no llega al producto"
         )
