@@ -40,17 +40,75 @@ CARPETAS = ("benchmarks", "tests", "games")
 #: razonables del mismo enunciado dieron **0 y 6 hallazgos** sobre 54 ficheros—.
 #: Reconocer «este fichero emite un veredicto» es trivial y no falla, y de ahí
 #: sale la obligación: quien emite veredicto declara contra qué.
-MARCAS = ("SUPERADO", "SIN VEREDICTO")
+#: **`VEREDICTO` y no `SIN VEREDICTO`**, y esa palabra de más importaba: el
+#: descubrimiento no alcanzaba a `benchmarks/s13_cierre.py` —la puerta que decide
+#: el N sostenible del proyecto entero— porque imprime «VEREDICTO: sostenible
+#: sobre la mediana» y no la palabra que se buscaba. Medido por el panel: 6
+#: bancos descubiertos y `s13_cierre.py` **no estaba entre ellos**.
+MARCAS = ("SUPERADO", "VEREDICTO")
 
-#: **Las puertas por absoluto que siguen vivas en el repositorio**, y que el
-#: diseño v1 no nombraba. Las destapó el panel. No se arreglan en esta fase: se
-#: declaran, que es lo que la Constitución pide cuando algo se aplaza.
+#: **Las cuatro puertas por absoluto que la Fase 15 dejó declaradas.** Congelado:
+#: es el techo, no una lista de la compra.
+LOS_CUATRO_DE_LA_F15 = frozenset(
+    {"partida_ecs_3ms", "python_total_6ms", "PRESUPUESTO_MS", "TICK_MS"}
+)
+
+#: **Las puertas por absoluto que siguen vivas, con su expediente** (P8 de la
+#: Fase 16).
+#:
+#: Era un diccionario de frases, y la revisión adversarial midió lo que valía: un
+#: mutante metió `UMBRAL_MS = 8.0` sin denominador en `m56_diff.py`, lo declaró
+#: aquí **con motivo y fecha**, y pasó **25 tests con EXIT = 0**. Un registro que
+#: admite entradas nuevas es un indulto de autoservicio.
+#:
+#: Y el `assert len(...) == 4` de entonces **castigaba la honestidad**: declarar
+#: una quinta puerta rompía el CI, así que lo barato era no declararla.
+#:
+#: Hoy: `salida` dice qué se decidió —`cociente`, `retirada` o `enmienda`—, y
+#: `constante` y `fichero` se comprueban **por AST contra el código**, así que
+#: una entrada no puede describir algo que no existe.
 ABSOLUTOS_HEREDADOS = {
-    "partida_ecs_3ms": "games/colonia — hoy False con sim a 30,2264 ms, 10,1x el umbral",
-    "python_total_6ms": "games/colonia — mismo problema, otro umbral",
-    "PRESUPUESTO_MS": "benchmarks/s13_cierre.py — decide el N sostenible del proyecto",
-    "TICK_MS": "tests/test_net_client.py — informativo, pero se imprime junto al veredicto",
+    "partida_ecs_3ms": {
+        "fichero": "games/colonia/__main__.py",
+        "constante": "PARTIDA_ECS_SOBRE_SUELO",
+        "salida": "cociente",
+        "denominador": "el suelo fijo de 720.000 flops, intercalado con el frame",
+        "fase": 16,
+        "nota": "3,0 ms del presupuesto / 0,1925 ms del suelo medido = 15,6x",
+    },
+    "python_total_6ms": {
+        "fichero": "games/colonia/__main__.py",
+        "constante": "PYTHON_TOTAL_SOBRE_SUELO",
+        "salida": "cociente",
+        "denominador": "el suelo fijo de 720.000 flops, intercalado con el frame",
+        "fase": 16,
+        "nota": "6,0 ms / 0,1925 ms = 31,2x",
+    },
+    "PRESUPUESTO_MS": {
+        "fichero": "benchmarks/s13_cierre.py",
+        "constante": "PRESUPUESTO_MS",
+        "salida": "enmienda",
+        "denominador": None,
+        "fase": 16,
+        "nota": (
+            "la puerta EJECUTADA da N = 4.000 y la Constitucion §4 declara ~5.000: "
+            "a 5.000 el p50 es 3,0922 ms contra 3,0, falla por 0,0922 con un ruido "
+            "nulo de 0,7415 (8,0x el margen). Lo que se decide es el numero de la "
+            "Constitucion, no el de la puerta"
+        ),
+    },
+    "TICK_MS": {
+        "fichero": "tests/test_net_client.py",
+        "constante": "TICK_MS",
+        "salida": "retirada",
+        "denominador": None,
+        "fase": 16,
+        "nota": "informativo, no arbitra: se imprime al lado del veredicto de C4",
+    },
 }
+
+#: Lo que P8 exige resolver **en esta fase**. Declarado antes de medir.
+SALIDAS_MINIMAS = 2
 
 
 def _emite_veredicto(ruta: pathlib.Path) -> bool:
@@ -184,21 +242,79 @@ class TestN1:
                 f"declaración y el código se han separado"
             )
 
-    def test_los_absolutos_heredados_estan_declarados(self, capsys) -> None:
-        """No se arreglan aquí, pero **dejan de estar sin nombrar**.
+    def test_el_registro_de_puertas_es_MONOTONO(self) -> None:
+        """**Lo que impide el indulto de autoservicio.**
 
-        El diseño v1 afirmaba que ninguna puerta usaba absolutos y no había
-        mirado. El panel destapó tres, el CI una cuarta —el sabotaje de C14, que
-        pasó a cociente pareado— y la revisión adversarial una quinta, el
-        `TICK_MS = 50,0` de `test_net_client.py`, que **corre en el CI**.
+        La revisión adversarial coló una puerta nueva por absoluto declarándola
+        con motivo y fecha: 25 tests, EXIT = 0. El registro solo puede **encoger**
+        y solo puede contener las cuatro que la Fase 15 dejó.
         """
+        sobran = set(ABSOLUTOS_HEREDADOS) - LOS_CUATRO_DE_LA_F15
+        assert not sobran, (
+            f"{sorted(sobran)} no estaban en la deuda de la Fase 15. El registro "
+            f"declara lo que se hereda, no legaliza lo que se añade: una puerta "
+            f"nueva por absoluto se arregla, no se apunta"
+        )
+        assert len(ABSOLUTOS_HEREDADOS) <= len(LOS_CUATRO_DE_LA_F15)
+
+    @pytest.mark.parametrize("clave", sorted(ABSOLUTOS_HEREDADOS))
+    def test_cada_entrada_describe_algo_que_EXISTE(self, clave: str) -> None:
+        """La declaración se contrasta con el código por AST.
+
+        Sin esto, una entrada puede describir una constante que nadie escribió
+        —o que ya se borró— y el registro envejece diciendo que sigue habiendo
+        deuda donde no la hay, o al revés.
+        """
+        entrada = ABSOLUTOS_HEREDADOS[clave]
+        assert entrada["salida"] in ("cociente", "retirada", "enmienda"), entrada["salida"]
+        ruta = RAIZ / entrada["fichero"]
+        assert ruta.is_file(), f"{entrada['fichero']} no existe"
+        nombres = {
+            n.id
+            for nodo in ast.walk(ast.parse(ruta.read_text(encoding="utf-8")))
+            if isinstance(nodo, ast.Assign)
+            for n in nodo.targets
+            if isinstance(n, ast.Name)
+        } | {
+            k.value
+            for nodo in ast.walk(ast.parse(ruta.read_text(encoding="utf-8")))
+            if isinstance(nodo, ast.Dict)
+            for k in nodo.keys
+            if isinstance(k, ast.Constant) and isinstance(k.value, str)
+        }
+        assert entrada["constante"] in nombres, (
+            f"{clave} declara la constante {entrada['constante']}, que no está en "
+            f"{entrada['fichero']}: la entrada describe algo que no existe"
+        )
+        if entrada["salida"] == "cociente":
+            assert entrada["denominador"], (
+                f"{clave} se declara resuelta por cociente y no dice contra qué"
+            )
+
+    def test_el_veredicto_es_CUANTAS_salieron(self, capsys) -> None:
+        """**P8 se juzga por resoluciones, no por prosa.**
+
+        La puerta se declaró antes de medir: **≥ 2 de 4** en esta fase. Un
+        registro con cuatro motivos escritos pasaba igual que uno vacío, y eso es
+        lo que llevaba tres fases dejándolas donde estaban.
+        """
+        por_salida: dict[str, list[str]] = {}
+        for clave, e in sorted(ABSOLUTOS_HEREDADOS.items()):
+            por_salida.setdefault(e["salida"], []).append(clave)
+        resueltas = [k for k, e in ABSOLUTOS_HEREDADOS.items() if e["fase"] >= 16]
         with capsys.disabled():
-            print("\nN1 - puertas por absoluto que la Fase 15 NO arregla:")
-            for clave, donde in sorted(ABSOLUTOS_HEREDADOS.items()):
-                print(f"  {clave:18} {donde}")
+            print("\nU3/P8 - las cuatro puertas por absoluto, y que se decidio:")
+            for clave, e in sorted(ABSOLUTOS_HEREDADOS.items()):
+                print(f"  {clave:20} {e['salida']:9} fase {e['fase']}  {e['nota'][:64]}")
+            print(
+                f"  resueltas en la Fase 16: {len(resueltas)} de "
+                f"{len(LOS_CUATRO_DE_LA_F15)} (minimo declarado: {SALIDAS_MINIMAS})"
+            )
             print(f"  bancos con veredicto descubiertos: {len(BANCOS)}")
-        assert len(ABSOLUTOS_HEREDADOS) == 4, (
-            "si esta lista cambia, la deuda del informe cambia con ella"
+        assert len(resueltas) >= SALIDAS_MINIMAS, (
+            f"solo {len(resueltas)} de {len(LOS_CUATRO_DE_LA_F15)} puertas tienen "
+            f"salida decidida en esta fase, y la puerta declarada era "
+            f"{SALIDAS_MINIMAS}"
         )
 
 

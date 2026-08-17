@@ -58,6 +58,20 @@ AJUSTE_INTERCALADO = 120
 #: sea un espejo.
 SUELO_ITERACIONES = 12
 
+#: **Las dos puertas de la colonia, convertidas a cociente** (Fase 16, P8).
+#:
+#: Eran absolutos de tiempo —3,0 y 6,0 ms— y llevaban tres fases declarados como
+#: deuda porque no había suelo contra el que dividir: el del 55 se recalibraba
+#: al frame y daba ~1,0 por construcción. Con el suelo fijo de
+#: `SUELO_ITERACIONES` ya se puede.
+#:
+#: Los umbrales salen de traducir los presupuestos de la Constitución §4 a la
+#: unidad del suelo medido en esta máquina: 3,0 / 0,1925 = 15,6 y 6,0 / 0,1925 =
+#: 31,2. **No se han aflojado**: es el mismo presupuesto en otra unidad, y esa
+#: unidad sigue a la máquina en vez de suponerla.
+PARTIDA_ECS_SOBRE_SUELO = 15.6
+PYTHON_TOTAL_SOBRE_SUELO = 31.2
+
 #: **Lo que este juego compara, declarado** (N1, subsistema 55).
 #:
 #: Las dos primeras son las puertas por absoluto de tiempo que la Fase 15 **no**
@@ -66,8 +80,18 @@ SUELO_ITERACIONES = 12
 #: `ABSOLUTOS_HEREDADOS` del banco de N1, que es lo que permite que el criterio
 #: las vea sin suspender por deuda ya declarada.
 PUERTAS = {
-    "partida_ecs_3ms": {"magnitud": "tiempo", "denominador": None, "umbral": 3.0},
-    "python_total_6ms": {"magnitud": "tiempo", "denominador": None, "umbral": 6.0},
+    "partida_ecs_3ms": {
+        "magnitud": "tiempo",
+        "denominador": "el suelo fijo de 720.000 flops, intercalado con el frame",
+        "umbral": 15.6,  # literal: ver `benchmarks/m56_diff.PUERTAS`
+        "constante": "PARTIDA_ECS_SOBRE_SUELO",
+    },
+    "python_total_6ms": {
+        "magnitud": "tiempo",
+        "denominador": "el suelo fijo de 720.000 flops, intercalado con el frame",
+        "umbral": 31.2,  # literal: ver `benchmarks/m56_diff.PUERTAS`
+        "constante": "PYTHON_TOTAL_SOBRE_SUELO",
+    },
     "p99_publicable": {
         "magnitud": "tiempo",
         "denominador": "el suelo calibrado del mismo frame, intercalado",
@@ -607,11 +631,35 @@ def main() -> dict:
             "python_total_max_ms": round(max(picos), 4),
             "pico_sobre_mediana": round(max(picos) / max(statistics.median(total), 1e-9), 2),
             "dispersion_total": round(max(total) / max(min(total), 1e-9), 2),
-            "partida_ecs_3ms": statistics.median(sim) <= 3.0,
+            # **Las dos puertas, ya por cociente contra el suelo** (Fase 16, P8).
+            # El absoluto se sigue publicando al lado como dispersión: retirarlo
+            # perdería la comparación con quince fases de informes.
+            "partida_ecs_3ms": (
+                statistics.median(sim) / max(statistics.median(suelo_intercalado), 1e-9)
+                <= PARTIDA_ECS_SOBRE_SUELO
+                if suelo_intercalado
+                else None
+            ),
+            "partida_ecs_sobre_suelo": round(
+                statistics.median(sim) / max(statistics.median(suelo_intercalado), 1e-9), 3
+            )
+            if suelo_intercalado
+            else None,
+            "partida_ecs_ms_informativo": round(statistics.median(sim), 4),
             "partida_render_1_5ms": None
             if HEADLESS
             else (statistics.median(extract) + statistics.median(render)) <= 1.5,
-            "python_total_6ms": statistics.median(total) <= 6.0,
+            "python_total_6ms": (
+                statistics.median(total) / max(statistics.median(suelo_intercalado), 1e-9)
+                <= PYTHON_TOTAL_SOBRE_SUELO
+                if suelo_intercalado
+                else None
+            ),
+            "python_total_sobre_suelo": round(
+                statistics.median(total) / max(statistics.median(suelo_intercalado), 1e-9), 3
+            )
+            if suelo_intercalado
+            else None,
             # -- el GC: el p99 es donde se ve (Constitución §6), y una escalera
             # bien afinada puede estar simplemente no habiendo disparado en esta
             # corrida. Sin el contador, un p99 bueno es indistinguible de uno con

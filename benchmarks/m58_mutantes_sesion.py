@@ -146,6 +146,32 @@ MUTANTES = {
         "PUERTAS = {",
         "NO_PUERTAS = {",
     ),
+    # **P8 de la Fase 16: el indulto de autoservicio.** La revision colo una
+    # puerta NUEVA por absoluto declarandola en el registro con motivo y fecha, y
+    # paso 25 tests con EXIT = 0. Hoy el registro solo admite las cuatro de la
+    # Fase 15, asi que la quinta entrada tiene que morir.
+    "p8-indulto": (
+        "tests/test_publicabilidad.py",
+        "SALIDAS_MINIMAS = 2",
+        "SALIDAS_MINIMAS = 2\n"
+        'ABSOLUTOS_HEREDADOS["UMBRAL_NUEVO"] = {\n'
+        '    "fichero": "benchmarks/m56_diff.py",\n'
+        '    "constante": "UMBRAL",\n'
+        '    "salida": "cociente",\n'
+        '    "denominador": "ninguno, pero suena bien",\n'
+        '    "fase": 16,\n'
+        '    "nota": "declarada con motivo y fecha, como pide el proceso",\n'
+        "}",
+    ),
+    # Y el otro lado: **retirar** una puerta del registro. El registro es monotono
+    # hacia abajo --encoger es legitimo, es lo que pasa cuando una se arregla--,
+    # asi que esto NO debe morir y sirve de segundo control.
+    "CONTROL-p8-encoge": (
+        "tests/test_publicabilidad.py",
+        "#: Lo que P8 exige resolver **en esta fase**. Declarado antes de medir.\n"
+        "SALIDAS_MINIMAS = 2",
+        'ABSOLUTOS_HEREDADOS.pop("TICK_MS")\nSALIDAS_MINIMAS = 2',
+    ),
     # **El control.** Un cambio inocuo que NO debe hacer fallar nada: sin él, un
     # arnés roto que falle con todo se lee como cobertura perfecta.
     "CONTROL-inocuo": (

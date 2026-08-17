@@ -42,6 +42,16 @@ import sys
 
 RAIZ = pathlib.Path(__file__).resolve().parents[1]
 PY = RAIZ / ".venv/Scripts/python.exe"
+#: Lo que este banco compara (N1). Ver `benchmarks/m56_diff.py`.
+PUERTAS = {
+    "55/publicabilidad": {
+        "magnitud": "tiempo",
+        "denominador": "el suelo fijo de 720.000 flops, intercalado con el frame",
+        "umbral": 1.5,  # literal: ver `benchmarks/m56_diff.PUERTAS`
+    }
+}
+
+
 AGENTES = "2000"
 
 

@@ -42,6 +42,23 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 RAIZ = Path(__file__).resolve().parent.parent
 ESCALAS = (2000, 3000, 4000, 5000)
 PRESUPUESTO_MS = 3.0
+
+#: Lo que este banco compara (N1). **Es la puerta que decide el N sostenible del
+#: proyecto entero**, y el descubrimiento no la alcanzaba: imprime «VEREDICTO:
+#: sostenible sobre la mediana» y el buscador miraba «SIN VEREDICTO». Seis bancos
+#: descubiertos y este no estaba entre ellos.
+#:
+#: Sigue siendo un absoluto de tiempo, y su salida declarada en
+#: `tests/test_publicabilidad.ABSOLUTOS_HEREDADOS` es **enmienda**: ejecutada da
+#: N = 4.000 y la Constitucion §4 declara ~5.000.
+PUERTAS = {
+    "PRESUPUESTO_MS": {
+        "magnitud": "tiempo",
+        "denominador": None,
+        "umbral": 3.0,  # literal: ver `benchmarks/m56_diff.PUERTAS`
+        "constante": "PRESUPUESTO_MS",
+    }
+}
 # CONTROL POSITIVO. Sin él, «el barrido no resuelve» es un veredicto que sale
 # IGUAL con el motor sustituido por `pass`: en los dos casos las escalas miden
 # lo mismo y los saltos caen bajo el ruido. Es decir, no distinguía «hay efecto
