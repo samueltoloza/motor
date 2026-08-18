@@ -211,7 +211,14 @@ def corre(nombre: str, fichero: str, viejo: str, nuevo: str):
             cwd=destino,
             capture_output=True,
             text=True,
-            env={**os.environ, "PYTHONPATH": str(destino / "src")},
+            # La raiz va ademas de `src` porque `games` **no vive en `src`** y
+            # el editable install lo resuelve con ruta absoluta al repositorio
+            # principal. Hoy m58 no muta nada de `games/`, asi que aqui no
+            # cambia ningun veredicto; en m59 costo un mutante entero.
+            env={
+                **os.environ,
+                "PYTHONPATH": os.pathsep.join((str(destino / "src"), str(destino))),
+            },
         )
         fallos = re.findall(r"^FAILED (\S+)", r.stdout + r.stderr, re.M)
         return (

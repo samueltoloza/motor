@@ -58,6 +58,19 @@ AJUSTE_INTERCALADO = 120
 #: sea un espejo.
 SUELO_ITERACIONES = 12
 
+#: **El trabajo declarado, como identidad y no como prosa** (Fase 16, tras la
+#: campaña de mutantes). Los «720.000 flops» vivían en tres comentarios y en dos
+#: entradas de `PUERTAS`, y **nada los ataba al código**: el mutante
+#: `u3-suelo-no-gobierna` subió `SUELO_ITERACIONES` de 12 a 50 —cuadruplicando el
+#: denominador y, con él, el presupuesto efectivo de las dos puertas— y pasó la
+#: batería entera con **0 fallos**. Los dos tests de P7 comprobaban que el suelo
+#: es un entero fijo y que no persigue al frame; ninguno miraba su valor.
+#:
+#: Con la identidad, subir las iteraciones sin tocar el trabajo declarado rompe
+#: el CI, y tocar ambos es un diff que se ve.
+SUELO_MUESTRA = 30_000
+SUELO_FLOPS = 720_000
+
 #: **Las dos puertas de la colonia, convertidas a cociente** (Fase 16, P8).
 #:
 #: Eran absolutos de tiempo —3,0 y 6,0 ms— y llevaban tres fases declarados como
@@ -69,6 +82,11 @@ SUELO_ITERACIONES = 12
 #: unidad del suelo medido en esta máquina: 3,0 / 0,1925 = 15,6 y 6,0 / 0,1925 =
 #: 31,2. **No se han aflojado**: es el mismo presupuesto en otra unidad, y esa
 #: unidad sigue a la máquina en vez de suponerla.
+#: Los absolutos de la Constitucion §4, que **siguen siendo el techo**. El
+#: cociente deja que el denominador siga a la maquina; esto impide que la siga
+#: hasta regalar margen.
+PARTIDA_ECS_MS = 3.0
+PYTHON_TOTAL_MS = 6.0
 PARTIDA_ECS_SOBRE_SUELO = 15.6
 PYTHON_TOTAL_SOBRE_SUELO = 31.2
 
@@ -265,7 +283,7 @@ def calibrar_bloque(objetivo_ms: float):
     `coste >= objetivo*0,9` y el paso era siempre creciente— así que un sobrepaso
     no tenía vuelta: apuntando a 4,02 ms consiguió 6,81 y se quedó ahí.
     """
-    a = np.ones(30_000, dtype=np.float32)
+    a = np.ones(SUELO_MUESTRA, dtype=np.float32)
     b = np.empty_like(a)
 
     def bloque(iters: int) -> float:
@@ -325,7 +343,15 @@ def _suelo_de_plataforma(
     ruidosa bajo deriva térmica (medido, apuntando a 4,02 consiguió 6,81), así
     que sin las dos cifras el emparejamiento no es auditable.
     """
-    bloque, iters, convergio = calibrar_bloque(objetivo_ms)
+    bloque, _iters_de_la_sonda, convergio = calibrar_bloque(objetivo_ms)
+    # **Se publica desde la CONSTANTE, no desde el retorno de la sonda.**
+    # La revision adversarial lo midio: con `intercaladas` presente el JSON tomaba
+    # `iters` del local de `calibrar_bloque(0.0)`, que vale 12 por inicializacion.
+    # Un mutante de una linea --12 a 50-- inflaba `suelo_p50` de 0,2433 a 1,4889
+    # ms (x6,12), daba la vuelta a `partida_ecs_3ms` de False a True certificando
+    # un `sim_p50` de 3,43x el presupuesto, y el JSON seguia diciendo
+    # `suelo_iteraciones: 12`. EXIT = 0.
+    iters = SUELO_ITERACIONES
 
     # El suelo se mide en BLOQUES, no de una vez. El veredicto lo decidía una
     # sola calibración, y el `cola_suelo` que sirve de listón dispersa 5,39x
@@ -634,12 +660,29 @@ def main() -> dict:
             # **Las dos puertas, ya por cociente contra el suelo** (Fase 16, P8).
             # El absoluto se sigue publicando al lado como dispersión: retirarlo
             # perdería la comparación con quince fases de informes.
+            # **El presupuesto EFECTIVO se publica y decide** (Fase 16, tras la
+            # revision). Los umbrales por cociente salieron de dividir 3,0 y 6,0
+            # ms por un suelo de 0,1925 ms que **no tenia corrida publicada**; el
+            # suelo real mide 0,33-0,40 ms en cuatro mediciones independientes, o
+            # sea que el presupuesto efectivo era 6,21 ms donde la Constitucion
+            # §4 dice 3,0. La frase «es el mismo presupuesto en otra unidad» era
+            # falsa: **aflojaba 1,7-2,1x**.
+            #
+            # La puerta es ahora la conjuncion: el cociente Y que el presupuesto
+            # efectivo no supere el absoluto de la Constitucion. Asi el
+            # denominador puede seguir a la maquina sin poder regalar margen.
             "partida_ecs_3ms": (
                 statistics.median(sim) / max(statistics.median(suelo_intercalado), 1e-9)
                 <= PARTIDA_ECS_SOBRE_SUELO
+                and PARTIDA_ECS_SOBRE_SUELO * statistics.median(suelo_intercalado) <= PARTIDA_ECS_MS
                 if suelo_intercalado
                 else None
             ),
+            "partida_ecs_presupuesto_efectivo_ms": round(
+                PARTIDA_ECS_SOBRE_SUELO * statistics.median(suelo_intercalado), 4
+            )
+            if suelo_intercalado
+            else None,
             "partida_ecs_sobre_suelo": round(
                 statistics.median(sim) / max(statistics.median(suelo_intercalado), 1e-9), 3
             )
@@ -652,9 +695,16 @@ def main() -> dict:
             "python_total_6ms": (
                 statistics.median(total) / max(statistics.median(suelo_intercalado), 1e-9)
                 <= PYTHON_TOTAL_SOBRE_SUELO
+                and PYTHON_TOTAL_SOBRE_SUELO * statistics.median(suelo_intercalado)
+                <= PYTHON_TOTAL_MS
                 if suelo_intercalado
                 else None
             ),
+            "python_total_presupuesto_efectivo_ms": round(
+                PYTHON_TOTAL_SOBRE_SUELO * statistics.median(suelo_intercalado), 4
+            )
+            if suelo_intercalado
+            else None,
             "python_total_sobre_suelo": round(
                 statistics.median(total) / max(statistics.median(suelo_intercalado), 1e-9), 3
             )

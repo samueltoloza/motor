@@ -70,8 +70,10 @@ ESQUEMA = WireSchema(
 #: Entidades por cliente. Es lo que el escenario normativo da: 28.190 pares
 #: entre 50 clientes.
 POR_CLIENTE = 563
-#: Densidades barridas. La del escenario normativo es 20.000/563 = **35,5**.
-DENSIDADES = (1, 2, 4, 8, 16, 32, 64)
+#: Densidades barridas. **35 esta dentro a proposito**: es la del escenario
+#: normativo (20.000/563 = 35,5) y la primera version la interpolaba entre 32 y
+#: 64 en vez de medirla, que es lo mismo que no medirla.
+DENSIDADES = (1, 2, 4, 8, 16, 32, 35, 64)
 RONDAS = 24
 
 PUERTAS = {
@@ -91,7 +93,13 @@ UMBRAL_EMPATE = 1.0
 def _escena(densidad: int, seed: int = 5):
     rng = np.random.default_rng(seed)
     rango = POR_CLIENTE * densidad
-    ids = np.sort(rng.choice(np.arange(1, rango + 1, dtype=np.uint32), POR_CLIENTE, replace=False))
+    # **Los ids NO se ordenan**, y esa linea era el defecto del banco. El
+    # conjunto de interes sale en orden de rejilla, no ascendente: ordenarlo aqui
+    # le daba al brazo `argsort` su MEJOR CASO --la revision lo midio en 5,67 us
+    # sobre un array ya ordenado contra 44,14 us en el orden del producto, el
+    # 87 % del coste del denominador-- y por eso este banco decia que la tabla no
+    # ganaba mientras P4 y P6, que miden el camino real, decian que si.
+    ids = rng.choice(np.arange(1, rango + 1, dtype=np.uint32), POR_CLIENTE, replace=False)
     cols = {
         "pos": rng.uniform(-50.0, 50.0, (POR_CLIENTE, 3)).astype(np.float32),
         "accion": rng.integers(0, 4, POR_CLIENTE, dtype=np.uint8),
@@ -104,11 +112,27 @@ def _escena(densidad: int, seed: int = 5):
     return rng, ids, cols, marcas
 
 
-def _mide(pairing: str, densidad: int, *, con_marcado: bool, rondas: int) -> list[float]:
+def _preparar(pairing: str, densidad: int):
+    """**El codificador y la base se montan UNA vez.**
+
+    La revision adversarial midio que `_mide` construia un `DeltaEncoder` nuevo
+    **por muestra**, asi que la reserva de `_inverse` --que solo paga el brazo de
+    la tabla-- caia dentro del cronometro. El sesgo resulto despreciable
+    --medido en -0,003, 40x menor y de signo contrario al que se temia-- pero el
+    arnes estaba mal igual, y un cociente pareado con una reserva asimetrica
+    dentro no es un cociente.
+    """
     rng, ids, cols, marcas = _escena(densidad)
     enc = DeltaEncoder(ESQUEMA, pairing=pairing)
     enc.encode(ids, cols, tick=0, acked_tick=None)
-    base = enc._pending[0]
+    # Una llamada en seco para que la reserva del scratch quede fuera del
+    # cronometro en los dos brazos.
+    enc._diff(enc._pending[0], ids, cols, marcas, 0)
+    return rng, ids, cols, marcas, enc, enc._pending[0]
+
+
+def _mide(preparado, *, con_marcado: bool, rondas: int) -> list[float]:
+    rng, ids, cols, marcas, enc, base = preparado
     muestras = []
     for _ in range(rondas):
         cols["pos"] += rng.normal(0.0, 0.01, cols["pos"].shape).astype(np.float32)
@@ -132,14 +156,16 @@ def main(rondas: int = RONDAS) -> int:
     for densidad in DENSIDADES:
         fila = [f"  {densidad:>8}"]
         for con_marcado in (True, False):
+            pt = _preparar("table", densidad)
+            po = _preparar("sort", densidad)
             tabla, orden = [], []
             for ronda in range(rondas):
                 if ronda % 2 == 0:
-                    tabla += _mide("table", densidad, con_marcado=con_marcado, rondas=1)
-                    orden += _mide("sort", densidad, con_marcado=con_marcado, rondas=1)
+                    tabla += _mide(pt, con_marcado=con_marcado, rondas=1)
+                    orden += _mide(po, con_marcado=con_marcado, rondas=1)
                 else:
-                    orden += _mide("sort", densidad, con_marcado=con_marcado, rondas=1)
-                    tabla += _mide("table", densidad, con_marcado=con_marcado, rondas=1)
+                    orden += _mide(po, con_marcado=con_marcado, rondas=1)
+                    tabla += _mide(pt, con_marcado=con_marcado, rondas=1)
             por_ronda = [t / o for t, o in zip(tabla, orden, strict=True)]
             cociente = statistics.median(por_ronda)
             banda = ic_bootstrap(por_ronda)

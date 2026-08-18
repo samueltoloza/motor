@@ -268,7 +268,13 @@ def main() -> dict[str, object]:
         "rhi_encode_ms": None if rhi is None else round(rhi.encode_ms, 3),
         "llamadas_rhi": None if rhi is None else rhi.calls,
         "presupuesto_6ms_p50": total.p50_ms <= 6.0,
-        "partida_ecs_3ms": sim.p50_ms <= 3.0,
+        # **Renombrada en la Fase 16, y no es cosmetica.** Se llamaba
+        # `partida_ecs_3ms`, el nombre EXACTO de la puerta que el registro de
+        # `test_publicabilidad.py` declara para `games/colonia`. Dos puertas
+        # distintas --otra escena, otro N, otro ejecutor-- compartiendo nombre
+        # significa que un indulto concedido a una cubre a la otra sin que
+        # nadie lo decida. Aqui el nombre dice de quien es.
+        "ecs_cubes_sim_3ms": sim.p50_ms <= 3.0,
         "partida_render_1_5ms": (extract.p50_ms + render.p50_ms) <= 1.5,
     }
 

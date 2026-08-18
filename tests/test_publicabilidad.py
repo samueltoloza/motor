@@ -22,6 +22,7 @@ que se declara como absoluto de tiempo, falla.
 import ast
 import importlib.util
 import pathlib
+import re
 import statistics
 import sys
 import time
@@ -32,7 +33,7 @@ import pytest
 RAIZ = pathlib.Path(__file__).resolve().parent.parent
 
 #: Dónde se buscan bancos. `src/` no: ahí no se emiten veredictos.
-CARPETAS = ("benchmarks", "tests", "games")
+CARPETAS = ("benchmarks", "tests", "games", "scripts", "examples")
 
 #: **Cómo se reconoce un banco: por lo que PUBLICA**, no por cómo compara.
 #:
@@ -45,12 +46,35 @@ CARPETAS = ("benchmarks", "tests", "games")
 #: el N sostenible del proyecto entero— porque imprime «VEREDICTO: sostenible
 #: sobre la mediana» y no la palabra que se buscaba. Medido por el panel: 6
 #: bancos descubiertos y `s13_cierre.py` **no estaba entre ellos**.
-MARCAS = ("SUPERADO", "VEREDICTO")
+#: Se anaden **CUMPLE** y **PASA** tras la revision adversarial: `s9_texturas.py`
+#: compara `<= 1000.0` ms y quedaba fuera de los doce **solo porque imprime
+#: CUMPLE**. Cambiando una palabra, sin tocar la comparacion, el descubrimiento
+#: pasaba de verlo a no verlo. Un descubridor que dependa del vocabulario es una
+#: loteria, y el barrido AST de la revision encontro **46 ficheros** fuera de los
+#: doce publicando veredicto con otra palabra.
+MARCAS = ("SUPERADO", "VEREDICTO", "CUMPLE", "NO PASA", "-> PASA")
 
 #: **Las cuatro puertas por absoluto que la Fase 15 dejó declaradas.** Congelado:
 #: es el techo, no una lista de la compra.
+#: **La clave es la pareja `(fichero, constante)`, no el nombre suelto.** La
+#: revision colo una puerta nueva reusando un nombre indultado en OTRO fichero:
+#: `examples/ecs_cubes.py` publica hoy `"partida_ecs_3ms": sim.p50_ms <= 3.0`, el
+#: nombre exacto que P8 declara convertido, y el indulto por nombre lo habria
+#: cubierto sin que nadie lo tocara.
 LOS_CUATRO_DE_LA_F15 = frozenset(
-    {"partida_ecs_3ms", "python_total_6ms", "PRESUPUESTO_MS", "TICK_MS"}
+    {
+        ("games/colonia/__main__.py", "partida_ecs_3ms"),
+        ("games/colonia/__main__.py", "python_total_6ms"),
+        ("benchmarks/s13_cierre.py", "PRESUPUESTO_MS"),
+        ("tests/test_net_client.py", "TICK_MS"),
+        # **Descubiertas al ampliar el barrido** (Fase 16, tras la revision). No
+        # son puertas nuevas: llevaban ahi desde la Fase 5c y la 6, y quedaban
+        # fuera solo porque imprimen «CUMPLE» en vez de «SUPERADO». Entran como
+        # DEUDA DESCUBIERTA, no como indulto: el conjunto sigue congelado y
+        # anadir una exige tocar esta linea, que se ve en el diff.
+        ("benchmarks/s9_texturas.py", "s9_texturas/UMBRAL_CADENA_MS"),
+        ("benchmarks/s10_materiales.py", "s10_materiales/UMBRAL_CADENA_MS"),
+    }
 )
 
 #: **Las puertas por absoluto que siguen vivas, con su expediente** (P8 de la
@@ -105,10 +129,34 @@ ABSOLUTOS_HEREDADOS = {
         "fase": 16,
         "nota": "informativo, no arbitra: se imprime al lado del veredicto de C4",
     },
+    "s9_texturas/UMBRAL_CADENA_MS": {
+        "fichero": "benchmarks/s9_texturas.py",
+        "constante": "UMBRAL_CADENA_MS",
+        "salida": "descubierta",
+        "denominador": None,
+        "fase": 16,
+        "nota": (
+            "cadena de texturas contra 1.000 ms. La destapo ampliar el barrido a "
+            "«CUMPLE»: cambiando UNA palabra el descubrimiento pasaba de verla a "
+            "no verla. Sin salida decidida todavia"
+        ),
+    },
+    "s10_materiales/UMBRAL_CADENA_MS": {
+        "fichero": "benchmarks/s10_materiales.py",
+        "constante": "UMBRAL_CADENA_MS",
+        "salida": "descubierta",
+        "denominador": None,
+        "fase": 16,
+        "nota": "cadena de materiales contra 1 s. Misma via que la de s9",
+    },
 }
 
 #: Lo que P8 exige resolver **en esta fase**. Declarado antes de medir.
 SALIDAS_MINIMAS = 2
+
+#: **Cuantos bancos publican veredicto hoy.** Congelado a proposito: ver
+#: `test_el_descubrimiento_encuentra_algo`.
+BANCOS_ESPERADOS = 15
 
 
 def _emite_veredicto(ruta: pathlib.Path) -> bool:
@@ -193,10 +241,15 @@ class TestN1:
 
     def test_el_descubrimiento_encuentra_algo(self) -> None:
         """El control sin el que todo lo demás pasaría con cero casos."""
-        assert len(BANCOS) >= 5, (
-            f"solo {len(BANCOS)} ficheros publican veredicto: o el repositorio "
-            f"cambió mucho o el descubrimiento está roto, y un criterio con cero "
-            f"casos pasa siempre"
+        # **Congelado, no `>= 5`.** La revision midio que con un minimo laxo el
+        # descubrimiento podia encogerse --restringiendo las marcas o las
+        # carpetas-- sin que nada fallara: dos mutantes distintos lo hacian y
+        # sobrevivian. Si este numero cambia, alguien anadio un banco (bien) o
+        # rompio el descubridor (mal), y las dos cosas hay que verlas.
+        assert len(BANCOS) == BANCOS_ESPERADOS, (
+            f"{len(BANCOS)} ficheros publican veredicto y se esperaban "
+            f"{BANCOS_ESPERADOS}. Si es porque hay uno nuevo, actualiza la "
+            f"constante; si es porque el descubridor encogio, eso es el defecto"
         )
 
     @pytest.mark.parametrize("ruta", BANCOS, ids=lambda r: r.name)
@@ -215,7 +268,11 @@ class TestN1:
         for nombre, puerta in getattr(modulo, "PUERTAS", {}).items():
             if puerta["magnitud"] != "tiempo":
                 continue
-            if nombre in ABSOLUTOS_HEREDADOS:
+            aqui = str(ruta.relative_to(RAIZ)).replace("\\", "/")
+            if any(
+                e["fichero"] == aqui and e["constante"] == puerta.get("constante")
+                for e in ABSOLUTOS_HEREDADOS.values()
+            ):
                 continue
             assert puerta["denominador"], (
                 f"{ruta.name}:{nombre} compara un tiempo absoluto contra "
@@ -249,13 +306,22 @@ class TestN1:
         con motivo y fecha: 25 tests, EXIT = 0. El registro solo puede **encoger**
         y solo puede contener las cuatro que la Fase 15 dejó.
         """
-        sobran = set(ABSOLUTOS_HEREDADOS) - LOS_CUATRO_DE_LA_F15
+        # La pareja es `(fichero, clave del registro)`. La clave es **la
+        # identidad de la puerta heredada** --`partida_ecs_3ms`-- y `constante`
+        # apunta a lo que la sustituyo --`PARTIDA_ECS_SOBRE_SUELO`--: congelar
+        # por `constante` habria hecho que **arreglar** una puerta pareciera
+        # anadir una nueva.
+        sobran = {
+            (e["fichero"], clave) for clave, e in ABSOLUTOS_HEREDADOS.items()
+        } - LOS_CUATRO_DE_LA_F15
         assert not sobran, (
             f"{sorted(sobran)} no estaban en la deuda de la Fase 15. El registro "
             f"declara lo que se hereda, no legaliza lo que se añade: una puerta "
             f"nueva por absoluto se arregla, no se apunta"
         )
-        assert len(ABSOLUTOS_HEREDADOS) <= len(LOS_CUATRO_DE_LA_F15)
+        assert len(ABSOLUTOS_HEREDADOS) <= len(LOS_CUATRO_DE_LA_F15), (
+            "el registro solo puede encoger o quedarse igual que el conjunto congelado"
+        )
 
     @pytest.mark.parametrize("clave", sorted(ABSOLUTOS_HEREDADOS))
     def test_cada_entrada_describe_algo_que_EXISTE(self, clave: str) -> None:
@@ -266,7 +332,12 @@ class TestN1:
         deuda donde no la hay, o al revés.
         """
         entrada = ABSOLUTOS_HEREDADOS[clave]
-        assert entrada["salida"] in ("cociente", "retirada", "enmienda"), entrada["salida"]
+        assert entrada["salida"] in (
+            "cociente",
+            "retirada",
+            "enmienda",
+            "descubierta",
+        ), entrada["salida"]
         ruta = RAIZ / entrada["fichero"]
         assert ruta.is_file(), f"{entrada['fichero']} no existe"
         nombres = {
@@ -301,7 +372,14 @@ class TestN1:
         por_salida: dict[str, list[str]] = {}
         for clave, e in sorted(ABSOLUTOS_HEREDADOS.items()):
             por_salida.setdefault(e["salida"], []).append(clave)
-        resueltas = [k for k, e in ABSOLUTOS_HEREDADOS.items() if e["fase"] >= 16]
+        # **`descubierta` NO cuenta como resuelta.** Es deuda que el barrido
+        # ampliado encontro y que nadie ha decidido todavia; contarla seria
+        # premiar el hallazgo como si fuera el arreglo.
+        resueltas = [
+            k
+            for k, e in ABSOLUTOS_HEREDADOS.items()
+            if e["fase"] >= 16 and e["salida"] != "descubierta"
+        ]
         with capsys.disabled():
             print("\nU3/P8 - las cuatro puertas por absoluto, y que se decidio:")
             for clave, e in sorted(ABSOLUTOS_HEREDADOS.items()):
@@ -403,6 +481,18 @@ class TestP7Suelo:
         que mide y el cociente vuelve a valer ~1,0 por construcción."""
         c = self._colonia()
         assert isinstance(c.SUELO_ITERACIONES, int) and c.SUELO_ITERACIONES > 0
+        # **El valor tambien se arbitra, y esto lo destapo un mutante.** Subir
+        # `SUELO_ITERACIONES` de 12 a 50 cuadruplica el denominador de las dos
+        # puertas de la colonia —y con el su presupuesto efectivo— y pasaba la
+        # bateria entera con **0 fallos**: los dos asertos de P7 miraban que
+        # fuera un entero fijo y que no persiguiera al frame, ninguno su valor.
+        # Los «720.000 flops» eran prosa en tres comentarios.
+        assert c.SUELO_ITERACIONES * 2 * c.SUELO_MUESTRA == c.SUELO_FLOPS, (
+            f"el bloque hace {c.SUELO_ITERACIONES * 2 * c.SUELO_MUESTRA:,} flops por "
+            f"muestra y declara {c.SUELO_FLOPS:,}. Si el trabajo del suelo sube sin "
+            f"decirlo, el presupuesto efectivo de `partida_ecs_3ms` y "
+            f"`python_total_6ms` sube con el, en silencio"
+        )
         assert "suelo_ajuste" not in c._suelo_de_plataforma(60, 0.0), (
             "`suelo_ajuste` medía si el suelo había conseguido parecerse al "
             "frame, que era el defecto: no puede volver"
@@ -473,4 +563,121 @@ class TestP7Suelo:
         assert separa_persigue < separa_fijo, (
             f"el suelo que persigue al frame separa {separa_persigue:.2f}x y el fijo "
             f"{separa_fijo:.2f}x: si el sabotaje no es peor, P7 no arbitra"
+        )
+
+
+class TestP7Embarcado:
+    """**P7 tiene que ejercer el camino que la colonia usa de verdad.**
+
+    El sabotaje de `TestP7Suelo` reimplementa `suelo_fijo` en local, así que un
+    mutante que rompa el camino embarcado lo deja verde. La revisión lo midió:
+    cambiando `iters = SUELO_ITERACIONES` por `iters = _iters_de_la_sonda`, el
+    JSON seguía publicando 12 iteraciones mientras el suelo real valía otra cosa,
+    y **la batería entera pasaba con EXIT = 0**.
+
+    Aquí se llama a `_suelo_de_plataforma` tal como el arnés lo llama.
+    """
+
+    @staticmethod
+    def _colonia():
+        guardado = sys.argv
+        sys.argv = ["colonia"]
+        try:
+            from games.colonia import __main__ as c
+        finally:
+            sys.argv = guardado
+        return c
+
+    def test_lo_publicado_sale_de_la_CONSTANTE(self) -> None:
+        """Si esto se rompe, subir `SUELO_ITERACIONES` infla el denominador de
+        las dos puertas y el expediente sigue certificando el valor viejo."""
+        c = self._colonia()
+        bloque, _iters, _ok = c.calibrar_bloque(0.0)
+        intercaladas = [bloque(c.SUELO_ITERACIONES) for _ in range(24)]
+        d = c._suelo_de_plataforma(24, 0.0, intercaladas=intercaladas)
+        assert d["suelo_iteraciones"] == c.SUELO_ITERACIONES, (
+            f"el JSON publica {d['suelo_iteraciones']} iteraciones y la constante "
+            f"vale {c.SUELO_ITERACIONES}: lo publicado no sale de lo que gobierna "
+            f"el trabajo, así que subir la constante infla el suelo en silencio"
+        )
+        assert d["suelo_flops_por_muestra"] == c.SUELO_ITERACIONES * 2 * 30_000
+
+    def test_el_presupuesto_efectivo_no_puede_pasar_del_absoluto(self) -> None:
+        """**La guarda que impide que el cociente afloje la Constitución.**
+
+        Los umbrales por cociente salieron de dividir 3,0 y 6,0 ms por un suelo
+        de 0,1925 ms **sin corrida publicada**; el suelo real mide 0,33–0,40, o
+        sea que el presupuesto efectivo era 6,21 ms donde el §4 dice 3,0.
+        """
+        c = self._colonia()
+        # Con el suelo que la revisión midió, el cociente NO puede aprobar.
+        suelo_medido = 0.40
+        assert c.PARTIDA_ECS_SOBRE_SUELO * suelo_medido > c.PARTIDA_ECS_MS, (
+            "con el suelo que la revisión midió, el umbral por cociente sigue "
+            "dando un presupuesto efectivo por debajo del absoluto: la guarda no "
+            "hace falta y el escenario del test no vale"
+        )
+        # Y la guarda existe en el código que publica el booleano.
+        fuente = (RAIZ / "games/colonia/__main__.py").read_text(encoding="utf-8")
+        assert "PARTIDA_ECS_SOBRE_SUELO * statistics.median(suelo_intercalado)" in fuente
+        assert "<= PARTIDA_ECS_MS" in fuente
+
+
+class TestP8NombreUnico:
+    """**El nombre de una puerta registrada solo puede vivir donde se declara.**
+
+    Ampliar `CARPETAS` a `scripts/` y `examples/` **no compró nada**: ninguno de
+    los dos tiene un fichero que imprima una palabra de veredicto, así que
+    quitarlas no cambia el recuento y el mutante que lo hacía sobrevivía.
+
+    El agujero real que la revisión encontró es otro y no se cierra ampliando:
+    `examples/ecs_cubes.py` publica la clave `partida_ecs_3ms` —**el nombre
+    exacto de una puerta del registro**— sin imprimir ninguna palabra de
+    veredicto. El descubridor no puede verlo por mucho que se le den carpetas.
+
+    Lo que sí lo cierra es la unicidad: si el nombre de una puerta registrada
+    aparece en un fichero que no es el suyo, o se ha copiado la puerta o se ha
+    movido, y las dos cosas hay que verlas.
+    """
+
+    def test_cada_puerta_registrada_vive_en_UN_fichero(self) -> None:
+        # **Los nombres que el registro namespacea a propósito no cuentan.**
+        # `s9_texturas/UMBRAL_CADENA_MS` y `s10_materiales/UMBRAL_CADENA_MS` son
+        # dos puertas distintas que comparten el nombre de la constante, y el
+        # prefijo del registro existe justo para eso. Un test que tire el prefijo
+        # las declara duplicadas y **grita en la única pareja donde el registro ya
+        # había hecho el trabajo**: sería ruido, y el ruido enseña a ignorar.
+        cuantos: dict[str, int] = {}
+        for clave in ABSOLUTOS_HEREDADOS:
+            cuantos[clave.split("/")[-1]] = cuantos.get(clave.split("/")[-1], 0) + 1
+
+        fuera_de_sitio: list[str] = []
+        for clave, entrada in ABSOLUTOS_HEREDADOS.items():
+            nombre = clave.split("/")[-1]
+            if cuantos[nombre] > 1:
+                continue
+            suyo = entrada["fichero"]
+            for carpeta in CARPETAS:
+                for ruta in sorted((RAIZ / carpeta).rglob("*.py")):
+                    if "__pycache__" in ruta.parts:
+                        continue
+                    rel = str(ruta.relative_to(RAIZ)).replace("\\", "/")
+                    if rel == suyo or ruta.resolve() == pathlib.Path(__file__).resolve():
+                        continue
+                    texto = ruta.read_text(encoding="utf-8", errors="ignore")
+                    # **Un arnés de mutación cita el texto de otros ficheros por
+                    # construcción**: `MUTANTES` es `nombre -> (fichero, viejo,
+                    # nuevo, bancos)`, y `viejo`/`nuevo` son literalmente líneas
+                    # ajenas. Se reconoce por lo que el fichero **es** —define
+                    # `MUTANTES` a nivel de módulo—, no por su nombre en una lista
+                    # de excepciones; el mismo criterio que `PUERTAS`.
+                    if re.search(r"^MUTANTES\s*[:=]", texto, re.M):
+                        continue
+                    if f'"{nombre}"' in texto or f"'{nombre}'" in texto:
+                        fuera_de_sitio.append(f"{rel} usa el nombre `{nombre}` de {suyo}")
+        assert not fuera_de_sitio, (
+            "hay puertas registradas cuyo nombre aparece fuera de su fichero:\n"
+            + "\n".join(fuera_de_sitio)
+            + "\nO se copió la puerta —y entonces hay una sin declarar— o se movió "
+            "—y el registro apunta al sitio equivocado—."
         )

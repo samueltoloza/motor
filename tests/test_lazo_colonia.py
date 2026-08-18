@@ -90,6 +90,10 @@ def _correr(world, sched, lazo, ticks: int, *, marcar_antes: bool = True):
         if marcar_antes:
             lazo.marcar_todo(frame)
         lazo.tick(frame)
+        # **La divergencia se mide EN CADA TICK.** Al final no separa: una foto
+        # completa barre el mundo del cliente, asi que un servidor que entregue
+        # solo el ultimo tick sale limpio.
+        lazo.acumular_divergencia(0)
         if not marcar_antes:
             # **El sabotaje de P2**: marcar DESPUÉS de serializar. La marca lleva
             # el tick del que ya se mandó, así que `modified > base_tick` es
@@ -98,13 +102,26 @@ def _correr(world, sched, lazo, ticks: int, *, marcar_antes: bool = True):
 
 
 class TestP1:
-    """**P1 — el lazo entrega, y el cliente no diverge.**"""
+    """**P1 — el lazo entrega, y el cliente no diverge.**
+
+    ## Lo que la revisión adversarial encontró, y era el 99,3 % del criterio
+
+    La primera versión comparaba **una de las cinco columnas** —solo `pos`— y la
+    comparaba **una vez, fuera del bucle**. Medido: un servidor que corrompa
+    `accion`, `fatiga`, `carga` y `objetivo` a la vez da **0 de 52 divergencias**
+    con el peor error de posición idéntico al honesto; y uno que entregue **solo
+    el último tick** da también 0, porque la foto completa barre el mundo del
+    cliente. Cobertura efectiva sobre el estado replicado: **0,72 %**.
+
+    Hoy: se recorre el esquema entero con tolerancia por tipo de cable, se cuenta
+    **por columna**, y se acumula **en cada tick**.
+    """
 
     def test_el_cliente_replica_el_mundo_del_servidor(self, colonia, capsys) -> None:
         world, sched = colonia
         lazo = LazoDeRed(world, clientes=6, verificadores=1)
         _correr(world, sched, lazo, 8)
-        divergentes, peor, comparadas = lazo.divergencia(0)
+        divergentes, peor, comparadas, _por_columna = lazo.divergencia(0)
         cliente = lazo.verificadores[0].stats
         with capsys.disabled():
             print(
@@ -139,7 +156,7 @@ class TestP1:
         lazo.estado_para = produce_y_tira
         lazo.server._state_for = produce_y_tira
         _correr(world, sched, lazo, 8)
-        divergentes, _peor, comparadas = lazo.divergencia(0)
+        divergentes, _peor, comparadas, _por_columna = lazo.divergencia(0)
         assert comparadas > 0
         assert divergentes == comparadas, (
             "el sabotaje no divergió del todo: el testigo de P1 no separa"
@@ -160,7 +177,7 @@ class TestP2:
         world, sched = colonia
         lazo = LazoDeRed(world, clientes=6, verificadores=1)
         _correr(world, sched, lazo, 8, marcar_antes=True)
-        divergentes, _peor, comparadas = lazo.divergencia(0)
+        divergentes, _peor, comparadas, _por_columna = lazo.divergencia(0)
         assert comparadas > 0 and divergentes == 0
 
     def test_el_recuento_delta_foto_se_publica_antes_del_veredicto(self, colonia, capsys) -> None:
@@ -330,4 +347,107 @@ class TestP3:
         assert torcido.marking_mismatches > 0, (
             "el marcado permutado no produjo ni una discrepancia: el modo de "
             "verificación no caza el caso que P3 existe para cerrar"
+        )
+
+
+class TestP1PorColumna:
+    """**El sabotaje de P1, uno por columna.** Sin esto, P1 certifica `pos`."""
+
+    COLUMNAS = ("accion", "fatiga", "carga", "objetivo")
+
+    @staticmethod
+    def _con_corrupcion(colonia, columnas_a_romper):
+        world, sched = colonia
+        lazo = LazoDeRed(world, clientes=6, verificadores=1)
+        honesto = lazo.estado_para
+
+        def corrompe(session, tick):
+            """**Se corrompe lo que el servidor MANDA, no la referencia.**
+
+            La primera version corrompia `lazo.columnas` *despues* de codificar,
+            asi que el cliente recibia datos buenos y lo que cambiaba era el
+            patron contra el que se compara. El mutante `p1-solo-pos` sobrevivio
+            a eso: con la referencia corrupta el cliente pierde filas enteras, y
+            la rama «esta fila no esta» suma en las cinco columnas — asi que el
+            recuento por columna salia distinto de cero **aunque el bucle solo
+            mirara `pos`**.
+            """
+            guardado = {n: lazo.columnas[n].copy() for n in columnas_a_romper}
+            for nombre in columnas_a_romper:
+                col = lazo.columnas[nombre]
+                # **Se corrompe SUMANDO, no poniendo a cero**, y la diferencia no
+                # es de estilo. `carga` nace en `np.zeros` y ningún agente la
+                # mueve en 8 ticks: ponerla a cero **no cambiaba ni un valor**, y
+                # el sabotaje de `carga` daba 0 divergencias porque no había
+                # corrupción, no porque el testigo fuera ciego. `accion` nace
+                # igual y solo 7 de 399 filas tenían algo que romper. Sumar 1
+                # garantiza que **toda** fila cambia, y en los enteros el
+                # desbordamiento envuelve —también distinto—, que es lo que hace
+                # falta.
+                col += col.dtype.type(1)
+            try:
+                return honesto(session, tick)
+            finally:
+                for nombre, valor in guardado.items():
+                    lazo.columnas[nombre][:] = valor
+
+        lazo.estado_para = corrompe
+        lazo.server._state_for = corrompe
+        _correr(world, sched, lazo, 8)
+        return lazo
+
+    @pytest.mark.parametrize("columna", COLUMNAS)
+    def test_corromper_UNA_columna_se_ve(self, colonia, columna: str) -> None:
+        """Cada una por separado: si alguna no separa, P1 certifica menos de lo
+        que dice y hay que saber cuál."""
+        lazo = self._con_corrupcion(colonia, (columna,))
+        assert lazo.div_comparadas > 0, "no se comparó nada: el escenario no vale"
+        assert lazo.div_por_columna.get(columna, 0) > 0, (
+            f"corromper `{columna}` en TODAS las entidades no produjo ni una "
+            f"divergencia: P1 no verifica esa columna"
+        )
+
+    def test_corromper_las_CUATRO_a_la_vez_se_ve(self, colonia, capsys) -> None:
+        """El caso que la revisión midió en **0 de 52**."""
+        lazo = self._con_corrupcion(colonia, self.COLUMNAS)
+        with capsys.disabled():
+            print(
+                f"\nU1/P1 - sabotaje: las cuatro columnas que no eran `pos`\n"
+                f"  divergencias acumuladas: {lazo.div_total} en "
+                f"{lazo.ticks_medidos} ticks · peor tick {lazo.div_max}\n"
+                f"  por columna: "
+                f"{' · '.join(f'{k} {v}' for k, v in sorted(lazo.div_por_columna.items()))}\n"
+                f"  antes de la revision este sabotaje daba 0 de 52"
+            )
+        assert lazo.div_total > 0, "las cuatro columnas corruptas no se vieron"
+
+    def test_entregar_SOLO_EL_ULTIMO_TICK_se_ve(self, colonia, capsys) -> None:
+        """**El otro medio criterio.** Medir la divergencia al final no separa:
+        la foto completa del último tick barre el mundo del cliente y lo deja
+        idéntico al servidor. Tasa de entrega real: 1 de 8."""
+        world, sched = colonia
+        lazo = LazoDeRed(world, clientes=6, verificadores=1)
+        honesto = lazo.estado_para
+        ultimo = {"tick": 7}
+
+        def solo_el_ultimo(session, tick):
+            datos = honesto(session, tick)
+            return datos if tick >= ultimo["tick"] else b""
+
+        lazo.estado_para = solo_el_ultimo
+        lazo.server._state_for = solo_el_ultimo
+        _correr(world, sched, lazo, 8)
+        final = lazo.divergencia(0)
+        with capsys.disabled():
+            print(
+                f"\nU1/P1 - sabotaje: el servidor entrega solo el ultimo tick\n"
+                f"  divergencia AL FINAL (lo que medía la primera version): "
+                f"{final[0]} de {final[2]}\n"
+                f"  divergencia ACUMULADA por tick: {lazo.div_total} · "
+                f"ticks con divergencia {lazo.ticks_con_divergencia} de "
+                f"{lazo.ticks_medidos}"
+            )
+        assert lazo.ticks_con_divergencia > 0, (
+            "entregar 1 de 8 ticks no produjo divergencia en ningún tick: P1 "
+            "sigue midiendo solo el estado final"
         )

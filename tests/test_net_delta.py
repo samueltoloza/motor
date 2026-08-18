@@ -49,20 +49,38 @@ def _columnas(n: int, rng):
     }
 
 
-class TestCodificador:
-    """La mecánica: base, altas, bajas y cambios."""
+#: **Los dos emparejamientos, parametrizados** (Fase 16, tras la revision).
+#: `_diff` tiene hoy dos caminos --tabla inversa y ordenacion, conservada como
+#: oraculo-- y la revision midio que **los arreglos vivos solo estaban probados
+#: en uno**: la guarda de CABLE-4, la vuelta atras de CABLE-2 y el
+#: emparejamiento por NetId corrian unicamente por el camino por defecto.
+#: Mientras el camino caliente este duplicado, **cada arreglo necesita dos
+#: mutantes**, y eso se consigue con un parametro y no repitiendo los tests.
+EMPAREJAMIENTOS = ("table", "sort")
 
-    def test_el_primer_paquete_es_foto_completa(self) -> None:
+
+@pytest.fixture(params=EMPAREJAMIENTOS, ids=lambda p: f"pairing={p}")
+def pairing(request):
+    return request.param
+
+
+class TestCodificador:
+    """La mecánica: base, altas, bajas y cambios.
+
+    **Cada caso corre por los dos emparejamientos.** Ver `EMPAREJAMIENTOS`.
+    """
+
+    def test_el_primer_paquete_es_foto_completa(self, pairing) -> None:
         """Un cliente sin base no puede aplicar un delta: no tiene contra qué."""
         rng = np.random.default_rng(1)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         ids = np.arange(1, 51, dtype=np.uint32)
         paquete = ESQUEMA.unpack(enc.encode(ids, _columnas(50, rng), tick=0))
         assert paquete.baseline and paquete.net_ids.size == 50
 
-    def test_sin_cambios_el_delta_va_vacio(self) -> None:
+    def test_sin_cambios_el_delta_va_vacio(self, pairing) -> None:
         rng = np.random.default_rng(2)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         ids = np.arange(1, 51, dtype=np.uint32)
         cols = _columnas(50, rng)
         enc.encode(ids, cols, tick=0)
@@ -71,9 +89,9 @@ class TestCodificador:
         assert paquete.net_ids.size == 0, "nada cambió y aun así se mandaron filas"
         assert paquete.removed is None
 
-    def test_solo_lo_que_cambia_viaja(self) -> None:
+    def test_solo_lo_que_cambia_viaja(self, pairing) -> None:
         rng = np.random.default_rng(3)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         ids = np.arange(1, 51, dtype=np.uint32)
         cols = _columnas(50, rng)
         enc.encode(ids, cols, tick=0)
@@ -82,11 +100,11 @@ class TestCodificador:
         paquete = ESQUEMA.unpack(enc.encode(ids, cols, tick=1, acked_tick=0))
         assert sorted(paquete.net_ids.tolist()) == [8, 23]
 
-    def test_las_altas_y_las_bajas_viajan(self) -> None:
+    def test_las_altas_y_las_bajas_viajan(self, pairing) -> None:
         """Una entidad que sale del interés **no cambia**, así que un delta que
         solo mande cambios no la menciona nunca y se queda de fantasma."""
         rng = np.random.default_rng(4)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         ids = np.arange(1, 51, dtype=np.uint32)
         cols = _columnas(50, rng)
         enc.encode(ids, cols, tick=0)
@@ -102,12 +120,12 @@ class TestCodificador:
         assert set(paquete.removed.tolist()) == set(range(1, 11)), "faltan bajas"
         assert set(paquete.net_ids.tolist()) == set(range(51, 56)), "solo las altas cambiaron"
 
-    def test_el_emparejamiento_va_por_netid_y_no_por_fila(self) -> None:
+    def test_el_emparejamiento_va_por_netid_y_no_por_fila(self, pairing) -> None:
         """El ECS borra con swap-remove, así que las filas se mueven entre
         ticks. Comparar `fila i` contra `fila i` compararía dos entidades
         distintas y mandaría el mundo entero creyendo que todo cambió."""
         rng = np.random.default_rng(5)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         ids = np.arange(1, 51, dtype=np.uint32)
         cols = _columnas(50, rng)
         enc.encode(ids, cols, tick=0)
@@ -125,32 +143,32 @@ class TestCodificador:
             f"{paquete.net_ids.size} entidades: se está comparando por posición"
         )
 
-    def test_una_base_que_ya_no_existe_fuerza_foto_completa(self) -> None:
+    def test_una_base_que_ya_no_existe_fuerza_foto_completa(self, pairing) -> None:
         """Y se **cuenta**: un cliente que pide bases perdidas a menudo está
         acusando tarde, y eso es información de operación, no un detalle."""
         rng = np.random.default_rng(7)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         ids = np.arange(1, 21, dtype=np.uint32)
         enc.encode(ids, _columnas(20, rng), tick=0)
         paquete = ESQUEMA.unpack(enc.encode(ids, _columnas(20, rng), tick=1, acked_tick=999))
         assert paquete.baseline
         assert enc.stats.dropped_bases == 1
 
-    def test_la_memoria_va_con_el_vuelo_y_no_con_la_partida(self) -> None:
+    def test_la_memoria_va_con_el_vuelo_y_no_con_la_partida(self, pairing) -> None:
         """Sin poda, un servidor de una hora guarda 72.000 fotos por cliente."""
         rng = np.random.default_rng(8)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         ids = np.arange(1, 21, dtype=np.uint32)
         cols = _columnas(20, rng)
         for t in range(500):
             enc.encode(ids, cols, tick=t, acked_tick=t - 2 if t >= 2 else None)
         assert len(enc) <= 4, f"{len(enc)} fotos en vuelo con el cliente acusando al día"
 
-    def test_sin_acuses_la_memoria_sigue_acotada(self) -> None:
+    def test_sin_acuses_la_memoria_sigue_acotada(self, pairing) -> None:
         """Un cliente que calla y no se desconecta no puede hacer crecer esto sin
         fin: el plazo del servidor lo dará por ido, pero antes hay que aguantar."""
         rng = np.random.default_rng(9)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         ids = np.arange(1, 21, dtype=np.uint32)
         cols = _columnas(20, rng)
         for t in range(500):
@@ -159,7 +177,7 @@ class TestCodificador:
 
         assert len(enc) <= MAX_PENDING
 
-    def test_un_delta_mas_caro_que_la_foto_se_convierte_en_foto(self, capsys) -> None:
+    def test_un_delta_mas_caro_que_la_foto_se_convierte_en_foto(self, pairing, capsys) -> None:
         """**CABLE-2 de la revisión adversarial.**
 
         Un cliente que acusa siempre el mismo tick hace que el «delta» pese
@@ -169,7 +187,7 @@ class TestCodificador:
         C10 a 17,21 MB/s** sin autenticar nada.
         """
         rng = np.random.default_rng(21)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         ids = np.arange(1, 201, dtype=np.uint32)
         enc.encode(ids, _columnas(200, rng), tick=0)
         # Todo cambia y además rota el conjunto: el delta sería mayor.
@@ -186,7 +204,7 @@ class TestCodificador:
         assert len(datos) <= completo, "se mandó un delta más caro que la foto"
         assert ESQUEMA.unpack(datos).baseline
 
-    def test_una_base_vacia_no_revienta(self) -> None:
+    def test_una_base_vacia_no_revienta(self, pairing) -> None:
         """**CABLE-4 de la revisión adversarial, subido a corruptor.**
 
         `_diff` indexaba `base_ids[pos]` confiando en que
@@ -199,7 +217,7 @@ class TestCodificador:
         vacía, y al tick siguiente el servidor la usa de base y muere.
         """
         rng = np.random.default_rng(13)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         vacio = np.zeros(0, dtype=np.uint32)
         sin_nada = {
             f.name: np.zeros((0, f.width) if f.width > 1 else 0, f.dtype) for f in ESQUEMA.fields
@@ -214,7 +232,7 @@ class TestCodificador:
         assert paquete.net_ids.size == 20
         assert enc.stats.fallbacks == 1
 
-    def test_un_acuse_inventado_no_borra_las_fotos_pendientes(self) -> None:
+    def test_un_acuse_inventado_no_borra_las_fotos_pendientes(self, pairing) -> None:
         """**Un defecto con filo, y lo destapó montar el lazo del 49.**
 
         El acuse lo escribe el cliente, así que el tick que llega es un número
@@ -225,7 +243,7 @@ class TestCodificador:
         caudal de todos.
         """
         rng = np.random.default_rng(12)
-        enc = DeltaEncoder(ESQUEMA)
+        enc = DeltaEncoder(ESQUEMA, pairing=pairing)
         ids = np.arange(1, 21, dtype=np.uint32)
         cols = _columnas(20, rng)
         enc.encode(ids, cols, tick=0)
@@ -236,7 +254,7 @@ class TestCodificador:
         paquete = ESQUEMA.unpack(enc.encode(ids, cols, tick=2, acked_tick=1))
         assert not paquete.baseline and paquete.net_ids.size == 0
 
-    def test_una_foto_completa_con_bajas_se_rechaza(self) -> None:
+    def test_una_foto_completa_con_bajas_se_rechaza(self, pairing) -> None:
         rng = np.random.default_rng(10)
         with pytest.raises(WireError, match="foto completa con bajas"):
             ESQUEMA.pack(

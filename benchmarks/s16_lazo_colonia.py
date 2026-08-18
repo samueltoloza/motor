@@ -163,7 +163,7 @@ def _corrida(agentes: int, ticks: int, *, marcar: bool, foto: bool, verificadore
         bytes_totales += report.bytes_sent
         encodes += report.clients
 
-    divergentes, peor, comparadas = lazo.divergencia(0)
+    divergentes, peor, comparadas, por_columna = lazo.divergencia(0)
     # **La suma de los contadores del codificador**, que es lo que dice si el
     # delta esta haciendo algo. Sin `fallbacks` publicado, un lazo donde el
     # delta no ahorra un byte se lee igual que uno donde ahorra la mitad.
@@ -176,6 +176,7 @@ def _corrida(agentes: int, ticks: int, *, marcar: bool, foto: bool, verificadore
         "divergentes": divergentes,
         "peor_m": peor,
         "comparadas": comparadas,
+        "por_columna": por_columna,
         "aplicados": lazo.verificadores[0].stats.applied,
         "fotos": lazo.verificadores[0].stats.baselines,
         "inservibles": lazo.verificadores[0].stats.unusable,

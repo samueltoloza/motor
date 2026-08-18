@@ -34,6 +34,23 @@ from engine.assets import database, server
 from engine.assets.images import decode_image, generate_mips, write_texture_asset
 from engine.assets.server import AssetServer
 
+#: **Puerta por absoluto de tiempo, declarada** (Fase 16, P8). La destapo ampliar
+#: el barrido del descubridor a la palabra «CUMPLE»: llevaba aqui desde que se
+#: escribio el banco y quedaba fuera del registro por vocabulario. Su salida
+#: --cociente, retirada o enmienda-- **no esta decidida**.
+UMBRAL_CADENA_MS = 1000.0
+
+#: Lo que este banco compara (N1). Ver `benchmarks/m56_diff.py`.
+PUERTAS = {
+    "cadena_1s": {
+        "magnitud": "tiempo",
+        "denominador": None,
+        "umbral": 1000.0,
+        "constante": "UMBRAL_CADENA_MS",
+    }
+}
+
+
 LADO = 512
 MUESTRAS = 15
 

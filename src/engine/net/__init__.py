@@ -27,13 +27,12 @@ de la fase quien lo hace.
 """
 
 from engine.net.client import Client, ClientStats
-from engine.net.delta import (
-    DeltaEncoder,
-    DeltaStats,
-    apply_packet,
-    removed_by_marking,
-    removed_by_scan,
-)
+
+#: `removed_by_scan` **no se reexporta**: es el brazo de referencia del
+#: subsistema 52a —el camino por `np.isin` que el marcado sustituyo— y por tanto
+#: un sabotaje declarado. Lo cazo el trinquete de `test_layering.py` al escribirlo
+#: para los dos del interes.
+from engine.net.delta import DeltaEncoder, DeltaStats, apply_packet, removed_by_marking
 from engine.net.identity import (
     FIRST_NET_ID,
     MAX_NET_ID,
@@ -47,13 +46,14 @@ from engine.net.identity import (
 #: `visible()` para saber qué manda a cada cliente, y sin export tenía que
 #: importar `engine.net.interest` — que el auditor de frontera de `test_slice.py`
 #: marca como violación, con razón. El subsistema 47 es API pública o no sirve.
-from engine.net.interest import (
-    NORMATIVE_RADIUS,
-    InterestSet,
-    visible,
-    visible_all,
-    visible_blind_at_edge,
-)
+#: **`visible_all` y `visible_blind_at_edge` NO se reexportan**: son los
+#: sabotajes declarados de C5 y N7. Viven en `engine.net.interest` para que el
+#: criterio no reescriba la funcion que juzga, y ponerlos en el `__all__` del
+#: paquete los convertia en API publica — un juego podia llamarlos por error y
+#: mandar el mundo entero a todos los clientes sin que nada fallara. Quien los
+#: necesite escribe `from engine.net.interest import visible_all` y deja dicho
+#: en su propio import que esta usando un sabotaje.
+from engine.net.interest import NORMATIVE_RADIUS, InterestSet, visible
 from engine.net.link import LinkStats, LocalLink
 from engine.net.protocol import (
     ACK_WINDOW,
@@ -123,10 +123,7 @@ __all__ = [
     "WireSchema",
     "apply_packet",
     "removed_by_marking",
-    "removed_by_scan",
     "sequence_distance",
     "sequence_newer",
     "visible",
-    "visible_all",
-    "visible_blind_at_edge",
 ]

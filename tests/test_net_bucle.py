@@ -44,8 +44,8 @@ from engine.net import (
     FieldSpec,
     WireSchema,
     removed_by_marking,
-    removed_by_scan,
 )
+from engine.net.delta import removed_by_scan
 from engine.net.interest import NORMATIVE_RADIUS, visible
 from engine.net.protocol import ACK_WINDOW, Header
 from engine.spatial import SpatialGrid

@@ -112,9 +112,16 @@ Los de la Fase 15, con las tres correcciones que el panel midió:
 | Clientes | 50 | |
 | Frecuencia | 20 Hz — tick de 50 ms | |
 | Bases | **18 ticks-base · 50 pajares disjuntos** | Jaccard medio **0,0204**; 0 de 46 pares con pajar idéntico |
-| Pares cliente-entidad | **34.084,5/tick** medidos | el v1 escribía 28.311 |
+| Pares cliente-entidad | **28.190/tick** medidos | ver la nota |
 | Datagramas | 336/tick | |
 | Fragmentos por cliente | F = 10 | |
+
+> **Corrección tras la revisión adversarial.** El v2 declaró 34.084,5 pares/tick
+> y **el código da 28.190**. La revisión midió que ese número solo sale cambiando
+> **dos parámetros a la vez** —radio 25 y clientes colocados en el interior— y que
+> **el 28.311 del v1, que el panel «corrigió», era el bueno**: cae al 0,4 % de lo
+> medido. Se corrige a 28.190 con el radio (24 m) y la colocación (uniforme sobre
+> el lado) anotados, que es lo que faltaba.
 
 **Las dos fracciones móviles, cada una con su etiqueta**, porque el panel midió
 que no son la misma y el v1 las confundía:

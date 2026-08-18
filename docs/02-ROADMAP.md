@@ -450,11 +450,15 @@ Lo que la deuda acumulada pide, por orden de peso:
    compra —0,88× contra una puerta de 0,25—. Lo que queda es la escalada de la
    Constitución §3: vectorizar el eje que no colapsa, y si no, Cython/mypyc antes
    que C, con el camino puro conservado de oráculo.
-3. **Las cuatro puertas por absoluto de tiempo que siguen vivas**:
-   `partida_ecs_3ms`, `python_total_6ms`, `PRESUPUESTO_MS` —que decide el N
-   sostenible del proyecto— y `TICK_MS`, que **corre en el CI**.
-4. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14, y sus 17
-   hallazgos de revisión — que **no tienen expediente escrito**.
+3. **`PRESUPUESTO_MS`, la última puerta por absoluto, y es una decisión de
+   dirección**: ejecutada da **N = 4.000** contra los ~5.000 que declara la
+   Constitución §4. A 5.000 el p50 es 3,0922 ms contra 3,0 — falla por 0,0922
+   con un ruido nulo de 0,7415, **8,0× el margen**. Lo que hay que corregir es
+   el número del documento fundacional. Las otras tres se cerraron en la Fase 16;
+   el barrido ampliado destapó **dos nuevas** (`s9_texturas`, `s10_materiales`).
+4. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14. Sus 17
+   hallazgos de revisión **ya tienen expediente** (`docs/fase12-revision.md`,
+   Fase 16).
 5. **El atacante on-path y la cookie sin estado.** Lo primero exige cifrar el
    canal; lo segundo, `HMAC(secreto, source, época)` para que una inundación
    desde muchas direcciones no gaste memoria hasta `max_sessions`.

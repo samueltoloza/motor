@@ -53,6 +53,8 @@ tercer camino, `force_baseline`, está aquí al lado para poder compararlo.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import numpy as np
 
 from engine.net import (
@@ -159,6 +161,14 @@ class LazoDeRed:
         #: controla. Si un día dos clientes compartieran dirección —dos jugadores
         #: detrás del mismo NAT— esto tendría que cambiar, y por eso se dice.
         self._indice_de = {f"c{i}": i for i in range(clientes)}
+        #: Acumuladores de divergencia POR TICK. Ver `acumular_divergencia`.
+        self.div_total = 0
+        self.div_max = 0
+        self.div_peor_error = 0.0
+        self.div_comparadas = 0
+        self.ticks_medidos = 0
+        self.ticks_con_divergencia = 0
+        self.div_por_columna: dict[str, int] = {}
 
         self.server = Server(
             world,
@@ -208,6 +218,24 @@ class LazoDeRed:
         )
 
     # -- el tick ------------------------------------------------------------
+
+    def acumular_divergencia(self, cual: int = 0) -> None:
+        """Mide la divergencia **de este tick** y la acumula.
+
+        La revision adversarial midio que llamar a `divergencia()` una sola vez
+        al final no separa: una foto completa barre el mundo del cliente, asi que
+        un servidor que entregue **solo el ultimo tick** da 0 divergencias con el
+        peor error identico al del honesto. Tasa de entrega real 1 de 8.
+        """
+        d, peor, comparadas, por_columna = self.divergencia(cual)
+        self.div_total += d
+        self.div_max = max(self.div_max, d)
+        self.div_peor_error = max(self.div_peor_error, peor)
+        self.ticks_medidos += 1
+        self.ticks_con_divergencia += 1 if d else 0
+        self.div_comparadas += comparadas
+        for nombre, n in por_columna.items():
+            self.div_por_columna[nombre] = self.div_por_columna.get(nombre, 0) + n
 
     def tick(self, frame: int):
         """Un tick de red sobre el estado actual del mundo. Devuelve el informe.
@@ -289,7 +317,7 @@ class LazoDeRed:
         """Pares cliente-entidad de este tick. **El eje que U2 quiere abaratar.**"""
         return 0 if self._conjunto is None else int(self._conjunto.offsets[-1])
 
-    def divergencia(self, cual: int = 0) -> tuple[int, float, int]:
+    def divergencia(self, cual: int = 0) -> tuple[int, float, int, dict]:
         """Compara el mundo del verificador `cual` con **lo que debería tener**.
 
         Y «lo que debería tener» es su **tramo del interés**, no el mundo entero.
@@ -304,7 +332,7 @@ class LazoDeRed:
         """
         verificador = self.verificadores[cual]
         if self._conjunto is None:
-            return 0, 0.0, 0
+            return 0, 0.0, 0, {}
         tramo = slice(int(self._conjunto.offsets[cual]), int(self._conjunto.offsets[cual + 1]))
         filas = self._conjunto.members[tramo]
         return verificador.divergencia(
@@ -419,32 +447,67 @@ class _ClienteVerificador:
     def stats(self):
         return self.cliente.stats
 
-    def divergencia(self, ids_red, columnas) -> tuple[int, float, int]:
-        """Cuántas entidades tiene distintas del servidor, y el peor error de
-        posición en metros.
+    #: Tolerancia por tipo de cable. **El umbral no puede ser uno solo**: la
+    #: posicion viaja en `int16` con escala 100 —1 cm, medido en 0,9995— y
+    #: `fatiga`/`carga` en `float16`, que tiene ~3 decimales. Exigir igualdad
+    #: exacta suspenderia al codigo correcto; exigir 1 cm en todas dejaria pasar
+    #: un `objetivo` equivocado.
+    TOLERANCIA: ClassVar[dict[str, float]] = {
+        "pos": 0.011,
+        "fatiga": 1e-3,
+        "carga": 1e-3,
+        "accion": 0.0,
+        "objetivo": 0.0,
+    }
 
-        **Es el testigo de P1.** El que la primera versión del diseño proponía
-        —contar llamadas a `encode`— lo satisfacía igual un servidor que llama y
-        tira el resultado: medido en seis brazos, 15.000/15.000 encodes y
-        `engine.net` en `sys.modules` en todos, incluido el que manda 0 B al
-        cable con 3.500 divergentes.
+    def divergencia(self, ids_red, columnas) -> tuple[int, float, int, dict]:
+        """Cuantas entidades tiene distintas del servidor, **columna a columna**.
+
+        **Es el testigo de P1, y la revision adversarial midio que comparaba una
+        de cinco.** Solo leia `pos`: un servidor que corrompiera `accion`,
+        `fatiga`, `carga` y `objetivo` —el 80 % del esquema— daba **0 de 52
+        divergencias** y P1 salia SUPERADO, con el peor error de posicion
+        identico al del honesto (0,9903 cm). Reproducido tambien en el regimen
+        normativo: 0 de 814.
+
+        Devuelve `(divergentes, peor error relativo, comparadas, por columna)`.
+        El recuento por columna va porque un total sin desglose no dice **que**
+        se rompio, y porque el sabotaje de P1 es ahora por columna.
         """
+        por_columna = dict.fromkeys(columnas, 0)
+        por_columna["_ausentes"] = 0
         distintas = 0
         peor = 0.0
         ids = np.asarray(ids_red).tolist()
         for i, net in enumerate(ids):
             fila = self.cliente.netids.entity_of(int(net))
             mio = self.filas.get(int(fila), {}) if fila is not None else {}
-            if "pos" not in mio:
+            if not mio:
+                # **Una fila que falta va a su propio cubo, no a las cinco
+                # columnas.** Sumarla en todas era lo que mantenia vivo al
+                # mutante `p1-solo-pos`: reducido el bucle a `pos`, el recuento
+                # por columna seguia dando **50 en las cinco** porque salia de
+                # aqui y no del bucle. Un desglose que se llena solo cuando NO se
+                # compara nada dice «todo roto» sin haber mirado ninguna columna,
+                # que es la firma de un testigo que mide otra cosa.
                 distintas += 1
+                por_columna["_ausentes"] += 1
                 continue
-            error = float(
-                np.abs(np.asarray(mio["pos"], dtype=np.float64) - columnas["pos"][i]).max()
-            )
-            # El umbral es la resolución del cable: la posición viaja en `int16`
-            # con escala 100, o sea 1 cm, medido en 0,9995 cm de error máximo
-            # (48b). Exigir igualdad exacta suspendería al código correcto.
-            if error > 0.01:
-                distintas += 1
-            peor = max(peor, error)
-        return distintas, peor, len(ids)
+            mal = False
+            for nombre, col in columnas.items():
+                if nombre not in mio:
+                    por_columna[nombre] += 1
+                    mal = True
+                    continue
+                error = float(
+                    np.abs(
+                        np.asarray(mio[nombre], dtype=np.float64)
+                        - np.asarray(col[i], dtype=np.float64)
+                    ).max()
+                )
+                if error > self.TOLERANCIA.get(nombre, 0.0):
+                    por_columna[nombre] += 1
+                    mal = True
+                peor = max(peor, error)
+            distintas += mal
+        return distintas, peor, len(ids), por_columna

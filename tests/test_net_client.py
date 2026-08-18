@@ -720,7 +720,10 @@ class TestP6:
 
     #: 40 como en P4: la semianchura del IC a 4 rondas es 0,1539 y a 40 es
     #: 0,0233. Con pocas rondas este criterio no puede arbitrar.
-    RONDAS = 40
+    #: 120 y no 40: la revision midio que la semianchura publicada era 0,0367 y
+    #: el semirango ENTRE corridas 0,1194 --3,25x--, asi que el IC intra-corrida
+    #: no cubria la dispersion real y el veredicto cambiaba 3 de 5 veces.
+    RONDAS = 120
 
     def test_C4_mejora_con_el_emparejamiento_nuevo(self, capsys) -> None:
         """**Los dos escenarios se montan UNA vez, y eso es la mitad del test.**
@@ -811,12 +814,20 @@ class TestP6:
                 f"ningun factor alcanzable lo cierra\n"
                 f"  lo que P6 juzga es si la fase movio el numero: {1 - mejora:+.1%}"
             )
-        if banda[0] < 1.0 < banda[1]:
-            pytest.skip(
-                f"P6 SIN VEREDICTO: el IC90 [{banda[0]:.4f}..{banda[1]:.4f}] cruza "
-                f"1,0. El emparejamiento de U2 mejora el diff aislado y no se "
-                f"distingue en C4, que esta dominado por el interes y el empaquetado."
-            )
+        # **SIN VEREDICTO es un FALLO, no un `skip`.** El §2 del diseno lo
+        # declaro normativo para toda la fase --«todo banco sale con rc != 0 si
+        # no es SUPERADO, incluido SIN VEREDICTO»-- y este criterio lo incumplia
+        # con `pytest.skip`, que da rc = 0. La revision lo midio: SUPERADO
+        # reproducido en **2 de 5** corridas del mismo commit, con el skip
+        # tapando las otras tres.
+        assert not (banda[0] < 1.0 < banda[1]), (
+            f"P6 SIN VEREDICTO: el IC90 [{banda[0]:.4f}..{banda[1]:.4f}] cruza 1,0 "
+            f"con {self.RONDAS} rondas. El emparejamiento de U2 mejora el diff "
+            f"aislado (0,8482x) y **no se distingue en C4**, que esta dominado por "
+            f"el interes y el empaquetado. Con menos rondas que la distancia al "
+            f"umbral, este criterio no puede arbitrar: subir RONDAS o publicar la "
+            f"mediana de K corridas con su dispersion ENTRE corridas."
+        )
         assert mejora < 1.0, (
             f"el emparejamiento nuevo deja C4 en {mejora:.4f}x del anterior "
             f"(IC90 [{banda[0]:.4f}..{banda[1]:.4f}]): U2 no movio el criterio que "

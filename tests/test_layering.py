@@ -240,3 +240,57 @@ class TestLayering:
                     if match != "engine.core.log"
                 )
         assert not violations, f"L0 importa L1 más allá de core.log: {violations}"
+
+
+class TestLosSabotajesNoSonAPI:
+    """**Un sabotaje declarado no puede ser API pública del paquete.**
+
+    La Fase 16 reexportó el interés desde `engine.net` —hacía falta: el juego lo
+    necesita y sin export tenía que importar un submódulo, que el auditor de
+    frontera marca con razón— y se llevó por delante **los dos sabotajes**:
+    `visible_all` (el de C5: mandar el mundo entero a todos) y
+    `visible_blind_at_edge` (el de N7).
+
+    Un juego que llamara a `visible_all` por autocompletado mandaría 1.000.000 de
+    pares en vez de 30.886 —32× medido en C5— **sin que nada fallara**. Viven en
+    `engine.net.interest` a propósito, para que el criterio no pueda reescribir
+    la función que juzga; ponerlos en `__all__` deshacía esa separación.
+    """
+
+    #: Lo que el proyecto declara sabotaje. Se reconoce por el nombre y por su
+    #: docstring, que en los dos casos empieza diciendo qué criterio sabotea.
+    SABOTAJES = ("visible_all", "visible_blind_at_edge", "removed_by_scan")
+
+    def test_ningun_sabotaje_esta_en_un_dunder_all(self) -> None:
+        import importlib
+        import pkgutil
+
+        import engine
+
+        expuestos: list[str] = []
+        for info in pkgutil.walk_packages(engine.__path__, prefix="engine."):
+            if info.name.endswith(".udp"):
+                continue  # L0: no se importa sin querer abrir un socket
+            try:
+                modulo = importlib.import_module(info.name)
+            except Exception:
+                continue
+            expuestos.extend(
+                f"{info.name}.__all__ expone {nombre}"
+                for nombre in getattr(modulo, "__all__", ())
+                if nombre in self.SABOTAJES
+            )
+        assert not expuestos, (
+            "hay sabotajes declarados en la API pública:\n"
+            + "\n".join(expuestos)
+            + "\nUn sabotaje que se puede llamar por autocompletado deja de ser un "
+            "sabotaje y pasa a ser una trampa. Viven en su módulo y se importan "
+            "por su nombre completo."
+        )
+
+    def test_el_control_es_que_lo_LEGITIMO_si_esta(self) -> None:
+        """Sin esto, el test de arriba pasaría con un `__all__` vacío."""
+        from engine.net import __all__ as publico
+
+        assert "visible" in publico, "el interés legítimo tiene que seguir exportado"
+        assert "NORMATIVE_RADIUS" in publico
