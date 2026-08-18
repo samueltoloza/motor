@@ -434,37 +434,146 @@ primera, porque el código estaba arreglado y el test no estaba escrito.
 
 ---
 
-## Fase 16+ — Sin abrir
+## Fase 16 — El lazo, el emparejamiento, el suelo y la deuda de la 12 ✅ (cerrada 2026-08-17 · [informe](fase16-informe.md) · [diseño v2](design/fase16-v2.md) · [panel](design/fase16-v1-panel.md) · [revisión](fase16-revision.md))
+
+**Cuatro frentes de los cinco abiertos, y el quinto no se implementó porque una
+predicción de alcance escrita antes de medir disparó sobre una medida.** Es la
+primera vez en el proyecto que un criterio de alcance decide en vez de
+racionalizarse después: el v2 declaró que si el emparejamiento por tabla no bajaba
+del 0,60 del de ordenación no se abría la escalada a Nivel C; **P4 midió 0,8482**
+y U4 quedó fuera sin discusión.
+
+Se entregaron el **lazo de red de la colonia** (U1: 50 clientes sobre `LocalLink`,
+uno verificador real y 49 espejos), el **emparejamiento por tabla inversa densa**
+(U2), el **suelo de plataforma con trabajo fijo** (U3) y el **expediente que la
+Fase 12 nunca escribió** (P9, `docs/fase12-revision.md`).
+
+**+792 líneas netas de producción contra +2.638 de instrumento** —cociente
+**3,3×**, medido con `git diff --shortstat 95ff8a4 49274b5 -- src games` frente a
+`-- tests benchmarks`—. CI local con `-Hardware`: **1.600 pasan, 1 saltado, 4
+xfail**, EXIT = 0; la 15 cerró con 1.514, así que la 16 añade **86 tests**.
+
+**El testigo de replicación certificaba el 0,72 % del estado.** `divergencia`
+comparaba **una columna de cinco**: un servidor que corrompiera `accion`,
+`fatiga`, `carga` y `objetivo` —el 80 % del esquema— daba **0 divergencias de 52**,
+y **0 de 814** en régimen normativo, con el peor error de posición idéntico al del
+servidor honesto. Hoy recorre `ESQUEMA` entero con tolerancia por tipo de cable y
+acumula tick a tick; el mismo sabotaje da **349 por columna**. Arreglarlo destapó
+dos defectos más: el desglose «por columna» sumaba en las cinco a la vez, y el
+sabotaje de `carga` era **vacío** —nace en `np.zeros` y ponerla a cero no cambiaba
+ni un valor—.
+
+**Las dos puertas de la colonia se habían aflojado 1,7–2,1×.** Los umbrales 15,6 y
+31,2 salían de dividir por un suelo de 0,1925 ms **sin corrida publicada**, cuando
+el denominador real mide 0,33–0,40 ms: presupuesto efectivo **6,21 ms** donde la
+Constitución §4 dice 3,0. Y el suelo del 55 no era un suelo —se recalibraba contra
+la mediana del frame hasta valer lo que el frame, `suelo_iteraciones` de 12 a
+**753..1594** entre corridas del mismo commit—. Hoy el bloque hace trabajo fijo y
+declarado (`SUELO_MUESTRA` × `SUELO_ITERACIONES` × 2 = **720.000 flops**, identidad
+comprobada en el CI) y separa **11,39×** donde el suelo-espejo separaba 1,02×; las
+puertas son **conjunción** de cociente y de presupuesto efectivo ≤ el absoluto
+del §4.
+
+**El registro de puertas por absoluto (P8) se colaba por cinco vías distintas**,
+todas con EXIT = 0, y el barrido AST encontró **46 ficheros fuera de los 12**
+publicando veredicto con otra palabra. El indulto es hoy por la pareja
+**(fichero, constante)** comprobada por AST contra el código, y el nombre de una
+puerta registrada solo puede vivir en su fichero — que es lo que cerró el caso que
+ampliar carpetas no arreglaba: `examples/ecs_cubes.py` publicaba la clave
+`partida_ecs_3ms` sin imprimir ninguna palabra de veredicto.
+
+**Y un banco de esta fase destapó lo que ninguno de los cinco frentes buscaba: el
+subsistema de delta no produce ni un delta en la colonia.** `deltas = 0`, **251 de
+301** encodes caen al fallback de foto completa, y por eso el criterio de bytes de
+P1 **no podía fallar** —el fallback acota `bytes_delta <= bytes_foto` por
+construcción: rango dinámico completo del criterio, **0,14 %**—. No invalida el
+subsistema; invalida la afirmación de que la colonia lo ejercita.
+
+**La campaña de mutantes que el §2 del propio v2 declaró obligatoria no existía.**
+Creada (`benchmarks/m59_mutantes.py`): **7 mutantes muertos de 7, 2 controles
+vivos, EXIT = 0**. Llegar ahí exigió arreglar **cuatro defectos del arnés**, y tres
+se leían como cobertura — entre ellos que `games` no vive en `src` y el mutante
+editaba una copia que nunca se importaba, y que `git worktree add HEAD` saca el
+último commit y no el árbol de trabajo (**tercera vez** que esa trampa cobra).
+
+Panel de seis jueces sobre el diseño: **57 hallazgos, 25 bloqueantes**, y de 12
+que pasaron por refutador **sobrevivieron 10** — derribó la hipótesis central del
+v1 y le retiró el derecho a bajar a Nivel C. Revisión adversarial: **76 hallazgos,
+76 con número ejecutado**, uno tumbado por el refutador, **siete gravedades movidas
+y las siete a la baja**; los 13 bloqueantes se arreglaron antes del informe.
+**16 de 33 hallazgos corruptores o graves no pasaron por refutador** y su gravedad
+no está arbitrada.
+
+**Deuda declarada, sin maquillar:** `_inverse_table` crece con la **edad de la
+sesión** —8,00 MB por codificador a NetId 1.000.000, 800 MB a 100.000.000— y los
+**cuatro bancos de U2 congelan el conjunto de entidades**, así que ninguno podía
+verlo; el suelo volvió a 12 iteraciones fijas, un listón 195,6× más corto que el
+frame; el delta sin deltas; y `PRESUPUESTO_MS` con salida «enmienda» esperando
+decisión de dirección.
+
+---
+
+## Fase 17+ — Sin abrir
 
 Lo que la deuda acumulada pide, por orden de peso:
 
-1. **Cablear el 56 en producción, o declararlo prototipo de banco.**
-   `DeltaEncoder(` = 0 en `src/` y `games/`; `engine.net` no aparece en
-   `sys.modules` tras 630 frames de colonia. El 59-60 % que el 56 dice haber
-   quitado **no está quitado en el producto** — es la forma de NET-2 un piso más
-   abajo. Y con productor, el contrato «marcar **antes** de serializar» pasa de
-   inofensivo a corruptor: 300 filas mutadas tarde dan 200 divergentes
-   permanentes.
-2. **El trabajo por par cliente-entidad, ahora con el descarte algorítmico
-   medido.** Es el muro: 73 % del coste. Agrupar llamadas se probó dos veces y no
-   compra —0,88× contra una puerta de 0,25—. Lo que queda es la escalada de la
-   Constitución §3: vectorizar el eje que no colapsa, y si no, Cython/mypyc antes
-   que C, con el camino puro conservado de oráculo.
-3. **`PRESUPUESTO_MS`, la última puerta por absoluto, y es una decisión de
+1. **El delta no produce ni un delta, y ahora hay lazo para verlo.** La Fase 16 le
+   dio a `engine.net` su primer productor fuera de `src/` —`games/colonia/red.py`,
+   50 clientes sobre `LocalLink`— y medido ahí emite **0 deltas**: 251 de 301
+   encodes caen al fallback de foto completa. De ahí cuelgan tres cosas: el
+   criterio de bytes de P1 tiene un rango dinámico del **0,14 %** porque el
+   fallback lo acota por construcción; el 8,84 MB/s de C10 se midió con **B = 1**
+   mientras el §3 declara **B = 18 tick-bases**; y el juego ejecutable
+   (`games/colonia/__main__.py`) **sigue sin importar `engine.net`**, así que el
+   59-60 % que el 56 dice haber quitado no está quitado en el producto. Con
+   productor de verdad, el contrato «marcar **antes** de serializar» pasa de
+   inofensivo a corruptor: 300 filas mutadas tarde dan 200 divergentes permanentes.
+2. **`_inverse_table` crece con la edad de la sesión**, no con lo que el cliente
+   ve: 8,00 MB por codificador a NetId 1.000.000 y **800 MB** a 100.000.000; ×50
+   clientes, 40 GB. Latente en la colonia —el spawn es solo de arranque— e
+   inmediato en cualquier juego con altas, y el codificador es **de motor**.
+   Crecer geométricamente o dimensionar por rango de la base; y **declarar las
+   altas por tick como parámetro normativo del §3**, porque los cuatro bancos de
+   U2 congelan el conjunto de entidades y por eso ninguno podía verlo.
+3. **El trabajo por par cliente-entidad.** Sigue siendo el muro: **73 %** del
+   coste, y ya son **tres** rediseños algorítmicos medidos sin que ninguno pague
+   el peldaño —lote **0,88×** contra 0,25, marcado **0,6640×** contra 0,60, tabla
+   inversa densa **0,8482×** contra 0,60—. **El derecho a la escalada de la
+   Constitución §2 (Nivel C) sigue sin ganarse**: lo que queda por descartar es
+   vectorizar el eje que no colapsa, y si no, Cython o mypyc antes que C, con el
+   camino puro conservado de oráculo. (La cita correcta es §2 «frontera nativa»;
+   §3 es «runtime normativo», y este documento la tenía cambiada.)
+4. **`PRESUPUESTO_MS`, la última puerta por absoluto, y es una decisión de
    dirección**: ejecutada da **N = 4.000** contra los ~5.000 que declara la
    Constitución §4. A 5.000 el p50 es 3,0922 ms contra 3,0 — falla por 0,0922
    con un ruido nulo de 0,7415, **8,0× el margen**. Lo que hay que corregir es
    el número del documento fundacional. Las otras tres se cerraron en la Fase 16;
-   el barrido ampliado destapó **dos nuevas** (`s9_texturas`, `s10_materiales`).
-4. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14. Sus 17
+   el barrido ampliado destapó **dos nuevas** (`s9_texturas`, `s10_materiales`,
+   ambas contra 1.000 ms) sin salida decidida.
+5. **El suelo de plataforma volvió a ser un listón corto.** La Fase 16 le quitó el
+   defecto de espejo —ya no persigue al frame— y le puso el contrario: 12
+   iteraciones fijas, `suelo_p50` **0,1848 ms** contra un frame de 36,14 ms
+   (**195,6×**), con la cola relativa **empeorando** (`p99/p50` de 1,90 a 3,25).
+   Fijarlo a una ventana del orden del frame normativo —los 3,0 ms del §4— queda
+   pendiente.
+6. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14. Sus 17
    hallazgos de revisión **ya tienen expediente** (`docs/fase12-revision.md`,
    Fase 16).
-5. **El atacante on-path y la cookie sin estado.** Lo primero exige cifrar el
+7. **El atacante on-path y la cookie sin estado.** Lo primero exige cifrar el
    canal; lo segundo, `HMAC(secreto, source, época)` para que una inundación
    desde muchas direcciones no gaste memoria hasta `max_sessions`.
-6. Lo que quedaba del catálogo: UI, post-proceso, visual scripting, editor (que
-   llega **después** de que el runtime demuestre su presupuesto: un editor sobre
-   un runtime sin validar es el modo de muerte clásico).
+8. Lo que quedaba del catálogo, y el panel de la Fase 16 le puso número a dos
+   piezas antes de dejarlas fuera: **`Ui` compila en cuadrático** —200 widgets
+   **35,084 ms**, más de dos frames; 1.000 widgets **769 ms**—, que hay que
+   arreglar **antes** de añadirle foco o navegación; y el criterio de bloom tal
+   como se planteó es **inescribible**, porque un bloom de mips desvía **21,35 %**
+   del mejor gaussiano posible cuando el C8 del que se copió da 0,0594 % con
+   puerta de 0,5 %. Detrás van visual scripting y editor (que llega **después** de
+   que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar
+   es el modo de muerte clásico).
+9. **Los hallazgos duros sin arbitrar.** De la Fase 16, **16 de 33** corruptores o
+   graves no pasaron por refutador; la 15 dejó 25 de 43 y la 14, 10 por recorte
+   declarado. No están cerrados: están **sin medir**.
 
 Cada subsistema abre con su propio ADR y cierra con benchmarks contra los presupuestos de la Constitución.
 
