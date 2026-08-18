@@ -49,13 +49,13 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 |---|---|
 | **Motor** (`src/engine`, Python) | **31.746 líneas** |
 | **Nivel C** (`src/engine/native/*.c`) | **664 líneas** |
-| **Tests** | **34.410 líneas** · 73 ficheros · 1.600 tests |
-| **Bancos** (`benchmarks/`) | **13.019 líneas** · 51 ficheros |
+| **Tests** | **34.418 líneas** · 73 ficheros · 1.600 tests |
+| **Bancos** (`benchmarks/`) | **13.029 líneas** · 51 ficheros |
 | **Juegos** (`games/`) | **4.373 líneas** |
-| **Documentación** (`docs/`) | **23.327 líneas** · 84 ficheros |
+| **Documentación** (`docs/`) | **23.333 líneas** · 84 ficheros |
 
 La proporción que importa, y **sigue separándose**: hay **más líneas de test y
-banco (47.429) que de motor y juego (36.119)**. En la Fase 11 estaban casi
+banco (47.447) que de motor y juego (36.119)**. En la Fase 11 estaban casi
 empatadas (30.186 contra 27.845), en la 13 el instrumento pesaba un 15 % más, en
 la 14 un 23 %, en la 15 un 27 %, y hoy un **31 %**.
 
@@ -602,7 +602,7 @@ criterios que la fase publica, **cinco no separan**—:
 | 17 | **El contrato del 56 exige orden de fase** —«marcar antes de serializar»— sin escribir ni comprobar: 300 filas mutadas tarde dan **200 divergentes permanentes**. Inofensivo hasta que haya productor; corruptor en cuanto lo haya | Fase 15 |
 | 18 | **`modified` desalineado por ORDEN pasa mudo**: el 66,5 % del conjunto enviado sale erróneo sin excepción ni contador. (Por tamaño sí revienta) | Fase 15 |
 | 19 | **N2b no caza su corruptor**: el mutante que hace que `encode` ignore `modified` en silencio pasa la batería entera (medido sobre los 1.514 de entonces) | Fase 15 |
-| 20 | **Las cuatro puertas por absoluto**, resueltas salvo una: `partida_ecs_3ms` y `python_total_6ms` son hoy **conjunción** de cociente sobre suelo fijo Y presupuesto efectivo ≤ §4; `TICK_MS` retirada a informativa. Queda **`PRESUPUESTO_MS` con salida «enmienda»**: ejecutada da N = 4.000 contra los ~5.000 que declara la Constitución §4, y lo que hay que corregir es el número del documento. Y el barrido ampliado destapó **dos más** (`s9_texturas` y `s10_materiales`, ambas contra 1.000 ms), sin salida decidida | Fase 12/15/16 |
+| 20 | **Las cuatro puertas por absoluto**, resueltas salvo una: `partida_ecs_3ms` y `python_total_6ms` son hoy **conjunción** de cociente sobre suelo fijo Y presupuesto efectivo ≤ §4; `TICK_MS` retirada a informativa. Queda **`PRESUPUESTO_MS`**, y su salida ya no es enmendar el §4: **la dirección decidió el 2026-08-18 retirar el absoluto** y convertirla en conjunción como las otras dos —el «~5.000» del §4 está acotado por escrito a lógica en bucle de Python puro, y el techo global ya se enmendó a ≥ 32.000 medido en la Fase 11—. **Sin implementar**: el banco sigue comparando 3,0 ms y el registro sigue diciendo `enmienda`, que es el estado del código, no el de la decisión. Y el barrido ampliado destapó **dos más** (`s9_texturas` y `s10_materiales`, ambas contra 1.000 ms), sin salida decidida | Fase 12/15/16 |
 | 21 | **C14 publica 5,20×, que no reproduce** (5 corridas: 4,09..4,28), y su banda por ronda cruza el umbral 2,0: por la regla que la propia Fase 15 impone a N2a quedaría sin veredicto | Fase 15 |
 | 22 | **La foto completa de 20.000 entidades NO cabe**: el tope real es 255 × 1.170 = **298.350 B ≈ 17.545 entidades**, y no cabía tampoco antes del 58 | Fase 13/15 |
 | 23 | **`sim_p50` de la Fase 15 no es comparable** con el de las anteriores por el bloque de suelo intercalado. Si contamina el frame que mide quedó **SIN VEREDICTO**: 0,9650 [0,6297..1,2983] | Fase 15 |

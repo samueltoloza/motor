@@ -51,6 +51,16 @@ PRESUPUESTO_MS = 3.0
 #: Sigue siendo un absoluto de tiempo, y su salida declarada en
 #: `tests/test_publicabilidad.ABSOLUTOS_HEREDADOS` es **enmienda**: ejecutada da
 #: N = 4.000 y la Constitucion §4 declara ~5.000.
+#:
+#: **La direccion decidio el 2026-08-18 que la enmienda no se hace**, y por que:
+#: ese ~5.000 esta acotado por escrito a *logica por-entidad en bucle de Python
+#: puro* —que no es lo que la colonia ejecuta— y el techo global del §4 ya se
+#: enmendo a >=32.000 medido en la Fase 11. Lo que se retira es **el absoluto de
+#: esta puerta**: pasa a conjuncion de cociente sobre el suelo fijo Y presupuesto
+#: efectivo <= §4, igual que `partida_ecs_3ms` y `python_total_6ms`. Hasta que
+#: eso este escrito, este banco sigue comparando 3,0 ms absolutos y su entrada del
+#: registro sigue diciendo `enmienda`, que es el estado del codigo y no el de la
+#: decision.
 PUERTAS = {
     "PRESUPUESTO_MS": {
         "magnitud": "tiempo",

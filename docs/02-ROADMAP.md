@@ -543,13 +543,19 @@ Lo que la deuda acumulada pide, por orden de peso:
    vectorizar el eje que no colapsa, y si no, Cython o mypyc antes que C, con el
    camino puro conservado de oráculo. (La cita correcta es §2 «frontera nativa»;
    §3 es «runtime normativo», y este documento la tenía cambiada.)
-4. **`PRESUPUESTO_MS`, la última puerta por absoluto, y es una decisión de
-   dirección**: ejecutada da **N = 4.000** contra los ~5.000 que declara la
-   Constitución §4. A 5.000 el p50 es 3,0922 ms contra 3,0 — falla por 0,0922
-   con un ruido nulo de 0,7415, **8,0× el margen**. Lo que hay que corregir es
-   el número del documento fundacional. Las otras tres se cerraron en la Fase 16;
-   el barrido ampliado destapó **dos nuevas** (`s9_texturas`, `s10_materiales`,
-   ambas contra 1.000 ms) sin salida decidida.
+4. **`PRESUPUESTO_MS`: la dirección decidió el 2026-08-18, y la decisión es
+   retirar el absoluto — no enmendar la Constitución.** La Fase 16 dejó escrito
+   que lo que había que corregir era el «~5.000» del §4, y eso era falso por dos
+   vías comprobables en el propio documento: ese ~5.000 está acotado **por
+   escrito** a «lógica por-entidad en bucle de Python puro» —que no es lo que la
+   colonia ejecuta— y el techo global del §4 ya se enmendó a **≥ 32.000 medido**
+   en la Fase 11, ratificado al abrir la 13. Así que la puerta pasa a
+   **conjunción de cociente sobre el suelo fijo Y presupuesto efectivo ≤ §4**,
+   igual que `partida_ecs_3ms` y `python_total_6ms`. **No está implementado**: el
+   banco sigue comparando 3,0 ms absolutos y su entrada del registro sigue
+   diciendo `enmienda`, que describe el código de hoy y no la decisión. Con él van
+   las **dos puertas nuevas** que el barrido ampliado destapó (`s9_texturas`,
+   `s10_materiales`, ambas contra 1.000 ms), todavía sin salida decidida.
 5. **El suelo de plataforma volvió a ser un listón corto.** La Fase 16 le quitó el
    defecto de espejo —ya no persigue al frame— y le puso el contrario: 12
    iteraciones fijas, `suelo_p50` **0,1848 ms** contra un frame de 36,14 ms

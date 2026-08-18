@@ -117,8 +117,16 @@ ABSOLUTOS_HEREDADOS = {
         "nota": (
             "la puerta EJECUTADA da N = 4.000 y la Constitucion §4 declara ~5.000: "
             "a 5.000 el p50 es 3,0922 ms contra 3,0, falla por 0,0922 con un ruido "
-            "nulo de 0,7415 (8,0x el margen). Lo que se decide es el numero de la "
-            "Constitucion, no el de la puerta"
+            "nulo de 0,7415 (8,0x el margen). DIRECCION 2026-08-18: la enmienda "
+            "NO se hace. El ~5.000 del §4 esta acotado por escrito a logica "
+            "por-entidad en bucle de Python puro, que no es lo que la colonia "
+            "ejecuta; y el techo global del §4 ya se enmendo a >=32.000 medido en "
+            "la Fase 11. La salida decidida es RETIRAR EL ABSOLUTO y convertir la "
+            "puerta en conjuncion de cociente sobre el suelo fijo Y presupuesto "
+            "efectivo <= §4, como las otras dos. `salida` sigue diciendo "
+            "'enmienda' porque describe EL CODIGO DE HOY, no la decision: hasta "
+            "que la conversion este escrita, esta puerta sigue comparando 3,0 ms "
+            "absolutos. Frente decidido para la Fase 17"
         ),
     },
     "TICK_MS": {
