@@ -44,3 +44,7 @@ src/engine/native/*.pdb
 # fuente (docs/manual/manual.html) sí va en git, el binario no. Se genera con
 # .
 docs/manual/*.pdf
+
+# graphify — grafo de conocimiento derivado, se regenera con /graphify
+graphify-out/
+.graphify_*
