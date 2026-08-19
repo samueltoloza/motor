@@ -88,31 +88,39 @@ LOS_CUATRO_DE_LA_F15 = frozenset(
 #: Y el `assert len(...) == 4` de entonces **castigaba la honestidad**: declarar
 #: una quinta puerta rompía el CI, así que lo barato era no declararla.
 #:
-#: Hoy: `salida` dice qué se decidió —`cociente`, `retirada` o `enmienda`—, y
-#: `constante` y `fichero` se comprueban **por AST contra el código**, así que
-#: una entrada no puede describir algo que no existe.
+#: Hoy: `salida` dice qué se decidió —`cociente`, `retirada`, `enmienda` o
+#: `ratificada`—, y `constante` y `fichero` se comprueban **por AST contra el
+#: código**, así que una entrada no puede describir algo que no existe.
+#:
+#: **`ratificada` entra en la Fase 17 (P7)** y es la que faltaba: un absoluto que
+#: se queda **porque el umbral ES el requisito**, no un presupuesto de máquina.
+#: Las dos puertas que la usan comparan la recarga en caliente contra **1 s**, que
+#: es percepción humana: dividirlo por un suelo de plataforma no significaría
+#: nada. Para no ser un indulto, exige un campo `margen` con **la medida y su
+#: dispersión**, porque la regla 8 sigue aplicando: un absoluto que cae dentro de
+#: la banda de dispersión no arbitra, valga lo que valga su motivo.
 ABSOLUTOS_HEREDADOS = {
     "partida_ecs_3ms": {
         "fichero": "games/colonia/__main__.py",
         "constante": "PARTIDA_ECS_SOBRE_SUELO",
         "salida": "cociente",
-        "denominador": "el suelo fijo de 720.000 flops, intercalado con el frame",
+        "denominador": "el suelo fijo de 5.760.000 flops, intercalado con el frame",
         "fase": 16,
-        "nota": "3,0 ms del presupuesto / 0,1925 ms del suelo medido = 15,6x",
+        "nota": "3,0 / 0,9882 ms del suelo medido in situ = 3,04x (rederivado en la Fase 17, 62)",
     },
     "python_total_6ms": {
         "fichero": "games/colonia/__main__.py",
         "constante": "PYTHON_TOTAL_SOBRE_SUELO",
         "salida": "cociente",
-        "denominador": "el suelo fijo de 720.000 flops, intercalado con el frame",
+        "denominador": "el suelo fijo de 5.760.000 flops, intercalado con el frame",
         "fase": 16,
-        "nota": "6,0 ms / 0,1925 ms = 31,2x",
+        "nota": "6,0 / 0,9882 = 6,07x (rederivado en la Fase 17, subsistema 62)",
     },
     "PRESUPUESTO_MS": {
         "fichero": "benchmarks/s13_cierre.py",
         "constante": "PRESUPUESTO_MS",
         "salida": "cociente",
-        "denominador": "el suelo intercalado de la colonia (bloque fijo de 720.000 flops)",
+        "denominador": "el suelo intercalado de la colonia (bloque fijo de 5.760.000 flops)",
         "fase": 17,
         "nota": (
             "RESUELTA en la Fase 17 (subsistema 61). La puerta EJECUTADA daba "
@@ -121,9 +129,10 @@ ABSOLUTOS_HEREDADOS = {
             "hace --ese ~5.000 esta acotado por escrito a logica por-entidad en "
             "bucle de Python puro, y el techo global ya se enmendo a >=32.000 en "
             "la Fase 11-- y que lo que se retira es el absoluto. Hoy la decision "
-            "es `s13_cierre.cumple()`: cociente <= 15,6 Y presupuesto efectivo "
-            "<= 3,0 ms. El panel de la Fase 17 midio que `veredicto()` leia el "
-            "suelo 0 veces y que la regla estaba TRIPLICADA (main, veredicto y "
+            "es `s13_cierre.cumple()`: cociente <= 3,04 Y el suelo medido sin "
+            "irse mas de 1,40x del de referencia. El panel de la Fase 17 midio "
+            "que `veredicto()` leia el suelo 0 veces y que la regla estaba "
+            "TRIPLICADA (main, veredicto y "
             "tests/test_slice._punto con su propio 3.0); hoy vive en una sola "
             "funcion embarcada que las tres llaman"
         ),
@@ -139,22 +148,40 @@ ABSOLUTOS_HEREDADOS = {
     "s9_texturas/UMBRAL_CADENA_MS": {
         "fichero": "benchmarks/s9_texturas.py",
         "constante": "UMBRAL_CADENA_MS",
-        "salida": "descubierta",
+        "salida": "ratificada",
         "denominador": None,
-        "fase": 16,
+        "fase": 17,
+        "margen": (
+            "medido 2026-08-18 a 512^2: cadena TGA 10,94 ms y PNG 420,42 contra "
+            "1.000. Margen 91x por TGA y 2,4x por PNG. **Extrapolado a 2048^2, el "
+            "camino PNG INCUMPLE: 6.726,7 ms, 6,7x por encima**, y el TGA cumple "
+            "con 175,1"
+        ),
         "nota": (
-            "cadena de texturas contra 1.000 ms. La destapo ampliar el barrido a "
-            "«CUMPLE»: cambiando UNA palabra el descubrimiento pasaba de verla a "
-            "no verla. Sin salida decidida todavia"
+            "El umbral ES el requisito --recarga en caliente perceptible como "
+            "instantanea-- y no un presupuesto de maquina: dividirlo por el suelo "
+            "de plataforma no significaria nada. Se ratifica el absoluto y se "
+            "publica el margen. Y decidir la salida destapo deuda que la puerta "
+            "tapaba: el camino PNG no cumple a resolucion de produccion"
         ),
     },
     "s10_materiales/UMBRAL_CADENA_MS": {
         "fichero": "benchmarks/s10_materiales.py",
         "constante": "UMBRAL_CADENA_MS",
-        "salida": "descubierta",
+        "salida": "ratificada",
         "denominador": None,
-        "fase": 16,
-        "nota": "cadena de materiales contra 1 s. Misma via que la de s9",
+        "fase": 17,
+        "margen": (
+            "medido 2026-08-18 a 512^2, n=15: recarga TGA p50 18,2 / p90 37,2 / "
+            "max 48,1 ms; PNG p50 14,4 / p90 348,0 / max 436,4. Contra 1.000 ms, "
+            "el margen sobre la PEOR corrida es 2,3x (PNG) y 20,8x (TGA). "
+            "Extrapolado a 2048^2: 291,2 y 230,4 ms"
+        ),
+        "nota": (
+            "Misma via que la de s9 y misma decision: el umbral es percepcion "
+            "humana. El margen del camino PNG --2,3x sobre su maximo-- es el que "
+            "hay que vigilar, porque su dispersion p50->max es de 30x"
+        ),
     },
 }
 
@@ -164,13 +191,16 @@ SALIDAS_MINIMAS = 2
 #: **Cuantos bancos publican veredicto hoy.** Congelado a proposito: ver
 #: `test_el_descubrimiento_encuentra_algo`.
 #:
-#: 15 -> 16 en la Fase 17: entra `benchmarks/m63_mutantes.py`, y entra por la
-#: misma razon que `m59` -- sus mutantes nombran los tests que los matan, y uno
-#: de esos nombres lleva la palabra dentro de un literal. Declara sus `PUERTAS`
-#: en vez de ensenarle al descubridor a saltarse ficheros, que es lo que la Fase
-#: 16 dejo escrito: un descubridor con excepciones es un descubridor con
-#: agujeros.
-BANCOS_ESPERADOS = 16
+#: 15 -> 17 en la Fase 17. Entran dos, y por razones distintas:
+#:
+#: - `benchmarks/m63_mutantes.py`, por la misma via que `m59`: sus mutantes
+#:   nombran los tests que los matan, y uno de esos nombres lleva la palabra
+#:   dentro de un literal. Declara sus `PUERTAS` en vez de ensenarle al
+#:   descubridor a saltarse ficheros -- un descubridor con excepciones es un
+#:   descubridor con agujeros.
+#: - `benchmarks/s17_suelo.py`, que es un banco de verdad: mide P4 y P5 del
+#:   subsistema 62 y publica veredicto con rc != 0 si no aprueba.
+BANCOS_ESPERADOS = 17
 
 
 def _emite_veredicto(ruta: pathlib.Path) -> bool:
@@ -351,6 +381,7 @@ class TestN1:
             "retirada",
             "enmienda",
             "descubierta",
+            "ratificada",
         ), entrada["salida"]
         ruta = RAIZ / entrada["fichero"]
         assert ruta.is_file(), f"{entrada['fichero']} no existe"
@@ -374,6 +405,14 @@ class TestN1:
         if entrada["salida"] == "cociente":
             assert entrada["denominador"], (
                 f"{clave} se declara resuelta por cociente y no dice contra qué"
+            )
+        if entrada["salida"] == "ratificada":
+            # **La carga de prueba de un absoluto que se queda.** Sin esto,
+            # `ratificada` sería la palabra con la que cualquier puerta por
+            # absoluto se indulta a sí misma.
+            assert entrada.get("margen"), (
+                f"{clave} ratifica un absoluto y no publica su margen medido: es "
+                f"exactamente el indulto que el registro existe para impedir"
             )
 
     def test_el_veredicto_es_CUANTAS_salieron(self, capsys) -> None:
@@ -512,18 +551,6 @@ class TestP7Suelo:
             "frame, que era el defecto: no puede volver"
         )
 
-    #: Banda declarada del presupuesto efectivo de `partida_ecs_3ms`, en ms, y de
-    #: dónde sale: **medido hoy, 1,2215 ms** con la máquina en reposo (suelo
-    #: embarcado 0,0783 ms, o sea 2,46× más rápido que el 0,1925 de referencia con
-    #: el que se derivó el 15,6). El panel midió el mismo suelo entre 0,12 y 0,40
-    #: ms según carga, lo que pone el efectivo entre 1,9 y 6,3.
-    #:
-    #: La banda tolera ~3× hacia abajo y ~6,5× hacia arriba **a propósito**: no
-    #: vigila ruido, vigila saltos de orden de magnitud. Con las 96 iteraciones
-    #: que el subsistema 62 va a aterrizar, el efectivo se va a ~9,8 ms y este
-    #: test falla — que es exactamente para lo que existe.
-    BANDA_EFECTIVO_MS = (0.4, 8.0)
-
     def test_la_receta_del_umbral_por_cociente_es_la_declarada(self) -> None:
         """**P2, mitad determinista.** `15,6 = 3,0 / 0,1925` y `31,2 = 6,0 / 0,1925`.
 
@@ -542,49 +569,34 @@ class TestP7Suelo:
                 f"({absoluto} / {c.SUELO_DE_REFERENCIA_MS}) da {esperado:.4f}×"
             )
 
-    def test_ninguna_puerta_se_cierra_en_SILENCIO(self, capsys) -> None:
+    def test_ninguna_puerta_se_cierra_en_SILENCIO(self) -> None:
         """**P2 (Fase 17), el trinquete.** Es el contra-número del panel.
 
         Medido allí: *aterrizar un suelo nuevo sin rederivar `K` pasa la batería
-        entera con `rc = 0`*. Subir `SUELO_ITERACIONES` de 12 a 96 —que es lo que
-        el subsistema 62 va a hacer para que el suelo mida en la ventana del
-        frame— multiplica el presupuesto efectivo por ~5 y **cierra las dos
-        puertas de la colonia sin que nada avise**: el CI seguiría verde mientras
-        el motor se queda sin puerta.
+        entera con `rc = 0`*. El subsistema 62 subió el trabajo del bloque ×8 para
+        que el suelo midiera en la ventana del frame; sin rederivar, el
+        presupuesto efectivo pasaba de 1,31 a 15,10 ms con las dos puertas
+        cerradas y **nada fallaba**.
 
-        Este test mide el suelo **embarcado** —el mismo bloque que la corrida
-        real— y exige que el presupuesto efectivo siga en su banda declarada. No
-        vigila que las puertas salgan True: vigila que **nadie las mueva de sitio
-        sin escribirlo**.
+        **Es determinista a propósito.** La primera versión medía el bloque aquí
+        dentro y comparaba contra una banda derivada de corridas de la colonia:
+        dos instrumentos distintos. Ejecutado, el mismo commit daba 1,31 ms desde
+        el juego y 10,61 desde pytest — el test habría fallado por la diferencia
+        de instrumento y no por un defecto. La parte medida vive en
+        `benchmarks/s17_suelo.py`, con el instrumento de la puerta.
 
-        Estado térmico: se declara porque el test lo depende. Es la mediana de 30
-        bloques, y la banda tolera 4× de deriva; si esto falla de forma
-        intermitente en una máquina cargada, la respuesta NO es ensanchar la
-        banda hasta que pase.
+        Lo que se comprueba aquí es la cadena de constantes: **el trabajo declarado
+        fija el suelo de referencia, y el suelo de referencia fija los umbrales**.
+        Romper un eslabón sin tocar los otros rompe el CI.
         """
         c = self._colonia()
-        bloque, _iters, _ok = c.calibrar_bloque(0.0)
-        suelo = statistics.median([bloque(c.SUELO_ITERACIONES) for _ in range(30)])
-        efectivo_ecs = c.PARTIDA_ECS_SOBRE_SUELO * suelo
-        efectivo_total = c.PYTHON_TOTAL_SOBRE_SUELO * suelo
-        lo, hi = self.BANDA_EFECTIVO_MS
-        with capsys.disabled():
-            print(
-                f"\nP2 - el trinquete del presupuesto efectivo:"
-                f"\n  suelo embarcado ({c.SUELO_ITERACIONES} iters, {c.SUELO_FLOPS:,} flops): "
-                f"{suelo:.4f} ms"
-                f"\n  efectivo partida_ecs_3ms:  {efectivo_ecs:7.4f} ms"
-                f"  (§4: {c.PARTIDA_ECS_MS})"
-                f"\n  efectivo python_total_6ms: {efectivo_total:7.4f} ms"
-                f"  (§4: {c.PYTHON_TOTAL_MS})"
-                f"\n  banda declarada: [{lo} .. {hi}] ms"
-            )
-        assert lo <= efectivo_ecs <= hi, (
-            f"el presupuesto efectivo de `partida_ecs_3ms` es {efectivo_ecs:.4f} ms y la "
-            f"banda declarada es [{lo}..{hi}]. Si el suelo ha subido a propósito "
-            f"—subsistema 62— hay que REDERIVAR `PARTIDA_ECS_SOBRE_SUELO` con su receta "
-            f"({c.PARTIDA_ECS_MS} / suelo) y declarar la banda nueva. Lo que este test "
-            f"impide es que las puertas se cierren sin que nadie lo escriba"
+        esperado = c.SUELO_MS_POR_MFLOP * c.SUELO_FLOPS / 1e6
+        assert abs(c.SUELO_DE_REFERENCIA_MS - esperado) / esperado < 0.01, (
+            f"el bloque declara {c.SUELO_FLOPS:,} flops, que a "
+            f"{c.SUELO_MS_POR_MFLOP} ms/Mflop son {esperado:.4f} ms, y el suelo de "
+            f"referencia dice {c.SUELO_DE_REFERENCIA_MS}. Si el trabajo ha subido a "
+            f"propósito hay que rederivar el suelo Y con él los dos umbrales, o las "
+            f"puertas se cierran sin que nadie lo escriba"
         )
 
     def test_el_suelo_NO_persigue_a_lo_que_mide(self, capsys) -> None:
@@ -691,25 +703,109 @@ class TestP7Embarcado:
         )
         assert d["suelo_flops_por_muestra"] == c.SUELO_ITERACIONES * 2 * 30_000
 
-    def test_el_presupuesto_efectivo_no_puede_pasar_del_absoluto(self) -> None:
+    def test_la_puerta_se_cierra_si_el_SUELO_DERIVA(self) -> None:
         """**La guarda que impide que el cociente afloje la Constitución.**
 
-        Los umbrales por cociente salieron de dividir 3,0 y 6,0 ms por un suelo
-        de 0,1925 ms **sin corrida publicada**; el suelo real mide 0,33–0,40, o
-        sea que el presupuesto efectivo era 6,21 ms donde el §4 dice 3,0.
+        Los umbrales por cociente de la Fase 16 salieron de dividir 3,0 y 6,0 ms
+        por un suelo de 0,1925 ms **sin corrida publicada**; el suelo real medía
+        0,33–0,40, o sea que el presupuesto efectivo era 6,21 ms donde el §4 dice
+        3,0. El cociente **solo** no puede ver eso: es invariante a la deriva.
+
+        Este test lo ejerce en vez de leerlo. La versión de la Fase 16 comprobaba
+        que la guarda existía **buscando dos cadenas en el texto fuente**, que es
+        la regla 20: un test que lee el fuente no detecta comportamiento. Medido
+        en esta fase: con la guarda quitada, el caso de abajo aprueba.
         """
         c = self._colonia()
-        # Con el suelo que la revisión midió, el cociente NO puede aprobar.
-        suelo_medido = 0.40
-        assert c.PARTIDA_ECS_SOBRE_SUELO * suelo_medido > c.PARTIDA_ECS_MS, (
-            "con el suelo que la revisión midió, el umbral por cociente sigue "
-            "dando un presupuesto efectivo por debajo del absoluto: la guarda no "
-            "hace falta y el escenario del test no vale"
+        ref = c.SUELO_DE_REFERENCIA_MS
+        # Un motor que cumple el cociente con holgura, medido contra el suelo de
+        # referencia: 0,6 contra un umbral de 3,39.
+        sano, cociente_sano, deriva_sana = c.puerta_sobre_suelo(
+            0.6 * ref, ref, c.PARTIDA_ECS_SOBRE_SUELO
         )
-        # Y la guarda existe en el código que publica el booleano.
-        fuente = (RAIZ / "games/colonia/__main__.py").read_text(encoding="utf-8")
-        assert "PARTIDA_ECS_SOBRE_SUELO * statistics.median(suelo_intercalado)" in fuente
-        assert "<= PARTIDA_ECS_MS" in fuente
+        assert sano is True and deriva_sana <= c.SUELO_DERIVA_MAXIMA
+
+        # El MISMO motor con el suelo derivado 1,8x --la magnitud que la revisión
+        # de la Fase 16 midió--. El cociente no se entera: es idéntico.
+        derivado, cociente_derivado, deriva = c.puerta_sobre_suelo(
+            0.6 * ref * 1.8, ref * 1.8, c.PARTIDA_ECS_SOBRE_SUELO
+        )
+        assert cociente_derivado == cociente_sano, (
+            "el cociente tiene que ser invariante a la deriva del suelo: si cambia, "
+            "el escenario no está midiendo lo que dice"
+        )
+        assert deriva > c.SUELO_DERIVA_MAXIMA
+        assert derivado is False, (
+            f"con el suelo derivado {deriva}x la puerta sigue aprobando: el segundo "
+            f"brazo no está haciendo nada y el cociente solo no puede verlo"
+        )
+
+    def test_la_tolerancia_de_deriva_no_tapa_la_deriva_que_la_F16_midio(self) -> None:
+        """La tolerancia es para el ruido del suelo, no para su deriva.
+
+        Sale de la dispersión medida del propio suelo in situ (max/p50 = 1,370) y
+        tiene que dejar pasar eso **sin** dejar pasar el 1,7–2,1x que la Fase 16
+        encontró. Si alguien la sube hasta tragarse ese caso, este test cae.
+        """
+        c = self._colonia()
+        assert c.SUELO_DERIVA_MAXIMA >= 1.370, (
+            "la tolerancia no cubre ni la dispersión medida del suelo: la puerta "
+            "suspenderá sobre código idéntico"
+        )
+        assert c.SUELO_DERIVA_MAXIMA < 1.7, (
+            f"tolerancia {c.SUELO_DERIVA_MAXIMA}x: se traga la deriva de 1,7-2,1x que "
+            f"la revisión de la Fase 16 midió, que es justo lo que la guarda existe "
+            f"para cazar"
+        )
+
+
+class TestP6Correccion:
+    """El detector de `p6-sin-control-nulo` (Fase 17, subsistema 62).
+
+    P6 pregunta si el bloque de suelo encarece el frame que le sigue. Medido
+    crudo, la respuesta era **1,0599**: los frames que van detrás del bloque son
+    un 6 % más lentos. Con el control nulo --el bloque en TODOS los frames, la
+    misma etiqueta-- la razón es **1,0458**, o sea que **el 76 % de ese efecto es
+    alternancia propia del motor** y no del bloque.
+
+    Sin la corrección, el banco publicaría una contaminación del 6 % que en su
+    mayor parte no existe. Esto lo fija.
+    """
+
+    def _s17(self):
+        ruta = RAIZ / "benchmarks" / "s17_suelo.py"
+        spec = importlib.util.spec_from_file_location("s17_suelo", ruta)
+        modulo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modulo)
+        return modulo
+
+    def test_la_correccion_de_P6_divide_por_su_control(self) -> None:
+        s17 = self._s17()
+        # Dos brazos IDÉNTICOS: sea cual sea su valor, corregir uno por el otro
+        # tiene que dar exactamente 1,0. Si la corrección desaparece, esto pasa a
+        # valer la razón cruda y el test cae.
+        brazo = [1.06, 1.04, 1.07, 1.05, 1.06, 1.03, 1.08, 1.05]
+        corregida, lo, hi = s17._bootstrap_corregido(brazo, list(brazo), b=200)
+        assert corregida == pytest.approx(1.0), (
+            f"corrigiendo un brazo por sí mismo sale {corregida}: la corrección no "
+            f"está dividiendo por el control, así que el banco publicaría la "
+            f"alternancia propia del motor como contaminación del bloque"
+        )
+        assert lo <= 1.0 <= hi
+
+    def test_el_criterio_de_P6_exige_anchura_ademas_de_contener_1(self) -> None:
+        """La anchura es la mitad del criterio, y es la que la Fase 15 no tenía.
+
+        Aquella dejó la deuda en `0,9650 [0,6297..1,2983]`: contiene 1,0 y no
+        decide nada. Un criterio que solo pida «contiene 1,0» lo cumple cualquier
+        banda ancha.
+        """
+        s17 = self._s17()
+        assert s17.ANCHURA_MAXIMA_P6 <= 0.10, s17.ANCHURA_MAXIMA_P6
+        assert s17.ANCHURA_MAXIMA_P6 < 0.6689, (
+            "la anchura que la Fase 15 publicó (0,6689) tiene que quedar fuera del "
+            "criterio, o la deuda 23 seguiría 'cumpliendo'"
+        )
 
 
 class TestP8NombreUnico:

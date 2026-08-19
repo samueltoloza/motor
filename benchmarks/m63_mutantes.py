@@ -38,8 +38,13 @@ def _arnes():
     return modulo
 
 
-#: `nombre -> (fichero, original, mutado, bancos, detector)`. El quinto campo es
-#: nuevo respecto de `m59` y es el que el v2 exige: **qué test tiene que morir**.
+#: `nombre -> (fichero, original, mutado, bancos, detector, esperado)`. El quinto
+#: campo es el que el v2 exige --**qué test tiene que morir**-- y el sexto es lo
+#: que el subsistema 62 obligó a añadir: **P4, P5 y P6 viven en un banco que el CI
+#: no corre**, así que sus mutantes no pueden morir en la batería por mucho que el
+#: defecto sea real. Declararlo es más honesto que contar como muerto lo que no
+#: corre, y deja el hueco a la vista: quien quiera cerrarlo tiene que meter el
+#: banco en el CI o escribir un detector barato.
 MUTANTES = {
     # --- P1: la puerta lee el suelo -----------------------------------------
     # El defecto que el panel midió: `veredicto()` leía el suelo 0 veces, así que
@@ -51,6 +56,7 @@ MUTANTES = {
         '        "cumple_mediana": p50_ms <= PRESUPUESTO_MS,',
         ["tests/test_slice.py"],
         "test_el_SABOTAJE_DEL_SUELO_cambia_el_veredicto",
+        "MUERE",
     ),
     # --- P2: ninguna puerta se cierra en silencio ----------------------------
     # **El mutante aterriza el suelo del subsistema 62 SIN rederivar K**, que es
@@ -63,10 +69,11 @@ MUTANTES = {
     # trinquete, o no está midiendo lo que dice.
     "p2-cierre-silencioso": (
         "games/colonia/__main__.py",
-        "SUELO_MUESTRA = 30_000\nSUELO_FLOPS = 720_000",
-        "SUELO_MUESTRA = 240_000\nSUELO_FLOPS = 5_760_000",
+        "SUELO_MUESTRA = 30_000\nSUELO_FLOPS = 5_760_000",
+        "SUELO_MUESTRA = 240_000\nSUELO_FLOPS = 46_080_000",
         ["tests/test_publicabilidad.py"],
         "test_ninguna_puerta_se_cierra_en_SILENCIO",
+        "MUERE",
     ),
     # --- P3: el banco sale rojo si no aprueba --------------------------------
     "p3-rc-cero-siempre": (
@@ -75,6 +82,7 @@ MUTANTES = {
         "    raise SystemExit(0)",
         ["tests/test_slice.py"],
         "test_el_banco_sale_ROJO_si_no_es_SUPERADO",
+        "MUERE",
     ),
     # --- Los controles: NO deben morir ---------------------------------------
     # Un arnés donde todo muere no distingue nada. Y la Fase 16 midió el fallo
@@ -85,13 +93,42 @@ MUTANTES = {
         "    cociente = (p50_ms) / suelo_p50_ms",
         ["tests/test_slice.py"],
         "ninguno: es un no-op y tiene que sobrevivir",
+        "SOBREVIVE",
     ),
     "CONTROL-suelo-mismo-trabajo": (
         "games/colonia/__main__.py",
-        "SUELO_ITERACIONES = 12",
-        "SUELO_ITERACIONES = 6 + 6",
+        "SUELO_ITERACIONES = 96",
+        "SUELO_ITERACIONES = 48 + 48",
         ["tests/test_publicabilidad.py"],
         "ninguno: mismo trabajo escrito de otra forma",
+        "SOBREVIVE",
+    ),
+    # --- Subsistema 62 --------------------------------------------------------
+    # **El defecto que la Fase 15 cometió y la 16 arregló**: publicar el suelo
+    # desde el retorno de la sonda en vez de desde la constante, o sea que vuelve
+    # a perseguir al frame. Su detector es P4 del banco, no un test.
+    "p5-suelo-espejo": (
+        "games/colonia/__main__.py",
+        "    iters = SUELO_ITERACIONES",
+        "    iters = _iters_de_la_sonda",
+        ["tests/test_publicabilidad.py"],
+        # **Declaré que sobreviviría y la campaña me corrigió.** Lo caza un test
+        # que escribió la Fase 16 --compara el `suelo_iteraciones` publicado
+        # contra la constante-- y que nadie había relacionado con este defecto.
+        # El banco (P4) también lo vería, pero la batería llega antes.
+        "test_lo_publicado_sale_de_la_CONSTANTE (Fase 16) · y P4 del banco",
+        "MUERE",
+    ),
+    # **La corrección por el control nulo de P6.** Sin ella, el banco publicaría
+    # la alternancia propia del motor --4,6 % medido-- como contaminación del
+    # bloque. Este sí tiene detector barato, porque es una función pura.
+    "p6-sin-control-nulo": (
+        "benchmarks/s17_suelo.py",
+        "    return statistics.median(real) / statistics.median(nulo), lo, hi",
+        "    return statistics.median(real), lo, hi",
+        ["tests/test_publicabilidad.py"],
+        "test_la_correccion_de_P6_divide_por_su_control",
+        "MUERE",
     ),
 }
 
@@ -103,14 +140,26 @@ def main(solo: str | None = None) -> int:
     antes = subprocess.run(["git", "status", "--short"], cwd=RAIZ, capture_output=True, text=True)
     print("== mutantes de los criterios de la Fase 17 (subsistema 61) ==\n")
     inesperados = 0
-    for nombre, (fichero, viejo, nuevo, bancos, detector) in MUTANTES.items():
+    for nombre, entrada in MUTANTES.items():
+        fichero, viejo, nuevo, bancos, detector = entrada[:5]
+        # **El esperado se declara, no se infiere del nombre.** Inferirlo obligaba
+        # a que todo lo que no fuera control muriera, y hay defectos reales cuyo
+        # detector no está en la batería: contarlos como fallo del arnés o
+        # esconderlos son las dos formas de mentir aquí.
+        esperado = (
+            entrada[5]
+            if len(entrada) > 5
+            else ("SOBREVIVE" if nombre.startswith("CONTROL") else "MUERE")
+        )
         if solo and solo not in nombre:
             continue
         n, veredicto, detalle = arnes.corre(nombre, fichero, viejo, nuevo, bancos)
-        esperado = "SOBREVIVE" if n.startswith("CONTROL") else "MUERE"
         if veredicto != esperado:
             inesperados += 1
-        print(f"  {'ok ' if veredicto == esperado else '!! '}{n:24} {veredicto:10} {detalle}")
+        print(
+            f"  {'ok ' if veredicto == esperado else '!! '}{n:24} {veredicto:10} "
+            f"(esperado {esperado}) {detalle}"
+        )
         print(f"      detector declarado: {detector}")
     despues = subprocess.run(["git", "status", "--short"], cwd=RAIZ, capture_output=True, text=True)
     print(f"\ngit status igual antes y despues: {antes.stdout == despues.stdout}")

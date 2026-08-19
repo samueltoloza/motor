@@ -642,10 +642,10 @@ class TestVeredictoDeS14:
 # ------------------------------- el veredicto del barrido (S13), sin correrlo
 
 
-#: El suelo con el que se derivó el umbral por cociente (`3,0 / 0,1925 = 15,6`).
-#: Los puntos sintéticos lo usan para que la conjunción se pueda ejercer aquí con
-#: el mismo denominador que en la máquina.
-_SUELO = 0.19
+#: El suelo con el que se derivó el umbral por cociente (`3,0 / 0,9882 = 3,04`),
+#: medido in situ en el subsistema 62. Los puntos sintéticos lo usan para que la
+#: conjunción se pueda ejercer aquí con el mismo denominador que en la máquina.
+_SUELO = 0.9882
 
 
 def _punto(p50: float, *, ancho=0.2, suelo=_SUELO) -> dict:
@@ -760,7 +760,7 @@ class TestVeredictoDeS13:
                 return {
                     "sim_p50_ms": por_agente(agentes),
                     "sim_p99_ms": por_agente(agentes) * 2.5,
-                    "suelo_p50_ms": 0.15,
+                    "suelo_p50_ms": _SUELO,
                     "frames_con_gc": 0,
                 }
 

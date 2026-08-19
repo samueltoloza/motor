@@ -62,18 +62,21 @@ PRESUPUESTO_MS = 3.0
 PUERTAS = {
     "PRESUPUESTO_SOBRE_SUELO": {
         "magnitud": "cociente",
-        "denominador": "el suelo intercalado de la colonia (bloque fijo de 720.000 flops)",
-        "umbral": 15.6,
+        "denominador": "el suelo intercalado de la colonia (bloque fijo de 5.760.000 flops)",
+        "umbral": 3.04,
         "constante": "PRESUPUESTO_SOBRE_SUELO",
     }
 }
 
-#: El umbral por cociente, con **su receta escrita**: `3,0 ms / 0,1925 ms`, que es
-#: exactamente la misma con la que se derivo `PARTIDA_ECS_SOBRE_SUELO`. Se escribe
-#: la receta y no solo el numero porque el panel de la Fase 17 midio que el 15,6
-#: heredado nunca se habia re-derivado, y que aterrizar un suelo nuevo sin tocarlo
-#: **cierra las puertas en silencio**: la bateria pasaba con rc=0.
-PRESUPUESTO_SOBRE_SUELO = 15.6
+#: El umbral por cociente, con **su receta escrita**: `3,0 ms / 0,9882 ms`, la
+#: misma con la que se deriva `PARTIDA_ECS_SOBRE_SUELO`. Se escribe la receta y no
+#: solo el numero porque el panel de la Fase 17 midio que el 15,6 heredado nunca
+#: se habia re-derivado, y que aterrizar un suelo nuevo sin tocarlo **cierra las
+#: puertas en silencio**: la bateria pasaba con rc=0.
+#:
+#: Rederivado en el subsistema 62, cuando el suelo paso de 720.000 a 5.760.000
+#: flops por muestra y de 0,1925 a 0,9882 ms medidos in situ (22 corridas, frias y bajo carga).
+PRESUPUESTO_SOBRE_SUELO = 3.04
 
 #: Los tres estados, **como constantes y no como literales sueltos**. Quien los
 #: compare no tiene que escribir la palabra: el descubridor de puertas de la Fase
@@ -83,9 +86,11 @@ PRESUPUESTO_SOBRE_SUELO = 15.6
 ESTADO_APROBADO = "SUPERADO"
 ESTADO_SUSPENDIDO = "NO SUPERADO"
 ESTADO_INDECISO = "SIN VEREDICTO"
-#: El suelo del que sale ese 15,6. Vive aqui para que el trinquete de P2 pueda
-#: comparar contra el suelo REAL y fallar si se separan.
-SUELO_DE_REFERENCIA_MS = 0.1925
+#: El suelo del que sale ese 3,39, y la deriva que se le tolera. Los dos numeros
+#: son los mismos que los de la colonia, medidos in situ sobre 8 corridas: ver
+#: `games/colonia/__main__.SUELO_DE_REFERENCIA_MS`.
+SUELO_DE_REFERENCIA_MS = 0.9882
+SUELO_DERIVA_MAXIMA = 1.40
 
 
 def cumple(p50_ms: float, suelo_p50_ms: float) -> dict:
@@ -109,11 +114,19 @@ def cumple(p50_ms: float, suelo_p50_ms: float) -> dict:
         )
     cociente = p50_ms / suelo_p50_ms
     efectivo = PRESUPUESTO_SOBRE_SUELO * suelo_p50_ms
+    deriva = suelo_p50_ms / SUELO_DE_REFERENCIA_MS
     por_cociente = cociente <= PRESUPUESTO_SOBRE_SUELO
-    por_absoluto = efectivo <= PRESUPUESTO_MS
+    # **El segundo brazo vigila la DERIVA DEL SUELO**, no un presupuesto. Escrito
+    # como `K x suelo <= absoluto` era lo mismo algebraicamente y se leia como
+    # otra cosa: con la referencia puesta en la mediana, suspendia la mitad de las
+    # corridas sobre codigo identico. La tolerancia sale de la dispersion medida
+    # del propio suelo (max/p50 = 1,370) y no deja pasar la deriva de 1,7-2,1x que
+    # la Fase 16 encontro.
+    por_absoluto = deriva <= SUELO_DERIVA_MAXIMA
     return {
         "cociente_sobre_suelo": round(cociente, 4),
         "presupuesto_efectivo_ms": round(efectivo, 4),
+        "suelo_deriva": round(deriva, 4),
         "cumple_cociente": por_cociente,
         "cumple_absoluto": por_absoluto,
         "cumple_mediana": por_cociente and por_absoluto,

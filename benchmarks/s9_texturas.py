@@ -37,7 +37,11 @@ from engine.assets.images import (
 #: **Puerta por absoluto de tiempo, declarada** (Fase 16, P8). La destapo
 #: ampliar el barrido del descubridor a la palabra «CUMPLE»: llevaba aqui desde
 #: que se escribio el banco y quedaba fuera del registro por vocabulario.
-#: Su salida --cociente, retirada o enmienda-- **no esta decidida**.
+#: **Salida decidida en la Fase 17 (P7): RATIFICADA.** El umbral es el
+#: requisito --percepcion humana de recarga instantanea-- y no un presupuesto
+#: de maquina, asi que el absoluto se queda con su margen publicado en
+#: `tests/test_publicabilidad.ABSOLUTOS_HEREDADOS`. Y ojo al margen: el camino
+#: PNG **INCUMPLE** extrapolado a 2048^2 (6.726,7 ms contra 1.000).
 UMBRAL_CADENA_MS = 1000.0
 
 #: Lo que este banco compara (N1). Ver `benchmarks/m56_diff.py`.

@@ -56,7 +56,7 @@ AJUSTE_INTERCALADO = 120
 #: ~1,0 midiera lo que midiera el motor y la regla de publicabilidad —que pide
 #: ≥ 1,5— no podía cumplirse nunca. Es un suelo que se ajusta a lo que mide, o
 #: sea un espejo.
-SUELO_ITERACIONES = 12
+SUELO_ITERACIONES = 96
 
 #: **El trabajo declarado, como identidad y no como prosa** (Fase 16, tras la
 #: campaña de mutantes). Los «720.000 flops» vivían en tres comentarios y en dos
@@ -69,7 +69,7 @@ SUELO_ITERACIONES = 12
 #: Con la identidad, subir las iteraciones sin tocar el trabajo declarado rompe
 #: el CI, y tocar ambos es un diff que se ve.
 SUELO_MUESTRA = 30_000
-SUELO_FLOPS = 720_000
+SUELO_FLOPS = 5_760_000
 
 #: **Las dos puertas de la colonia, convertidas a cociente** (Fase 16, P8).
 #:
@@ -87,16 +87,90 @@ SUELO_FLOPS = 720_000
 #: hasta regalar margen.
 PARTIDA_ECS_MS = 3.0
 PYTHON_TOTAL_MS = 6.0
-PARTIDA_ECS_SOBRE_SUELO = 15.6
-PYTHON_TOTAL_SOBRE_SUELO = 31.2
+#: **Rederivados en la Fase 17 (subsistema 62)**, con la misma receta de siempre
+#: --`absoluto / suelo_de_referencia`-- sobre el suelo NUEVO: 3,0 / 0,8853 = 3,39
+#: y 6,0 / 0,8853 = 6,78. Los de antes (15,6 y 31,2) salian de un suelo de 0,1925
+#: ms que ya no existe: el bloque hace hoy ocho veces mas trabajo, a proposito.
+PARTIDA_ECS_SOBRE_SUELO = 3.04
+PYTHON_TOTAL_SOBRE_SUELO = 6.07
 
 #: **El suelo del que salen esos dos cocientes, como CONSTANTE y no como prosa**
-#: (Fase 17, P2). `15,6 = 3,0 / 0,1925` y `31,2 = 6,0 / 0,1925` vivían escritos
-#: en un comentario, igual que los «720.000 flops» vivían en tres comentarios
-#: hasta que la Fase 16 los ató. Aquí abajo hay un test que comprueba la receta
-#: contra estas constantes, así que cambiar un umbral sin cambiar el otro, o sin
-#: cambiar el suelo, rompe el CI.
-SUELO_DE_REFERENCIA_MS = 0.1925
+#: (Fase 17, P2). La receta vivía en un comentario, igual que los flops vivían en
+#: tres hasta que la Fase 16 los ató; hay un test que la comprueba contra estas
+#: constantes, así que cambiar un umbral sin cambiar el otro rompe el CI.
+#:
+#: **Medido in situ** (Fase 17, subsistema 62), que es como el panel exigió
+#: calibrarlo: mediana de **22 corridas** headless de la colonia a 2.000, 3.000 y
+#: 20.000 agentes, rango **0,8490..1,3534**.
+#:
+#: Y el número que este subsistema no esperaba encontrar: **el suelo de esta
+#: máquina se mueve 1,23× solo por el estado térmico**. En frío, 15 corridas dan
+#: p50 = 0,9194; bajo carga sostenida —ocho corridas seguidas del banco S17—, 7
+#: corridas dan p50 = 1,1293 y una llega a 1,3534. La primera versión de esta
+#: constante se midió solo en frío (0,8853) y una hora después la deriva rozaba
+#: la tolerancia: **un suelo de referencia medido en un solo estado térmico no es
+#: la referencia de la máquina, es la de ese rato**.
+#:
+#: Y el número que justifica dividir por él: **el suelo no depende de la escala
+#: del frame que acompaña** --0,8817 ms a 2.000 contra 0,8888 a 20.000, un 0,8 %
+#: de diferencia--, así que es propiedad de esta máquina y no del motor que mide.
+SUELO_DE_REFERENCIA_MS = 0.9882
+
+#: **Cuánto puede irse el suelo medido del de referencia antes de que sea deriva
+#: y no ruido.** Es el segundo brazo de la conjunción, y necesita tolerancia por
+#: la regla 8: sin ella, con el suelo de referencia puesto en la MEDIANA, el
+#: brazo absoluto suspende en la mitad de las corridas sobre código idéntico
+#: --un umbral que cae dentro de la banda de dispersión no es un criterio--.
+#:
+#: El número sale de la dispersión medida del propio suelo: **max/p50 = 1,370**
+#: sobre las 22 corridas in situ, frías y bajo carga. 1,40 deja pasar ese ruido
+#: --incluida la corrida más lenta de todas-- y **no** deja pasar la deriva que la
+#: Fase 16 encontró, que era de 1,7-2,1x.
+#:
+#: **Y esto es una limitación de la máquina, no una elección de comodidad, y hay
+#: que decirla:** con la primera referencia --medida en frío-- la tolerancia
+#: cabía en 1,25; con la dispersión real, el guardián solo puede cazar derivas
+#: por encima de **1,40x**. Entre 1,00 y 1,40 esta máquina no distingue «el suelo
+#: se ha ido» de «hacía calor».
+SUELO_DERIVA_MAXIMA = 1.40
+
+#: **Lo que ata el suelo de referencia al trabajo que el bloque hace.** Sin esto,
+#: multiplicar `SUELO_FLOPS` por ocho y no tocar `SUELO_DE_REFERENCIA_MS` deja las
+#: dos constantes describiendo máquinas distintas, y las puertas se cierran en
+#: silencio -- que es el contra-número que el panel de la Fase 17 midió.
+#:
+#: `0,9882 ms / 5,76 Mflop = 0,1716 ms por Mflop`, medido in situ. Un test
+#: comprueba la identidad, así que cambiar el trabajo obliga a rederivar el suelo
+#: y, con él, los dos umbrales. **Es determinista**: no mide tiempo, compara
+#: constantes -- la parte medida vive en `benchmarks/s17_suelo.py`, que es donde
+#: se puede usar el mismo instrumento que la puerta.
+SUELO_MS_POR_MFLOP = 0.1716
+
+
+def puerta_sobre_suelo(medida_p50_ms, suelo_p50_ms, umbral_sobre_suelo):
+    """La conjunción de las dos puertas del juego, **en un solo sitio**.
+
+    Estaba escrita dos veces dentro del diccionario del JSON, y el test que la
+    verificaba lo hacía **buscando cadenas en el texto fuente** — que es la regla
+    20 del Estado del motor: un test que lee el fuente no detecta ningún fallo de
+    comportamiento. Aquí se puede ejercer.
+
+    Dos brazos, y el segundo no es un presupuesto: es que **el suelo medido no se
+    haya ido del de referencia**. Escrito como `umbral × suelo ≤ absoluto` era lo
+    mismo algebraicamente, pero se leía como otra cosa y escondía que, con la
+    referencia en la mediana, suspendía la mitad de las corridas sobre código
+    idéntico.
+
+    Devuelve `(veredicto, cociente, deriva)`; `veredicto` es `None` si no hay
+    suelo, porque una puerta sin denominador no decide.
+    """
+    if not suelo_p50_ms:
+        return None, None, None
+    cociente = medida_p50_ms / max(suelo_p50_ms, 1e-9)
+    deriva = suelo_p50_ms / SUELO_DE_REFERENCIA_MS
+    veredicto = cociente <= umbral_sobre_suelo and deriva <= SUELO_DERIVA_MAXIMA
+    return veredicto, round(cociente, 3), round(deriva, 3)
+
 
 #: **Lo que este juego compara, declarado** (N1, subsistema 55).
 #:
@@ -108,14 +182,14 @@ SUELO_DE_REFERENCIA_MS = 0.1925
 PUERTAS = {
     "partida_ecs_3ms": {
         "magnitud": "tiempo",
-        "denominador": "el suelo fijo de 720.000 flops, intercalado con el frame",
-        "umbral": 15.6,  # literal: ver `benchmarks/m56_diff.PUERTAS`
+        "denominador": "el suelo fijo de 5.760.000 flops, intercalado con el frame",
+        "umbral": 3.04,  # literal: ver `benchmarks/m56_diff.PUERTAS`
         "constante": "PARTIDA_ECS_SOBRE_SUELO",
     },
     "python_total_6ms": {
         "magnitud": "tiempo",
-        "denominador": "el suelo fijo de 720.000 flops, intercalado con el frame",
-        "umbral": 31.2,  # literal: ver `benchmarks/m56_diff.PUERTAS`
+        "denominador": "el suelo fijo de 5.760.000 flops, intercalado con el frame",
+        "umbral": 6.07,  # literal: ver `benchmarks/m56_diff.PUERTAS`
         "constante": "PYTHON_TOTAL_SOBRE_SUELO",
     },
     "p99_publicable": {
@@ -132,6 +206,20 @@ DEV = "--dev" in sys.argv
 SIN_FISICA = "--sin-fisica" in sys.argv
 # El brazo OFF del pareado del criterio C de la Fase 9, por la misma razon.
 SIN_HUD = "--sin-hud" in sys.argv
+#: **El brazo pareado de P6** (Fase 17, subsistema 62): el bloque de suelo se
+#: intercala solo en los frames PARES, y el JSON publica los `sim` de los frames
+#: con bloque y sin el, por separado.
+#:
+#: El diseno v2 pedia parear CORRIDAS --160 rondas, ~320 procesos, 45 min-- y eso
+#: mide dos ventanas termicas distintas ademas de costar una tarde. Pareado por
+#: frames adyacentes salen 300 pares en UNA corrida y dentro de la misma ventana,
+#: que es lo que la pregunta pide: si el bloque encarece al frame que acompana.
+SUELO_ALTERNO = "--suelo-alterno" in sys.argv
+#: **El control nulo de P6.** Etiqueta igual --pares contra impares-- pero corre
+#: el bloque en TODOS los frames, asi que los dos brazos son el mismo tratamiento
+#: y el cociente tiene que dar 1,0. Sin el, cualquier alternancia del motor --un
+#: GC cada dos frames, por ejemplo-- se leeria como contaminacion del bloque.
+SUELO_ALTERNO_NULO = "--suelo-alterno-nulo" in sys.argv
 # Modo instrumento del criterio G: relee el HUD de un destino fuera de pantalla
 # y DECODIFICA el valor de la imagen. Cuesta un frame extra por iteracion, asi
 # que no va encendido en una corrida de medida de coste.
@@ -482,6 +570,8 @@ def main() -> dict:
     # El suelo de plataforma, muestreado UNA VEZ POR FRAME junto al motor.
     calentamiento: list[float] = []
     suelo_intercalado: list[float] = []
+    sim_limpio: list[float] = []
+    sim_tras_bloque: list[float] = []
     bloque_suelo = None
     iters_suelo = 0
     draws_total = instancias_total = 0
@@ -555,6 +645,13 @@ def main() -> dict:
                 calentamiento.append(stats.python_total_ms)
                 continue
             sim.append(stats.sim_ms)
+            # **Los dos brazos de P6, y el etiquetado importa.** El bloque corre
+            # al FINAL del frame, asi que quien lo sufre --cache, termica-- es el
+            # frame SIGUIENTE. Con `--suelo-alterno` el bloque va en los pares,
+            # luego el impar es el que viene detras del bloque y el par es el que
+            # viene detras de un frame limpio. Etiquetarlo al reves invierte el
+            # signo: medido, daba 0,8789 y parecia que el bloque abarataba.
+            (sim_tras_bloque if (SUELO_ALTERNO and i % 2 == 1) else sim_limpio).append(stats.sim_ms)
             draws_total += stats.draws
             instancias_total += stats.instances
             extract.append(stats.extract_ms)
@@ -579,8 +676,9 @@ def main() -> dict:
                 # un suelo: es un espejo.
                 bloque_suelo = calibrar_bloque(0.0)[0]
                 iters_suelo = SUELO_ITERACIONES
-            coste_suelo = bloque_suelo(iters_suelo)
-            suelo_intercalado.append(coste_suelo)
+            if not SUELO_ALTERNO or SUELO_ALTERNO_NULO or i % 2 == 0:
+                coste_suelo = bloque_suelo(iters_suelo)
+                suelo_intercalado.append(coste_suelo)
             almacenado, _ = _colonia(engine.world)
             total_ahora = _en_el_mundo(engine.world) + almacenado + _cargando(engine.world)
             if abs(total_ahora - inicial) > 0.5:
@@ -679,16 +777,22 @@ def main() -> dict:
             # La puerta es ahora la conjuncion: el cociente Y que el presupuesto
             # efectivo no supere el absoluto de la Constitucion. Asi el
             # denominador puede seguir a la maquina sin poder regalar margen.
-            "partida_ecs_3ms": (
-                statistics.median(sim) / max(statistics.median(suelo_intercalado), 1e-9)
-                <= PARTIDA_ECS_SOBRE_SUELO
-                and PARTIDA_ECS_SOBRE_SUELO * statistics.median(suelo_intercalado) <= PARTIDA_ECS_MS
-                if suelo_intercalado
-                else None
-            ),
+            # **El segundo brazo dice lo que de verdad vigila** (Fase 17, 62): que
+            # el suelo medido no se haya ido del de referencia. Escrito como
+            # `K x suelo <= absoluto` era algebraicamente lo mismo, pero se leia
+            # como un presupuesto y por eso nadie vio que, con la referencia en la
+            # MEDIANA, suspendia la mitad de las corridas sobre codigo identico.
+            "partida_ecs_3ms": puerta_sobre_suelo(
+                statistics.median(sim),
+                statistics.median(suelo_intercalado) if suelo_intercalado else None,
+                PARTIDA_ECS_SOBRE_SUELO,
+            )[0],
             "partida_ecs_presupuesto_efectivo_ms": round(
                 PARTIDA_ECS_SOBRE_SUELO * statistics.median(suelo_intercalado), 4
             )
+            if suelo_intercalado
+            else None,
+            "suelo_deriva": round(statistics.median(suelo_intercalado) / SUELO_DE_REFERENCIA_MS, 3)
             if suelo_intercalado
             else None,
             "partida_ecs_sobre_suelo": round(
@@ -697,17 +801,20 @@ def main() -> dict:
             if suelo_intercalado
             else None,
             "partida_ecs_ms_informativo": round(statistics.median(sim), 4),
+            # **Los dos brazos de P6**, crudos, para que el banco pueda parearlos
+            # y hacer su bootstrap. Solo salen con `--suelo-alterno`: en la
+            # corrida normal el bloque va en TODOS los frames y no hay brazo sin.
+            "sim_limpio": [round(x, 4) for x in sim_limpio] if SUELO_ALTERNO else None,
+            "sim_tras_bloque": [round(x, 4) for x in sim_tras_bloque] if SUELO_ALTERNO else None,
+            "suelo_alterno_nulo": SUELO_ALTERNO_NULO,
             "partida_render_1_5ms": None
             if HEADLESS
             else (statistics.median(extract) + statistics.median(render)) <= 1.5,
-            "python_total_6ms": (
-                statistics.median(total) / max(statistics.median(suelo_intercalado), 1e-9)
-                <= PYTHON_TOTAL_SOBRE_SUELO
-                and PYTHON_TOTAL_SOBRE_SUELO * statistics.median(suelo_intercalado)
-                <= PYTHON_TOTAL_MS
-                if suelo_intercalado
-                else None
-            ),
+            "python_total_6ms": puerta_sobre_suelo(
+                statistics.median(total),
+                statistics.median(suelo_intercalado) if suelo_intercalado else None,
+                PYTHON_TOTAL_SOBRE_SUELO,
+            )[0],
             "python_total_presupuesto_efectivo_ms": round(
                 PYTHON_TOTAL_SOBRE_SUELO * statistics.median(suelo_intercalado), 4
             )
