@@ -111,22 +111,21 @@ ABSOLUTOS_HEREDADOS = {
     "PRESUPUESTO_MS": {
         "fichero": "benchmarks/s13_cierre.py",
         "constante": "PRESUPUESTO_MS",
-        "salida": "enmienda",
-        "denominador": None,
-        "fase": 16,
+        "salida": "cociente",
+        "denominador": "el suelo intercalado de la colonia (bloque fijo de 720.000 flops)",
+        "fase": 17,
         "nota": (
-            "la puerta EJECUTADA da N = 4.000 y la Constitucion §4 declara ~5.000: "
-            "a 5.000 el p50 es 3,0922 ms contra 3,0, falla por 0,0922 con un ruido "
-            "nulo de 0,7415 (8,0x el margen). DIRECCION 2026-08-18: la enmienda "
-            "NO se hace. El ~5.000 del §4 esta acotado por escrito a logica "
-            "por-entidad en bucle de Python puro, que no es lo que la colonia "
-            "ejecuta; y el techo global del §4 ya se enmendo a >=32.000 medido en "
-            "la Fase 11. La salida decidida es RETIRAR EL ABSOLUTO y convertir la "
-            "puerta en conjuncion de cociente sobre el suelo fijo Y presupuesto "
-            "efectivo <= §4, como las otras dos. `salida` sigue diciendo "
-            "'enmienda' porque describe EL CODIGO DE HOY, no la decision: hasta "
-            "que la conversion este escrita, esta puerta sigue comparando 3,0 ms "
-            "absolutos. Frente decidido para la Fase 17"
+            "RESUELTA en la Fase 17 (subsistema 61). La puerta EJECUTADA daba "
+            "N = 4.000 contra los ~5.000 del §4, y la salida declarada era "
+            "'enmienda'. La direccion decidio el 2026-08-18 que la enmienda NO se "
+            "hace --ese ~5.000 esta acotado por escrito a logica por-entidad en "
+            "bucle de Python puro, y el techo global ya se enmendo a >=32.000 en "
+            "la Fase 11-- y que lo que se retira es el absoluto. Hoy la decision "
+            "es `s13_cierre.cumple()`: cociente <= 15,6 Y presupuesto efectivo "
+            "<= 3,0 ms. El panel de la Fase 17 midio que `veredicto()` leia el "
+            "suelo 0 veces y que la regla estaba TRIPLICADA (main, veredicto y "
+            "tests/test_slice._punto con su propio 3.0); hoy vive en una sola "
+            "funcion embarcada que las tres llaman"
         ),
     },
     "TICK_MS": {
@@ -164,7 +163,14 @@ SALIDAS_MINIMAS = 2
 
 #: **Cuantos bancos publican veredicto hoy.** Congelado a proposito: ver
 #: `test_el_descubrimiento_encuentra_algo`.
-BANCOS_ESPERADOS = 15
+#:
+#: 15 -> 16 en la Fase 17: entra `benchmarks/m63_mutantes.py`, y entra por la
+#: misma razon que `m59` -- sus mutantes nombran los tests que los matan, y uno
+#: de esos nombres lleva la palabra dentro de un literal. Declara sus `PUERTAS`
+#: en vez de ensenarle al descubridor a saltarse ficheros, que es lo que la Fase
+#: 16 dejo escrito: un descubridor con excepciones es un descubridor con
+#: agujeros.
+BANCOS_ESPERADOS = 16
 
 
 def _emite_veredicto(ruta: pathlib.Path) -> bool:
@@ -504,6 +510,81 @@ class TestP7Suelo:
         assert "suelo_ajuste" not in c._suelo_de_plataforma(60, 0.0), (
             "`suelo_ajuste` medía si el suelo había conseguido parecerse al "
             "frame, que era el defecto: no puede volver"
+        )
+
+    #: Banda declarada del presupuesto efectivo de `partida_ecs_3ms`, en ms, y de
+    #: dónde sale: **medido hoy, 1,2215 ms** con la máquina en reposo (suelo
+    #: embarcado 0,0783 ms, o sea 2,46× más rápido que el 0,1925 de referencia con
+    #: el que se derivó el 15,6). El panel midió el mismo suelo entre 0,12 y 0,40
+    #: ms según carga, lo que pone el efectivo entre 1,9 y 6,3.
+    #:
+    #: La banda tolera ~3× hacia abajo y ~6,5× hacia arriba **a propósito**: no
+    #: vigila ruido, vigila saltos de orden de magnitud. Con las 96 iteraciones
+    #: que el subsistema 62 va a aterrizar, el efectivo se va a ~9,8 ms y este
+    #: test falla — que es exactamente para lo que existe.
+    BANDA_EFECTIVO_MS = (0.4, 8.0)
+
+    def test_la_receta_del_umbral_por_cociente_es_la_declarada(self) -> None:
+        """**P2, mitad determinista.** `15,6 = 3,0 / 0,1925` y `31,2 = 6,0 / 0,1925`.
+
+        Vivían en un comentario. Cambiar un umbral sin cambiar el suelo de
+        referencia —o al revés— dejaba los dos números diciendo cosas distintas
+        sin que nada fallara.
+        """
+        c = self._colonia()
+        for umbral, absoluto, nombre in (
+            (c.PARTIDA_ECS_SOBRE_SUELO, c.PARTIDA_ECS_MS, "partida_ecs_3ms"),
+            (c.PYTHON_TOTAL_SOBRE_SUELO, c.PYTHON_TOTAL_MS, "python_total_6ms"),
+        ):
+            esperado = absoluto / c.SUELO_DE_REFERENCIA_MS
+            assert abs(umbral - esperado) / esperado < 0.005, (
+                f"{nombre} declara un umbral de {umbral}× y su receta "
+                f"({absoluto} / {c.SUELO_DE_REFERENCIA_MS}) da {esperado:.4f}×"
+            )
+
+    def test_ninguna_puerta_se_cierra_en_SILENCIO(self, capsys) -> None:
+        """**P2 (Fase 17), el trinquete.** Es el contra-número del panel.
+
+        Medido allí: *aterrizar un suelo nuevo sin rederivar `K` pasa la batería
+        entera con `rc = 0`*. Subir `SUELO_ITERACIONES` de 12 a 96 —que es lo que
+        el subsistema 62 va a hacer para que el suelo mida en la ventana del
+        frame— multiplica el presupuesto efectivo por ~5 y **cierra las dos
+        puertas de la colonia sin que nada avise**: el CI seguiría verde mientras
+        el motor se queda sin puerta.
+
+        Este test mide el suelo **embarcado** —el mismo bloque que la corrida
+        real— y exige que el presupuesto efectivo siga en su banda declarada. No
+        vigila que las puertas salgan True: vigila que **nadie las mueva de sitio
+        sin escribirlo**.
+
+        Estado térmico: se declara porque el test lo depende. Es la mediana de 30
+        bloques, y la banda tolera 4× de deriva; si esto falla de forma
+        intermitente en una máquina cargada, la respuesta NO es ensanchar la
+        banda hasta que pase.
+        """
+        c = self._colonia()
+        bloque, _iters, _ok = c.calibrar_bloque(0.0)
+        suelo = statistics.median([bloque(c.SUELO_ITERACIONES) for _ in range(30)])
+        efectivo_ecs = c.PARTIDA_ECS_SOBRE_SUELO * suelo
+        efectivo_total = c.PYTHON_TOTAL_SOBRE_SUELO * suelo
+        lo, hi = self.BANDA_EFECTIVO_MS
+        with capsys.disabled():
+            print(
+                f"\nP2 - el trinquete del presupuesto efectivo:"
+                f"\n  suelo embarcado ({c.SUELO_ITERACIONES} iters, {c.SUELO_FLOPS:,} flops): "
+                f"{suelo:.4f} ms"
+                f"\n  efectivo partida_ecs_3ms:  {efectivo_ecs:7.4f} ms"
+                f"  (§4: {c.PARTIDA_ECS_MS})"
+                f"\n  efectivo python_total_6ms: {efectivo_total:7.4f} ms"
+                f"  (§4: {c.PYTHON_TOTAL_MS})"
+                f"\n  banda declarada: [{lo} .. {hi}] ms"
+            )
+        assert lo <= efectivo_ecs <= hi, (
+            f"el presupuesto efectivo de `partida_ecs_3ms` es {efectivo_ecs:.4f} ms y la "
+            f"banda declarada es [{lo}..{hi}]. Si el suelo ha subido a propósito "
+            f"—subsistema 62— hay que REDERIVAR `PARTIDA_ECS_SOBRE_SUELO` con su receta "
+            f"({c.PARTIDA_ECS_MS} / suelo) y declarar la banda nueva. Lo que este test "
+            f"impide es que las puertas se cierren sin que nadie lo escriba"
         )
 
     def test_el_suelo_NO_persigue_a_lo_que_mide(self, capsys) -> None:

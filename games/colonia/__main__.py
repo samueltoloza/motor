@@ -90,6 +90,14 @@ PYTHON_TOTAL_MS = 6.0
 PARTIDA_ECS_SOBRE_SUELO = 15.6
 PYTHON_TOTAL_SOBRE_SUELO = 31.2
 
+#: **El suelo del que salen esos dos cocientes, como CONSTANTE y no como prosa**
+#: (Fase 17, P2). `15,6 = 3,0 / 0,1925` y `31,2 = 6,0 / 0,1925` vivían escritos
+#: en un comentario, igual que los «720.000 flops» vivían en tres comentarios
+#: hasta que la Fase 16 los ató. Aquí abajo hay un test que comprueba la receta
+#: contra estas constantes, así que cambiar un umbral sin cambiar el otro, o sin
+#: cambiar el suelo, rompe el CI.
+SUELO_DE_REFERENCIA_MS = 0.1925
+
 #: **Lo que este juego compara, declarado** (N1, subsistema 55).
 #:
 #: Las dos primeras son las puertas por absoluto de tiempo que la Fase 15 **no**

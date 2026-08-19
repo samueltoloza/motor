@@ -642,16 +642,41 @@ class TestVeredictoDeS14:
 # ------------------------------- el veredicto del barrido (S13), sin correrlo
 
 
-def _punto(p50: float, *, ancho=0.2, cumple=None) -> dict:
-    return {
+#: El suelo con el que se derivó el umbral por cociente (`3,0 / 0,1925 = 15,6`).
+#: Los puntos sintéticos lo usan para que la conjunción se pueda ejercer aquí con
+#: el mismo denominador que en la máquina.
+_SUELO = 0.19
+
+
+def _punto(p50: float, *, ancho=0.2, suelo=_SUELO) -> dict:
+    """Un punto del barrido, con la decisión **tomada por el banco**.
+
+    Aquí vivía `(p50 <= 3.0)`, o sea la regla de la puerta **reimplementada en el
+    test con su propio literal**. El panel de la Fase 17 lo midió como parte del
+    hallazgo P1: la regla estaba en tres sitios y ninguno era el que el sabotaje
+    del suelo podía tocar. Hoy la decide `s13_cierre.cumple()`, la misma función
+    que usa `veredicto()` y la misma que usa `main()`.
+    """
+    punto = {
         "n": 3,
         "p50_mediana": p50,
         "p50_min": round(p50 - ancho / 2, 4),
         "p50_max": round(p50 + ancho / 2, 4),
         "p99_mediana": p50 * 2.5,
-        "suelo_p50_mediana": p50 * 0.9,
-        "cumple_mediana": (p50 <= 3.0) if cumple is None else cumple,
+        "suelo_p50_mediana": suelo,
     }
+    punto.update(_s13().cumple(p50, suelo))
+    return punto
+
+
+def _s13():
+    sys.path.insert(0, str(RAIZ / "benchmarks"))
+    try:
+        import s13_cierre
+
+        return s13_cierre
+    finally:
+        sys.path.pop(0)
 
 
 class TestVeredictoDeS13:
@@ -685,6 +710,77 @@ class TestVeredictoDeS13:
         v = self._v(self._base())
         assert v["positivo_discrimina"] and v["nulo_sano"]
         assert "4000 agentes" in v["veredicto"], v["veredicto"]
+
+    def test_el_SABOTAJE_DEL_SUELO_cambia_el_veredicto(self) -> None:
+        """**El detector de `p1-suelo-no-leido`** (Fase 17, P1).
+
+        El sabotaje declarado en el diseño era «multiplicar el suelo por 4», y el
+        panel midió que no podía matar nada: `veredicto()` leía el suelo **0
+        veces** y devolvía lo mismo con cualquier denominador. Si esto vuelve a
+        pasar, este test lo caza.
+
+        Con el suelo ×4 el presupuesto efectivo se va de 2,96 a 11,86 ms contra
+        los 3,0 del §4, así que **ninguna escala puede cumplir** — y el motivo que
+        se publica es ése, no la escala.
+        """
+        sano = self._v(self._base())
+        assert sano["escalas_que_cumplen"], "el caso sano tiene que cumplir algo"
+
+        saboteado = self._v(
+            {
+                nombre: _punto(p["p50_mediana"], suelo=_SUELO * 4)
+                for nombre, p in self._base().items()
+            }
+        )
+        assert saboteado["escalas_que_cumplen"] == [], (
+            "con el suelo x4 el presupuesto efectivo es "
+            f"{saboteado['presupuesto_efectivo_ms']} ms contra 3,0: no puede cumplir nadie"
+        )
+        assert saboteado["estado"] == _s13().ESTADO_SUSPENDIDO, saboteado["estado"]
+        assert "PRESUPUESTO EFECTIVO" in saboteado["veredicto"], saboteado["veredicto"]
+
+    def test_el_banco_sale_ROJO_si_no_es_SUPERADO(self, monkeypatch, capsys) -> None:
+        """**El detector de `p3-rc-cero-siempre`** (Fase 17, P3).
+
+        La regla --todo banco sale con `rc != 0` si no aprueba, incluido el caso
+        indeciso-- la declaró normativa la Fase 16, y el panel de la 17 midió que
+        este banco **no tenía ni una rama con `rc != 0`**: imprimía «el barrido NO
+        RESUELVE» y salía con 0.
+
+        Se ejerce `main()` entero con las corridas sustituidas, que es la única
+        forma de comprobar el código de salida sin gastar los siete minutos del
+        barrido real.
+        """
+        s13 = _s13()
+        monkeypatch.setattr(s13, "RONDAS", 2)
+        monkeypatch.setattr(s13, "PAUSA", 0.0)
+
+        def corridas(por_agente):
+            def _corre(agentes: int) -> dict:
+                return {
+                    "sim_p50_ms": por_agente(agentes),
+                    "sim_p99_ms": por_agente(agentes) * 2.5,
+                    "suelo_p50_ms": 0.15,
+                    "frames_con_gc": 0,
+                }
+
+            return _corre
+
+        # Caso SUPERADO: serie monótona, control nulo idéntico a su gemela y el
+        # positivo separando. Sale con 0.
+        monkeypatch.setattr(s13, "_corre", corridas(lambda n: n / 1000 * 0.3))
+        with pytest.raises(SystemExit) as salida:
+            s13.main()
+        assert salida.value.code == 0, "un barrido que resuelve tiene que salir con 0"
+
+        # Caso NO SUPERADO: todas las escalas por encima del cociente. Sale con 1.
+        monkeypatch.setattr(s13, "_corre", corridas(lambda n: 10.0 + n / 100000))
+        with pytest.raises(SystemExit) as salida:
+            s13.main()
+        assert salida.value.code == 1, (
+            "el banco salió con 0 sin aprobar: es el defecto que la Fase 16 "
+            "declaró normativo y la 17 midió que este banco cometía"
+        )
 
     def test_el_rango_son_las_escalas_que_cumplen_no_los_extremos(self) -> None:
         """El «RANGO 2.000–5.000» era `min(ESCALAS)`–`max(ESCALAS)`.

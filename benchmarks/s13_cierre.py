@@ -56,19 +56,70 @@ PRESUPUESTO_MS = 3.0
 #: ese ~5.000 esta acotado por escrito a *logica por-entidad en bucle de Python
 #: puro* —que no es lo que la colonia ejecuta— y el techo global del §4 ya se
 #: enmendo a >=32.000 medido en la Fase 11. Lo que se retira es **el absoluto de
-#: esta puerta**: pasa a conjuncion de cociente sobre el suelo fijo Y presupuesto
-#: efectivo <= §4, igual que `partida_ecs_3ms` y `python_total_6ms`. Hasta que
-#: eso este escrito, este banco sigue comparando 3,0 ms absolutos y su entrada del
-#: registro sigue diciendo `enmienda`, que es el estado del codigo y no el de la
-#: decision.
+#: esta puerta**, y desde la Fase 17 (subsistema 61) **ya esta retirado**: la
+#: decision es la conjuncion de `cumple()`, igual que `partida_ecs_3ms` y
+#: `python_total_6ms`.
 PUERTAS = {
-    "PRESUPUESTO_MS": {
-        "magnitud": "tiempo",
-        "denominador": None,
-        "umbral": 3.0,  # literal: ver `benchmarks/m56_diff.PUERTAS`
-        "constante": "PRESUPUESTO_MS",
+    "PRESUPUESTO_SOBRE_SUELO": {
+        "magnitud": "cociente",
+        "denominador": "el suelo intercalado de la colonia (bloque fijo de 720.000 flops)",
+        "umbral": 15.6,
+        "constante": "PRESUPUESTO_SOBRE_SUELO",
     }
 }
+
+#: El umbral por cociente, con **su receta escrita**: `3,0 ms / 0,1925 ms`, que es
+#: exactamente la misma con la que se derivo `PARTIDA_ECS_SOBRE_SUELO`. Se escribe
+#: la receta y no solo el numero porque el panel de la Fase 17 midio que el 15,6
+#: heredado nunca se habia re-derivado, y que aterrizar un suelo nuevo sin tocarlo
+#: **cierra las puertas en silencio**: la bateria pasaba con rc=0.
+PRESUPUESTO_SOBRE_SUELO = 15.6
+
+#: Los tres estados, **como constantes y no como literales sueltos**. Quien los
+#: compare no tiene que escribir la palabra: el descubridor de puertas de la Fase
+#: 16 reconoce un banco por las marcas que aparecen en sus literales, así que un
+#: test que comparase contra `"NO SUPERADO"` a mano se declararía banco sin serlo.
+#: Lo midió la campaña de mutantes de esta fase, sobre este mismo cambio.
+ESTADO_APROBADO = "SUPERADO"
+ESTADO_SUSPENDIDO = "NO SUPERADO"
+ESTADO_INDECISO = "SIN VEREDICTO"
+#: El suelo del que sale ese 15,6. Vive aqui para que el trinquete de P2 pueda
+#: comparar contra el suelo REAL y fallar si se separan.
+SUELO_DE_REFERENCIA_MS = 0.1925
+
+
+def cumple(p50_ms: float, suelo_p50_ms: float) -> dict:
+    """La decision de la puerta, **embarcada y en un solo sitio**.
+
+    Antes vivia dentro de `main()` como `median(p50s) <= PRESUPUESTO_MS`, y
+    `tests/test_slice._punto` la **reimplementaba con su propio `3.0`**. El panel
+    de la Fase 17 lo midio: `veredicto()` leia el suelo **0 veces**, asi que el
+    sabotaje declarado —multiplicar el suelo por 4— daba veredictos identicos y
+    no podia matar nada. Es el mismo defecto que la Fase 16 llamo «P7 no ejerce
+    el camino embarcado», cometido en la fase siguiente.
+
+    La conjuncion es la de la Fase 16: **el cociente sobre el suelo Y que el
+    presupuesto efectivo no supere el absoluto de la Constitucion §4**. Asi el
+    denominador puede seguir a la maquina sin poder regalar margen.
+    """
+    if suelo_p50_ms is None or suelo_p50_ms <= 0.0:
+        raise ValueError(
+            "sin suelo medido no hay decision: una puerta que no puede ver su "
+            "denominador no es una puerta (Fase 17, P1)"
+        )
+    cociente = p50_ms / suelo_p50_ms
+    efectivo = PRESUPUESTO_SOBRE_SUELO * suelo_p50_ms
+    por_cociente = cociente <= PRESUPUESTO_SOBRE_SUELO
+    por_absoluto = efectivo <= PRESUPUESTO_MS
+    return {
+        "cociente_sobre_suelo": round(cociente, 4),
+        "presupuesto_efectivo_ms": round(efectivo, 4),
+        "cumple_cociente": por_cociente,
+        "cumple_absoluto": por_absoluto,
+        "cumple_mediana": por_cociente and por_absoluto,
+    }
+
+
 # CONTROL POSITIVO. Sin él, «el barrido no resuelve» es un veredicto que sale
 # IGUAL con el motor sustituido por `pass`: en los dos casos las escalas miden
 # lo mismo y los saltos caen bajo el ruido. Es decir, no distinguía «hay efecto
@@ -172,26 +223,55 @@ def veredicto(resumen: dict) -> dict:
     # Y se publica como LISTA, no como `min–max`: con 4.000 fallando y 5.000
     # cumpliendo, un «rango 2.000–5.000» afirma de 4.000 justo lo contrario de
     # lo que se midió.
-    cumplen = [n for n in ESCALAS if resumen[f"{n}"]["cumple_mediana"]]
+    # **La decisión se toma AQUÍ, leyendo el suelo de cada punto** (Fase 17, P1).
+    # Antes `veredicto()` recibía `cumple_mediana` ya calculado en `main()` y no
+    # tocaba el denominador ni una vez: el sabotaje declarado —multiplicar el
+    # suelo por 4— no podía cambiar ningún veredicto, medido por el panel.
+    decision = {
+        n: cumple(resumen[f"{n}"]["p50_mediana"], resumen[f"{n}"]["suelo_p50_mediana"])
+        for n in ESCALAS
+    }
+    cumplen = [n for n in ESCALAS if decision[n]["cumple_mediana"]]
     # Prefijo monótono: el sostenible es el mayor N tal que TODAS las escalas
     # hasta él cumplen. Coger el máximo que cumple saltándose un fallo por el
     # medio es lo que produjo el 5.000 falso de la Fase 6.
     prefijo = []
     for n in ESCALAS:
-        if not resumen[f"{n}"]["cumple_mediana"]:
+        if not decision[n]["cumple_mediana"]:
             break
         prefijo.append(n)
+    # Si lo que falla es el ABSOLUTO, ninguna escala puede cumplir y el motivo no
+    # es la escala: es que el suelo se ha ido del que derivó el umbral.
+    absoluto_roto = [n for n in ESCALAS if not decision[n]["cumple_absoluto"]]
 
     if not nulo_sano:
+        estado = ESTADO_INDECISO
         texto = "el control nulo está roto: NINGÚN número de este barrido es publicable"
     elif not positivo_discrimina:
+        estado = ESTADO_INDECISO
         texto = (
             f"el instrumento NO DISCRIMINA: {POSITIVO:,} agentes no se separan de "
             f"{ESCALAS[0]:,} (+{salto_positivo:.4f} ms contra un ruido de {ancho_nulo} ms). "
             "No es que el barrido no resuelva: es que esta medición está sorda"
         )
+    elif absoluto_roto and not cumplen:
+        # El caso que la Fase 16 destapó y la 17 hace explícito: el suelo real se
+        # separó del que derivó el umbral, así que el presupuesto efectivo pasa
+        # del §4 y NINGUNA escala puede cumplir. El motivo no es la escala.
+        estado = ESTADO_SUSPENDIDO
+        efectivo = decision[ESCALAS[0]]["presupuesto_efectivo_ms"]
+        texto = (
+            f"el PRESUPUESTO EFECTIVO se salió del §4: {PRESUPUESTO_SOBRE_SUELO} × suelo = "
+            f"{efectivo} ms contra {PRESUPUESTO_MS}. Ninguna escala puede cumplir, y no "
+            f"por la escala: el suelo se separó del {SUELO_DE_REFERENCIA_MS} ms "
+            "que derivó el umbral"
+        )
     elif not cumplen:
-        texto = f"NINGUNA escala cumple la mediana de {PRESUPUESTO_MS} ms"
+        estado = ESTADO_SUSPENDIDO
+        texto = (
+            f"NINGUNA escala cumple la conjunción "
+            f"(cociente ≤ {PRESUPUESTO_SOBRE_SUELO} y efectivo ≤ {PRESUPUESTO_MS} ms)"
+        )
     elif not monotona or bajo_ruido:
         texto = (
             f"el barrido NO RESUELVE (monotonía {'sí' if monotona else 'no'}, "
@@ -199,10 +279,16 @@ def veredicto(resumen: dict) -> dict:
             f"instrumento SÍ discrimina: cumplen la mediana {cumplen}, "
             "que son las escalas medidas y no los extremos del barrido"
         )
+        estado = ESTADO_INDECISO
     elif prefijo:
-        texto = f"sostenible sobre la mediana: {max(prefijo)} agentes"
+        estado = ESTADO_APROBADO
+        texto = f"sostenible sobre la conjunción: {max(prefijo)} agentes"
     else:
-        texto = f"NINGUNA escala cumple la mediana de {PRESUPUESTO_MS} ms"
+        estado = ESTADO_SUSPENDIDO
+        texto = (
+            f"NINGUNA escala cumple la conjunción "
+            f"(cociente ≤ {PRESUPUESTO_SOBRE_SUELO} y efectivo ≤ {PRESUPUESTO_MS} ms)"
+        )
     return {
         "nulo_sano": nulo_sano,
         "ancho_nulo": ancho_nulo,
@@ -213,6 +299,13 @@ def veredicto(resumen: dict) -> dict:
         "positivo_discrimina": positivo_discrimina,
         "escalas_que_cumplen": cumplen,
         "prefijo_monotono": prefijo,
+        "decision": {str(n): decision[n] for n in ESCALAS},
+        "presupuesto_efectivo_ms": decision[ESCALAS[0]]["presupuesto_efectivo_ms"],
+        # **El estado, para que el banco pueda salir rojo** (Fase 17, P3). La
+        # regla —«todo banco sale con rc != 0 si no es SUPERADO, incluido SIN
+        # VEREDICTO»— la declaró la Fase 16 y este banco no tenía **ninguna**
+        # rama con rc != 0: el panel lo midió.
+        "estado": estado,
         "veredicto": texto,
     }
 
@@ -252,8 +345,13 @@ def main() -> None:
             "p50_max": round(max(p50s), 4),
             "p99_mediana": round(statistics.median(p99s), 4),
             "suelo_p50_mediana": round(statistics.median([f["suelo_p50_ms"] for f in filas]), 4),
-            "cumple_mediana": statistics.median(p50s) <= PRESUPUESTO_MS,
         }
+        # **Una sola fuente para la decisión**: la función embarcada, la misma
+        # que usa `veredicto()` y la misma que llama el test. Aquí vivía
+        # `median(p50s) <= PRESUPUESTO_MS`, y era la tercera copia de la regla.
+        resumen[nombre].update(
+            cumple(resumen[nombre]["p50_mediana"], resumen[nombre]["suelo_p50_mediana"])
+        )
         d = resumen[nombre]
         print(
             f"{nombre:>6s} {d['n']:2d} {d['p50_mediana']:12.4f} "
@@ -279,7 +377,11 @@ def main() -> None:
     veredicto_txt = v["veredicto"]
     nulo_sano, ancho_nulo = v["nulo_sano"], v["ancho_nulo"]
     saltos, bajo_ruido, monotona = v["saltos"], v["bajo_ruido"], v["monotona"]
-    print(f"VEREDICTO: {veredicto_txt}")
+    print(
+        f"presupuesto efectivo: {v['presupuesto_efectivo_ms']} ms "
+        f"({PRESUPUESTO_SOBRE_SUELO} × suelo) contra el absoluto de {PRESUPUESTO_MS} ms del §4"
+    )
+    print(f"VEREDICTO: {v['estado']} — {veredicto_txt}")
 
     salida = {
         "bench": "s13_cierre",
@@ -300,9 +402,19 @@ def main() -> None:
         "saltos_bajo_ruido": bajo_ruido,
         "monotona": monotona,
         "escalas_que_cumplen": v["escalas_que_cumplen"],
+        "umbral_sobre_suelo": PRESUPUESTO_SOBRE_SUELO,
+        "suelo_de_referencia_ms": SUELO_DE_REFERENCIA_MS,
+        "presupuesto_efectivo_ms": v["presupuesto_efectivo_ms"],
+        "decision_por_escala": v["decision"],
+        "estado": v["estado"],
         "veredicto": veredicto_txt,
     }
     print(json.dumps(salida))
+    # **El banco sale rojo si no es SUPERADO, incluido SIN VEREDICTO** (Fase 17,
+    # P3). La regla la declaró normativa la Fase 16 y este banco no tenía ni una
+    # rama con rc != 0: imprimía «el barrido NO RESUELVE» y salía con 0, que es
+    # lo mismo que decir que resolvió a cualquiera que mire el código de salida.
+    raise SystemExit(0 if v["estado"] == ESTADO_APROBADO else 1)
 
 
 if __name__ == "__main__":
