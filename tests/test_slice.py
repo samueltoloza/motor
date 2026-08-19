@@ -736,8 +736,18 @@ class TestVeredictoDeS13:
             "con el suelo x4 el presupuesto efectivo es "
             f"{saboteado['presupuesto_efectivo_ms']} ms contra 3,0: no puede cumplir nadie"
         )
-        assert saboteado["estado"] == _s13().ESTADO_SUSPENDIDO, saboteado["estado"]
-        assert "PRESUPUESTO EFECTIVO" in saboteado["veredicto"], saboteado["veredicto"]
+        # **Y el veredicto que sale es SIN VEREDICTO, no un suspenso.** Un suelo
+        # ×4 no dice que el motor sea lento: dice que esa corrida no mide el
+        # motor. Meter la deriva DENTRO de la conjunción --como hizo la primera
+        # versión de esta fase-- convertía eso en un aprobado más ancho, y la
+        # revisión lo midió: 16 de 40 corridas aprobaban con la regla nueva y 0
+        # de 40 con la de antes.
+        assert saboteado["estado"] == _s13().ESTADO_INDECISO, saboteado["estado"]
+        assert "SUELO" in saboteado["veredicto"], saboteado["veredicto"]
+        assert saboteado["estado"] != sano["estado"], (
+            "el sabotaje del suelo tiene que CAMBIAR el veredicto; si no, no está "
+            "ejerciendo el camino que dice ejercer"
+        )
 
     def test_el_banco_sale_ROJO_si_no_es_SUPERADO(self, monkeypatch, capsys) -> None:
         """**El detector de `p3-rc-cero-siempre`** (Fase 17, P3).

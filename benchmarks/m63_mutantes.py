@@ -38,6 +38,13 @@ def _arnes():
     return modulo
 
 
+#: **Un mutante se declara por TEXTO, asi que renombrar una constante lo despega
+#: sin que nada avise.** Ha pasado tres veces en esta fase: `p3-rc-cero-siempre` y
+#: `p1-suelo-no-leido` quedaron en NO APLICA al tocar sus lineas. Lo unico que lo
+#: caza es que el arnes distinga NO APLICA de SOBREVIVE --confundirlos contaria
+#: como muerto un mutante que nunca corrio-- y que la campana se ejecute despues
+#: de cada cambio, no antes.
+#:
 #: `nombre -> (fichero, original, mutado, bancos, detector, esperado)`. El quinto
 #: campo es el que el v2 exige --**qué test tiene que morir**-- y el sexto es lo
 #: que el subsistema 62 obligó a añadir: **P4, P5 y P6 viven en un banco que el CI
@@ -52,7 +59,7 @@ MUTANTES = {
     # Este mutante devuelve la regla vieja, la de antes de la Fase 17.
     "p1-suelo-no-leido": (
         "benchmarks/s13_cierre.py",
-        '        "cumple_mediana": por_cociente and por_absoluto,',
+        '        "cumple_mediana": (por_cociente and por_absoluto) if valido else None,',
         '        "cumple_mediana": p50_ms <= PRESUPUESTO_MS,',
         ["tests/test_slice.py"],
         "test_el_SABOTAJE_DEL_SUELO_cambia_el_veredicto",
@@ -119,6 +126,26 @@ MUTANTES = {
         "test_lo_publicado_sale_de_la_CONSTANTE (Fase 16) · y P4 del banco",
         "MUERE",
     ),
+    # **P4: la ventana, que la revision marco como criterio sin mutante.**
+    "p4-ventana-a-medida": (
+        "benchmarks/s17_suelo.py",
+        "VENTANA_MAX = 0.67",
+        "VENTANA_MAX = 2.0",
+        ["tests/test_publicabilidad.py"],
+        "test_la_ventana_es_la_que_el_diseno_declara",
+        "MUERE",
+    ),
+    # **P7: el indulto por texto.** La primera carga de prueba de `ratificada` era
+    # `assert entrada.get("margen")`, o sea verdad de cadena: la revision indulto
+    # `partida_ecs_3ms` con 26 caracteres y 0 fallos.
+    "p7-margen-de-palabra": (
+        "tests/test_publicabilidad.py",
+        '            "medido 2026-08-18 a 512^2: cadena TGA 10,94 ms y PNG 420,42 contra "',
+        '            "porque si, y punto. "',
+        ["tests/test_publicabilidad.py"],
+        "test_cada_entrada_describe_algo_que_EXISTE",
+        "MUERE",
+    ),
     # **La corrección por el control nulo de P6.** Sin ella, el banco publicaría
     # la alternancia propia del motor --4,6 % medido-- como contaminación del
     # bloque. Este sí tiene detector barato, porque es una función pura.
@@ -130,6 +157,15 @@ MUTANTES = {
         "test_la_correccion_de_P6_divide_por_su_control",
         "MUERE",
     ),
+}
+
+#: **Los criterios de la fase SIN mutante, y por que.** La revision midio que 5 de
+#: 10 no lo tenian mientras los commits publicaban «5 muertos»: declararlos aqui
+#: es lo que impide que «5 de 5 mueren» se lea como «los diez estan cubiertos».
+SIN_MUTANTE = {
+    "P8": "vive en `s18_escalada.py`, que el CI no corre; su defecto se caza reejecutando",
+    "P9": "idem: la ablacion es del banco, no de la bateria",
+    "P10": "es prosa con estimacion, no un mecanismo ejecutable: no hay que mutar",
 }
 
 
@@ -164,6 +200,9 @@ def main(solo: str | None = None) -> int:
     despues = subprocess.run(["git", "status", "--short"], cwd=RAIZ, capture_output=True, text=True)
     print(f"\ngit status igual antes y despues: {antes.stdout == despues.stdout}")
     print(f"mutantes con veredicto inesperado: {inesperados}")
+    print(f"criterios SIN mutante, declarados: {len(SIN_MUTANTE)} de 10")
+    for cid, motivo in SIN_MUTANTE.items():
+        print(f"  {cid}: {motivo}")
     return 1 if inesperados else 0
 
 

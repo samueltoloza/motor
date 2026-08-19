@@ -91,7 +91,11 @@ PYTHON_TOTAL_MS = 6.0
 #: --`absoluto / suelo_de_referencia`-- sobre el suelo NUEVO: 3,0 / 0,8853 = 3,39
 #: y 6,0 / 0,8853 = 6,78. Los de antes (15,6 y 31,2) salian de un suelo de 0,1925
 #: ms que ya no existe: el bloque hace hoy ocho veces mas trabajo, a proposito.
-PARTIDA_ECS_SOBRE_SUELO = 3.04
+#: **Redondeados hacia ABAJO, y no es cosmetico**: `3,0/0,9882 = 3,0358` y
+#: `6,0/0,9882 = 6,0716`. Redondear hacia arriba hace que `K x referencia` pase
+#: del absoluto --3,0041 contra 3,0-- o sea que el umbral derivado afloja el
+#: presupuesto del §4 por el propio redondeo. Lo cazo el test de la guarda.
+PARTIDA_ECS_SOBRE_SUELO = 3.03
 PYTHON_TOTAL_SOBRE_SUELO = 6.07
 
 #: **El suelo del que salen esos dos cocientes, como CONSTANTE y no como prosa**
@@ -116,38 +120,45 @@ PYTHON_TOTAL_SOBRE_SUELO = 6.07
 #: de diferencia--, así que es propiedad de esta máquina y no del motor que mide.
 SUELO_DE_REFERENCIA_MS = 0.9882
 
-#: **Cuánto puede irse el suelo medido del de referencia antes de que sea deriva
-#: y no ruido.** Es el segundo brazo de la conjunción, y necesita tolerancia por
-#: la regla 8: sin ella, con el suelo de referencia puesto en la MEDIANA, el
-#: brazo absoluto suspende en la mitad de las corridas sobre código idéntico
-#: --un umbral que cae dentro de la banda de dispersión no es un criterio--.
+#: **Cuándo el suelo ha derivado tanto que la puerta no puede decidir.** No es
+#: una tolerancia que ensanche el techo --eso era el defecto REG-01 de la
+#: revisión-- sino una **guarda de validez**: por encima de esto, `SIN VEREDICTO`.
 #:
-#: El número sale de la dispersión medida del propio suelo: **max/p50 = 1,370**
-#: sobre las 22 corridas in situ, frías y bajo carga. 1,40 deja pasar ese ruido
-#: --incluida la corrida más lenta de todas-- y **no** deja pasar la deriva que la
-#: Fase 16 encontró, que era de 1,7-2,1x.
+#: El número sale de separar dos cosas que la primera versión mezclaba, y que un
+#: refutador midió por separado:
 #:
-#: **Y esto es una limitación de la máquina, no una elección de comodidad, y hay
-#: que decirla:** con la primera referencia --medida en frío-- la tolerancia
-#: cabía en 1,25; con la dispersión real, el guardián solo puede cazar derivas
-#: por encima de **1,40x**. Entre 1,00 y 1,40 esta máquina no distingue «el suelo
-#: se ha ido» de «hacía calor».
-SUELO_DERIVA_MAXIMA = 1.40
+#: - **dispersión intrínseca de la máquina: 1,041** (el suelo consigo mismo, sin
+#:   carga ajena);
+#: - **sensibilidad a contención: ×3,09** (con cinco lazos de CPU encima, el suelo
+#:   pasa de 0,8438 a 2,6058 ms).
+#:
+#: 1,10 deja pasar el ruido propio y manda a SIN VEREDICTO cualquier corrida con
+#: contención. Los tres números que circularon antes --1,370 declarado por mí,
+#: 1,824 y 2,500 medidos por dos revisores-- eran todos **carga**, no máquina.
+SUELO_DERIVA_MAXIMA = 1.10
 
-#: **Lo que ata el suelo de referencia al trabajo que el bloque hace.** Sin esto,
-#: multiplicar `SUELO_FLOPS` por ocho y no tocar `SUELO_DE_REFERENCIA_MS` deja las
-#: dos constantes describiendo máquinas distintas, y las puertas se cierran en
-#: silencio -- que es el contra-número que el panel de la Fase 17 midió.
+#: **Lo que ata el suelo de referencia al trabajo que el bloque hace, y por qué
+#: son TRES constantes y no un producto.**
 #:
-#: `0,9882 ms / 5,76 Mflop = 0,1716 ms por Mflop`, medido in situ. Un test
-#: comprueba la identidad, así que cambiar el trabajo obliga a rederivar el suelo
-#: y, con él, los dos umbrales. **Es determinista**: no mide tiempo, compara
-#: constantes -- la parte medida vive en `benchmarks/s17_suelo.py`, que es donde
-#: se puede usar el mismo instrumento que la puerta.
+#: La primera versión ataba `SUELO_FLOPS`, que es un producto —iteraciones ×
+#: muestra × 2— o sea una **hipérbola**: la revisión movió 96→960 iteraciones y
+#: 30.000→3.000 de muestra dejando el producto, el ms/Mflop, el suelo de
+#: referencia y los dos umbrales **intactos**, y el suelo real se fue **×3,538**
+#: con la batería en verde. Un trinquete que ata un producto no ata nada.
+#:
+#: Atando los factores, cada mutante muere por su propio aserto y sin cronómetro:
+#: el número de llamadas a `ufunc`, los bytes que se mueven, y el tipo. Los tres
+#: los verificó un refutador ejecutando los mutantes uno a uno.
+SUELO_LLAMADAS = 192
+SUELO_BYTES_MOVIDOS = 23_040_000
+SUELO_DTYPE = np.float32
+
+#: `0,9882 ms / 5,76 Mflop = 0,1716 ms por Mflop`, medido in situ. Se conserva
+#: como dato publicado, **no como trinquete**: ver arriba por qué no ataba.
 SUELO_MS_POR_MFLOP = 0.1716
 
 
-def puerta_sobre_suelo(medida_p50_ms, suelo_p50_ms, umbral_sobre_suelo):
+def puerta_sobre_suelo(medida_p50_ms, suelo_p50_ms, umbral_sobre_suelo, absoluto_ms):
     """La conjunción de las dos puertas del juego, **en un solo sitio**.
 
     Estaba escrita dos veces dentro del diccionario del JSON, y el test que la
@@ -168,7 +179,23 @@ def puerta_sobre_suelo(medida_p50_ms, suelo_p50_ms, umbral_sobre_suelo):
         return None, None, None
     cociente = medida_p50_ms / max(suelo_p50_ms, 1e-9)
     deriva = suelo_p50_ms / SUELO_DE_REFERENCIA_MS
-    veredicto = cociente <= umbral_sobre_suelo and deriva <= SUELO_DERIVA_MAXIMA
+    # **La guarda de validez va PRIMERO, y devuelve SIN VEREDICTO.**
+    #
+    # La version anterior de esta fase metia la deriva DENTRO de la conjuncion
+    # --«cociente <= K y deriva <= 1,40»-- afirmando por escrito que era lo mismo
+    # algebraicamente que `K x suelo <= absoluto`. No lo era: subia el techo real
+    # del §4 a `absoluto x 1,40`. Medido por la revision sobre 40 corridas: la
+    # regla nueva aprobaba **16 de 40** y la vieja **0 de 40**, y las dieciseis
+    # eran volteos False->True.
+    #
+    # La respuesta correcta a «el suelo se ha ido» no es ensanchar el techo: es
+    # decir que **no se puede medir**. Con esta forma, la revision midio 24 SIN
+    # VEREDICTO, 16 NO CUMPLE y **0 falsos CUMPLE** sobre las mismas corridas.
+    if deriva > SUELO_DERIVA_MAXIMA:
+        return None, round(cociente, 3), round(deriva, 3)
+    # Y los dos brazos de la Fase 16 vuelven intactos: el cociente Y que el
+    # presupuesto efectivo no supere el absoluto de la Constitucion §4.
+    veredicto = cociente <= umbral_sobre_suelo and umbral_sobre_suelo * suelo_p50_ms <= absoluto_ms
     return veredicto, round(cociente, 3), round(deriva, 3)
 
 
@@ -183,7 +210,7 @@ PUERTAS = {
     "partida_ecs_3ms": {
         "magnitud": "tiempo",
         "denominador": "el suelo fijo de 5.760.000 flops, intercalado con el frame",
-        "umbral": 3.04,  # literal: ver `benchmarks/m56_diff.PUERTAS`
+        "umbral": 3.03,  # literal: ver `benchmarks/m56_diff.PUERTAS`
         "constante": "PARTIDA_ECS_SOBRE_SUELO",
     },
     "python_total_6ms": {
@@ -214,6 +241,15 @@ SIN_HUD = "--sin-hud" in sys.argv
 #: mide dos ventanas termicas distintas ademas de costar una tarde. Pareado por
 #: frames adyacentes salen 300 pares en UNA corrida y dentro de la misma ventana,
 #: que es lo que la pregunta pide: si el bloque encarece al frame que acompana.
+#: **Con periodo 2 el experimento media un ALIASING, no el bloque.** `gameplay`
+#: reconstruye la rejilla cada 8 frames con un pico de +33 %, y como el periodo
+#: del etiquetado dividia a 8, la revision midio que **75 de 76 rebuilds caian
+#: en el brazo «tras el bloque»** y ninguno en el limpio. De ahi salia una
+#: «contaminacion» de 1,0599 que no era del bloque; con el aliasing roto, la
+#: contaminacion real medida es **0,9999 [0,9858..1,0163]**, o sea cero.
+#:
+#: Periodo 3, coprimo con 8: cada brazo recibe su parte de los rebuilds.
+SUELO_ALTERNO_PERIODO = 3
 SUELO_ALTERNO = "--suelo-alterno" in sys.argv
 #: **El control nulo de P6.** Etiqueta igual --pares contra impares-- pero corre
 #: el bloque en TODOS los frames, asi que los dos brazos son el mismo tratamiento
@@ -379,14 +415,14 @@ def calibrar_bloque(objetivo_ms: float):
     `coste >= objetivo*0,9` y el paso era siempre creciente— así que un sobrepaso
     no tenía vuelta: apuntando a 4,02 ms consiguió 6,81 y se quedó ahí.
     """
-    a = np.ones(SUELO_MUESTRA, dtype=np.float32)
+    a = np.ones(SUELO_MUESTRA, dtype=SUELO_DTYPE)
     b = np.empty_like(a)
 
     def bloque(iters: int) -> float:
         t0 = time.perf_counter()
         for _ in range(iters):
-            np.multiply(a, np.float32(1.000001), out=b)
-            np.add(b, np.float32(1.0), out=a)
+            np.multiply(a, SUELO_DTYPE(1.000001), out=b)
+            np.add(b, SUELO_DTYPE(1.0), out=a)
         return (time.perf_counter() - t0) * 1e3
 
     iters = 12
@@ -651,7 +687,13 @@ def main() -> dict:
             # luego el impar es el que viene detras del bloque y el par es el que
             # viene detras de un frame limpio. Etiquetarlo al reves invierte el
             # signo: medido, daba 0,8789 y parecia que el bloque abarataba.
-            (sim_tras_bloque if (SUELO_ALTERNO and i % 2 == 1) else sim_limpio).append(stats.sim_ms)
+            # El frame `i % P == 2` no entra en ninguno: esta a dos del bloque
+            # y su sitio no esta arbitrado.
+            resto = i % SUELO_ALTERNO_PERIODO
+            if SUELO_ALTERNO and resto == 1:
+                sim_tras_bloque.append(stats.sim_ms)
+            elif not SUELO_ALTERNO or resto == 2:
+                sim_limpio.append(stats.sim_ms)
             draws_total += stats.draws
             instancias_total += stats.instances
             extract.append(stats.extract_ms)
@@ -676,7 +718,7 @@ def main() -> dict:
                 # un suelo: es un espejo.
                 bloque_suelo = calibrar_bloque(0.0)[0]
                 iters_suelo = SUELO_ITERACIONES
-            if not SUELO_ALTERNO or SUELO_ALTERNO_NULO or i % 2 == 0:
+            if not SUELO_ALTERNO or SUELO_ALTERNO_NULO or i % SUELO_ALTERNO_PERIODO == 0:
                 coste_suelo = bloque_suelo(iters_suelo)
                 suelo_intercalado.append(coste_suelo)
             almacenado, _ = _colonia(engine.world)
@@ -786,6 +828,7 @@ def main() -> dict:
                 statistics.median(sim),
                 statistics.median(suelo_intercalado) if suelo_intercalado else None,
                 PARTIDA_ECS_SOBRE_SUELO,
+                PARTIDA_ECS_MS,
             )[0],
             "partida_ecs_presupuesto_efectivo_ms": round(
                 PARTIDA_ECS_SOBRE_SUELO * statistics.median(suelo_intercalado), 4
@@ -814,6 +857,7 @@ def main() -> dict:
                 statistics.median(total),
                 statistics.median(suelo_intercalado) if suelo_intercalado else None,
                 PYTHON_TOTAL_SOBRE_SUELO,
+                PYTHON_TOTAL_MS,
             )[0],
             "python_total_presupuesto_efectivo_ms": round(
                 PYTHON_TOTAL_SOBRE_SUELO * statistics.median(suelo_intercalado), 4

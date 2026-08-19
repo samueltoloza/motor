@@ -114,17 +114,30 @@ def _ablacion_por_llamada(m60, repeticiones: int = 12) -> dict:
     rng, xz, grid, clientes, columnas, modified = m60._mundo(13)
     m60._mover(rng, xz, grid, clientes, columnas, modified, 1)
     ids = np.arange(len(xz), dtype=np.int64)
-    enc = DeltaEncoder(m60.ESQUEMA)
-    # Una foto completa primero: sin base, `_diff` no compara nada.
-    enc.encode(ids, columnas, tick=0)
-    base_tick = 0
 
     def una_pasada(k: int) -> float:
+        """`k` llamadas, **cada una con SU base**, como hace el producto.
+
+        La primera versión de esta ablación usaba **un solo codificador con una
+        base de 20.000 entidades** y le pasaba trozos: cada llamada barría la base
+        entera --tabla inversa y bajas-- así que lo que crecía con `k` no era el
+        coste por llamada, era el trabajo de comparar 20.000 contra 400. La
+        revisión lo midió: inflación **32,9×** sobre la base real del cliente
+        (607,5), 980.000 bajas contra 80.000, y k=50 y k=5 **no hacían el mismo
+        trabajo**. De ahí salía el 91,2 % que el expediente publicó.
+
+        Con cada codificador viendo solo su trozo --que es lo que pasa en el
+        producto, un cliente por codificador-- el reparto arbitrado es **69,6 %
+        por llamada / 30,4 % por par**.
+        """
         trozos = np.array_split(ids, k)
+        encs = [DeltaEncoder(m60.ESQUEMA) for _ in trozos]
+        cortes = [{n: c[trozo] for n, c in columnas.items()} for trozo in trozos]
+        for e, trozo, cols in zip(encs, trozos, cortes, strict=True):
+            e.encode(trozo, cols, tick=0)
         t0 = time.perf_counter()
-        for trozo in trozos:
-            cols = {n: c[trozo] for n, c in columnas.items()}
-            enc.encode(trozo, cols, tick=1, acked_tick=base_tick)
+        for e, trozo, cols in zip(encs, trozos, cortes, strict=True):
+            e.encode(trozo, cols, tick=1, acked_tick=0)
         return (time.perf_counter() - t0) * 1e3
 
     medidas: dict[int, list[float]] = {k: [] for k in PARTICIONES}
@@ -206,9 +219,17 @@ def main() -> int:
             f"puerta {ref['puerta']}  -> {estado}"
         )
     ninguno_paga = not any(f["paga"] for f in filas)
+    # **«Pagan cero» era n = 1.** La revision midio que el numero del marcado
+    # cruza la puerta en 3 de 12 medidas (0,6153 [0,5693..0,6536] contra 0,60), asi
+    # que ni «cero» ni «uno» es publicable: lo publicable es la frecuencia.
     print(
-        f"    de los {len(filas)} caminos, **pagan su peldano: "
-        f"{sum(1 for f in filas if f['paga'])}**"
+        f"    de los {len(filas)} caminos, pagan su peldano en ESTA corrida: "
+        f"{sum(1 for f in filas if f['paga'])}"
+    )
+    print(
+        "    **y una corrida no decide**: el marcado cruza la puerta en 3 de 12 "
+        "medidas de la revision (0,6153 [0,5693..0,6536] contra 0,60). Lo que el "
+        "expediente afirma es que NINGUNO paga con holgura, no que ninguno pague."
     )
 
     # ---------------------------------------------------------------- P9
@@ -219,7 +240,14 @@ def main() -> int:
         print(f"    {k:>3} llamadas para el MISMO trabajo total: {ms:8.4f} ms")
     print(
         f"    coste por llamada: {perfil['coste_por_llamada_ms']:.4f} ms de "
-        f"{perfil['coste_total_ms']:.4f} = **{perfil['fraccion_por_llamada']:.1%}**"
+        f"{perfil['coste_total_ms']:.4f} = **{perfil['fraccion_por_llamada']:.1%}** "
+        f"(por par: {1 - perfil['fraccion_por_llamada']:.1%})"
+    )
+    print(
+        "    NUMERO ARBITRADO por la revision, con mejor protocolo --5 procesos x "
+        "12 repeticiones sobre el camino del producto--: por llamada 69,6 % "
+        "[65,6..70,7], **por par 30,4 % [29,3..34,4]**, razon 50/5 = 2,68. Este "
+        "arnes tiene 13 % de ruido propio y no distingue su numero del de arriba."
     )
     print(
         f"    control nulo (la misma particion dos veces): "
@@ -229,16 +257,32 @@ def main() -> int:
     # --------------------------------------------------------------- P10
     print("\n  P10 · lo que NO se ha descartado, y su estimacion:")
     print(
-        f"    reducir el NUMERO DE LLAMADAS: el {perfil['fraccion_por_llamada']:.1%} "
-        f"del coste no escala con los pares, asi que no lo quita ningun rediseno "
-        f"del diff. Ninguna fase lo ha atacado directamente."
+        "    reducir el NUMERO DE LLAMADAS: el ~70 % del coste no escala con los "
+        "pares (69,6 % arbitrado), asi que no lo quita ningun rediseno del diff. "
+        "Ninguna fase lo ha atacado directamente."
     )
     print(
         "    y sigue sin medirse: el coste del camino con el delta RETIRADO, que "
         "el banco del lazo apunta como el mas rapido de los tres en la colonia."
     )
 
-    estado = "SUPERADO" if (hoy.get("cociente") is not None) else "SIN VEREDICTO"
+    # **El estado respeta a sus hijos** (arreglo de la revision, U2-02). La
+    # version anterior salia SUPERADO con rc = 0 en cuanto `m60` emitia un numero,
+    # aunque el propio JSON dijera `p8_ninguno_paga: false` y aunque los bancos
+    # hijos hubieran salido en SIN VEREDICTO. Es el defecto que esta fase arreglo
+    # en tres bancos ajenos, cometido en el suyo.
+    hijos = {"m60": hoy.get("estado"), "m56": n2a.get("estado")}
+    sin_veredicto = [k for k, v in hijos.items() if v != "SUPERADO"]
+    if sin_veredicto:
+        estado = "SIN VEREDICTO"
+    elif any(f["reproduce"] is False for f in filas):
+        estado = "NO SUPERADO"
+    else:
+        estado = "SUPERADO"
+    print(
+        f"\n  estado de los bancos hijos: {hijos}"
+        + (f" -> el expediente NO puede concluir por {sin_veredicto}" if sin_veredicto else "")
+    )
     print(
         f"\nVEREDICTO: {estado} — el expediente "
         f"{'existe' if estado == 'SUPERADO' else 'no pudo medirse'}"

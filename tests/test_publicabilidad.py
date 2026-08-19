@@ -106,7 +106,7 @@ ABSOLUTOS_HEREDADOS = {
         "salida": "cociente",
         "denominador": "el suelo fijo de 5.760.000 flops, intercalado con el frame",
         "fase": 16,
-        "nota": "3,0 / 0,9882 ms del suelo medido in situ = 3,04x (rederivado en la Fase 17, 62)",
+        "nota": "3,0 / 0,9882 ms del suelo in situ = 3,03x, redondeado hacia abajo (F17)",
     },
     "python_total_6ms": {
         "fichero": "games/colonia/__main__.py",
@@ -129,7 +129,7 @@ ABSOLUTOS_HEREDADOS = {
             "hace --ese ~5.000 esta acotado por escrito a logica por-entidad en "
             "bucle de Python puro, y el techo global ya se enmendo a >=32.000 en "
             "la Fase 11-- y que lo que se retira es el absoluto. Hoy la decision "
-            "es `s13_cierre.cumple()`: cociente <= 3,04 Y el suelo medido sin "
+            "es `s13_cierre.cumple()`: cociente <= 3,03 Y el suelo medido sin "
             "irse mas de 1,40x del de referencia. El panel de la Fase 17 midio "
             "que `veredicto()` leia el suelo 0 veces y que la regla estaba "
             "TRIPLICADA (main, veredicto y "
@@ -411,10 +411,18 @@ class TestN1:
         if entrada["salida"] == "ratificada":
             # **La carga de prueba de un absoluto que se queda.** Sin esto,
             # `ratificada` sería la palabra con la que cualquier puerta por
-            # absoluto se indulta a sí misma.
-            assert entrada.get("margen"), (
-                f"{clave} ratifica un absoluto y no publica su margen medido: es "
-                f"exactamente el indulto que el registro existe para impedir"
+            # absoluto se indulta a sí misma — y la revisión midió que la primera
+            # versión, `assert entrada.get("margen")`, era exactamente eso: verdad
+            # de cadena. `partida_ecs_3ms` se indultaba con 26 caracteres de texto
+            # y 0 fallos.
+            margen = entrada.get("margen") or ""
+            assert re.search(r"\d", margen), (
+                f"{clave} ratifica un absoluto y su margen no tiene ni un número: {margen!r}"
+            )
+            assert "ms" in margen, f"{clave}: el margen no dice en qué unidad mide"
+            assert re.search(r"n\s*=\s*\d+|\d+\s+corridas|medido", margen), (
+                f"{clave}: el margen no dice CUÁNTAS medidas hay detrás. Un margen "
+                f"sin n es una frase, y la regla 8 pide dispersión: {margen!r}"
             )
 
     def test_el_veredicto_es_CUANTAS_salieron(self, capsys) -> None:
@@ -572,33 +580,39 @@ class TestP7Suelo:
             )
 
     def test_ninguna_puerta_se_cierra_en_SILENCIO(self) -> None:
-        """**P2 (Fase 17), el trinquete.** Es el contra-número del panel.
+        """**P2, el trinquete.** Ata los FACTORES del trabajo, no su producto.
 
-        Medido allí: *aterrizar un suelo nuevo sin rederivar `K` pasa la batería
-        entera con `rc = 0`*. El subsistema 62 subió el trabajo del bloque ×8 para
-        que el suelo midiera en la ventana del frame; sin rederivar, el
-        presupuesto efectivo pasaba de 1,31 a 15,10 ms con las dos puertas
-        cerradas y **nada fallaba**.
+        La primera versión ataba `SUELO_FLOPS`, que es iteraciones × muestra × 2,
+        o sea una hipérbola. La revisión lo rompió con dos cambios que se
+        cancelan: 96→960 iteraciones y 30.000→3.000 de muestra dejan el producto
+        intacto —y con él el ms/Mflop, el suelo de referencia y los dos
+        umbrales— mientras **el suelo real se va ×3,538** y la batería sigue
+        verde. El presupuesto efectivo llegaba a 10,52 ms contra los 3,0 del §4.
 
-        **Es determinista a propósito.** La primera versión medía el bloque aquí
-        dentro y comparaba contra una banda derivada de corridas de la colonia:
-        dos instrumentos distintos. Ejecutado, el mismo commit daba 1,31 ms desde
-        el juego y 10,61 desde pytest — el test habría fallado por la diferencia
-        de instrumento y no por un defecto. La parte medida vive en
-        `benchmarks/s17_suelo.py`, con el instrumento de la puerta.
-
-        Lo que se comprueba aquí es la cadena de constantes: **el trabajo declarado
-        fija el suelo de referencia, y el suelo de referencia fija los umbrales**.
-        Romper un eslabón sin tocar los otros rompe el CI.
+        Los tres factores que sí lo atan, cada uno con su mutante muerto:
+        cuántas llamadas a `ufunc`, cuántos bytes se mueven, y de qué tipo.
         """
         c = self._colonia()
+        assert c.SUELO_ITERACIONES * 2 == c.SUELO_LLAMADAS, (
+            f"el bloque hace {c.SUELO_ITERACIONES * 2} llamadas a ufunc y declara "
+            f"{c.SUELO_LLAMADAS}: subir las iteraciones sin decirlo mueve el suelo"
+        )
+        bytes_por_valor = np.dtype(c.SUELO_DTYPE).itemsize
+        movidos = c.SUELO_LLAMADAS * c.SUELO_MUESTRA * bytes_por_valor
+        assert movidos == c.SUELO_BYTES_MOVIDOS, (
+            f"el bloque mueve {movidos:,} bytes y declara {c.SUELO_BYTES_MOVIDOS:,}. "
+            f"Cambiar muestra o tipo sin tocar esto es como el suelo se va ×3,5 con "
+            f"el CI en verde"
+        )
+        assert c.SUELO_DTYPE is np.float32, (
+            f"el bloque trabaja en {c.SUELO_DTYPE}: pasar a float64 multiplica el "
+            f"suelo por 2,2 y el presupuesto efectivo llega a 6,48 ms contra 3,0, "
+            f"medido, con 0 tests en rojo"
+        )
+        # Y la receta sigue atando el suelo de referencia a los umbrales.
         esperado = c.SUELO_MS_POR_MFLOP * c.SUELO_FLOPS / 1e6
         assert abs(c.SUELO_DE_REFERENCIA_MS - esperado) / esperado < 0.01, (
-            f"el bloque declara {c.SUELO_FLOPS:,} flops, que a "
-            f"{c.SUELO_MS_POR_MFLOP} ms/Mflop son {esperado:.4f} ms, y el suelo de "
-            f"referencia dice {c.SUELO_DE_REFERENCIA_MS}. Si el trabajo ha subido a "
-            f"propósito hay que rederivar el suelo Y con él los dos umbrales, o las "
-            f"puertas se cierran sin que nadie lo escriba"
+            f"{c.SUELO_DE_REFERENCIA_MS} contra {esperado:.4f} ms derivados del trabajo declarado"
         )
 
     def test_el_suelo_NO_persigue_a_lo_que_mide(self, capsys) -> None:
@@ -723,23 +737,24 @@ class TestP7Embarcado:
         # Un motor que cumple el cociente con holgura, medido contra el suelo de
         # referencia: 0,6 contra un umbral de 3,39.
         sano, cociente_sano, deriva_sana = c.puerta_sobre_suelo(
-            0.6 * ref, ref, c.PARTIDA_ECS_SOBRE_SUELO
+            0.6 * ref, ref, c.PARTIDA_ECS_SOBRE_SUELO, c.PARTIDA_ECS_MS
         )
         assert sano is True and deriva_sana <= c.SUELO_DERIVA_MAXIMA
 
         # El MISMO motor con el suelo derivado 1,8x --la magnitud que la revisión
         # de la Fase 16 midió--. El cociente no se entera: es idéntico.
         derivado, cociente_derivado, deriva = c.puerta_sobre_suelo(
-            0.6 * ref * 1.8, ref * 1.8, c.PARTIDA_ECS_SOBRE_SUELO
+            0.6 * ref * 1.8, ref * 1.8, c.PARTIDA_ECS_SOBRE_SUELO, c.PARTIDA_ECS_MS
         )
         assert cociente_derivado == cociente_sano, (
             "el cociente tiene que ser invariante a la deriva del suelo: si cambia, "
             "el escenario no está midiendo lo que dice"
         )
         assert deriva > c.SUELO_DERIVA_MAXIMA
-        assert derivado is False, (
-            f"con el suelo derivado {deriva}x la puerta sigue aprobando: el segundo "
-            f"brazo no está haciendo nada y el cociente solo no puede verlo"
+        assert derivado is None, (
+            f"con el suelo derivado {deriva}x la puerta tiene que decir SIN VEREDICTO "
+            f"(None), no un booleano: el cociente solo no ve la deriva, y ensanchar el "
+            f"techo para taparla fue el defecto REG-01 de la revision"
         )
 
     def test_la_tolerancia_de_deriva_no_tapa_la_deriva_que_la_F16_midio(self) -> None:
@@ -750,14 +765,42 @@ class TestP7Embarcado:
         encontró. Si alguien la sube hasta tragarse ese caso, este test cae.
         """
         c = self._colonia()
-        assert c.SUELO_DERIVA_MAXIMA >= 1.370, (
-            "la tolerancia no cubre ni la dispersión medida del suelo: la puerta "
-            "suspenderá sobre código idéntico"
+        assert c.SUELO_DERIVA_MAXIMA >= 1.041, (
+            "la guarda no cubre ni la dispersión INTRÍNSECA del suelo (1,041 medido "
+            "con la máquina sola): mandaría a SIN VEREDICTO corridas sanas"
         )
         assert c.SUELO_DERIVA_MAXIMA < 1.7, (
             f"tolerancia {c.SUELO_DERIVA_MAXIMA}x: se traga la deriva de 1,7-2,1x que "
             f"la revisión de la Fase 16 midió, que es justo lo que la guarda existe "
             f"para cazar"
+        )
+
+
+class TestP4Ventana:
+    """La ventana de P4 dice lo que su prosa dice (Fase 17, tras la revisión).
+
+    El banco la expresa como fracción del presupuesto del §4 —`[0,17..0,67]`— y
+    el diseño la escribió en milisegundos —`[0,5..2,0]`—. Si alguien ensancha la
+    fracción, la frase del diseño deja de ser verdad y ningún test se entera: la
+    revisión lo marcó como criterio sin mutante.
+    """
+
+    def _s17(self):
+        ruta = RAIZ / "benchmarks" / "s17_suelo.py"
+        spec = importlib.util.spec_from_file_location("s17_suelo", ruta)
+        modulo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modulo)
+        return modulo
+
+    def test_la_ventana_es_la_que_el_diseno_declara(self) -> None:
+        s17 = self._s17()
+        assert pytest.approx(0.5, abs=0.02) == s17.VENTANA_MIN * s17.PRESUPUESTO_ECS_MS, (
+            f"la ventana empieza en {s17.VENTANA_MIN * s17.PRESUPUESTO_ECS_MS:.3f} ms "
+            f"y el diseño declara 0,5"
+        )
+        assert pytest.approx(2.0, abs=0.02) == s17.VENTANA_MAX * s17.PRESUPUESTO_ECS_MS, (
+            f"la ventana acaba en {s17.VENTANA_MAX * s17.PRESUPUESTO_ECS_MS:.3f} ms "
+            f"y el diseño declara 2,0. Ensancharla es mover la portería"
         )
 
 

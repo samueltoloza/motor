@@ -63,7 +63,7 @@ PUERTAS = {
     "PRESUPUESTO_SOBRE_SUELO": {
         "magnitud": "cociente",
         "denominador": "el suelo intercalado de la colonia (bloque fijo de 5.760.000 flops)",
-        "umbral": 3.04,
+        "umbral": 3.03,
         "constante": "PRESUPUESTO_SOBRE_SUELO",
     }
 }
@@ -76,7 +76,7 @@ PUERTAS = {
 #:
 #: Rederivado en el subsistema 62, cuando el suelo paso de 720.000 a 5.760.000
 #: flops por muestra y de 0,1925 a 0,9882 ms medidos in situ (22 corridas, frias y bajo carga).
-PRESUPUESTO_SOBRE_SUELO = 3.04
+PRESUPUESTO_SOBRE_SUELO = 3.03
 
 #: Los tres estados, **como constantes y no como literales sueltos**. Quien los
 #: compare no tiene que escribir la palabra: el descubridor de puertas de la Fase
@@ -86,11 +86,10 @@ PRESUPUESTO_SOBRE_SUELO = 3.04
 ESTADO_APROBADO = "SUPERADO"
 ESTADO_SUSPENDIDO = "NO SUPERADO"
 ESTADO_INDECISO = "SIN VEREDICTO"
-#: El suelo del que sale ese 3,39, y la deriva que se le tolera. Los dos numeros
-#: son los mismos que los de la colonia, medidos in situ sobre 8 corridas: ver
-#: `games/colonia/__main__.SUELO_DE_REFERENCIA_MS`.
+#: El suelo del que sale ese 3,03 y la guarda de validez. Los dos numeros son
+#: los mismos que los de la colonia: ver `games/colonia/__main__`.
 SUELO_DE_REFERENCIA_MS = 0.9882
-SUELO_DERIVA_MAXIMA = 1.40
+SUELO_DERIVA_MAXIMA = 1.10
 
 
 def cumple(p50_ms: float, suelo_p50_ms: float) -> dict:
@@ -116,20 +115,21 @@ def cumple(p50_ms: float, suelo_p50_ms: float) -> dict:
     efectivo = PRESUPUESTO_SOBRE_SUELO * suelo_p50_ms
     deriva = suelo_p50_ms / SUELO_DE_REFERENCIA_MS
     por_cociente = cociente <= PRESUPUESTO_SOBRE_SUELO
-    # **El segundo brazo vigila la DERIVA DEL SUELO**, no un presupuesto. Escrito
-    # como `K x suelo <= absoluto` era lo mismo algebraicamente y se leia como
-    # otra cosa: con la referencia puesta en la mediana, suspendia la mitad de las
-    # corridas sobre codigo identico. La tolerancia sale de la dispersion medida
-    # del propio suelo (max/p50 = 1,370) y no deja pasar la deriva de 1,7-2,1x que
-    # la Fase 16 encontro.
-    por_absoluto = deriva <= SUELO_DERIVA_MAXIMA
+    # **Los dos brazos de la Fase 16, intactos**, y la deriva como GUARDA DE
+    # VALIDEZ por encima -- no dentro. Meterla dentro de la conjuncion subia el
+    # techo real del §4 a `absoluto x tolerancia`: la revision midio 16 de 40
+    # corridas aprobando con la regla nueva y 0 de 40 con la vieja.
+    por_absoluto = efectivo <= PRESUPUESTO_MS
+    valido = deriva <= SUELO_DERIVA_MAXIMA
     return {
         "cociente_sobre_suelo": round(cociente, 4),
         "presupuesto_efectivo_ms": round(efectivo, 4),
         "suelo_deriva": round(deriva, 4),
         "cumple_cociente": por_cociente,
         "cumple_absoluto": por_absoluto,
-        "cumple_mediana": por_cociente and por_absoluto,
+        "suelo_valido": valido,
+        # `None` es SIN VEREDICTO: el suelo se fue y la corrida no mide el motor.
+        "cumple_mediana": (por_cociente and por_absoluto) if valido else None,
     }
 
 
@@ -256,8 +256,19 @@ def veredicto(resumen: dict) -> dict:
     # Si lo que falla es el ABSOLUTO, ninguna escala puede cumplir y el motivo no
     # es la escala: es que el suelo se ha ido del que derivó el umbral.
     absoluto_roto = [n for n in ESCALAS if not decision[n]["cumple_absoluto"]]
+    # Y si el suelo derivó más de la guarda, la corrida no mide el motor: no hay
+    # veredicto que dar, ni bueno ni malo.
+    suelo_ido = [n for n in ESCALAS if not decision[n]["suelo_valido"]]
 
-    if not nulo_sano:
+    if suelo_ido:
+        estado = ESTADO_INDECISO
+        texto = (
+            f"el SUELO derivó más de {SUELO_DERIVA_MAXIMA}× del de referencia en "
+            f"{len(suelo_ido)} de {len(ESCALAS)} escalas (deriva "
+            f"{decision[suelo_ido[0]]['suelo_deriva']}): esta corrida mide la máquina, "
+            f"no el motor, y no hay veredicto que dar"
+        )
+    elif not nulo_sano:
         estado = ESTADO_INDECISO
         texto = "el control nulo está roto: NINGÚN número de este barrido es publicable"
     elif not positivo_discrimina:

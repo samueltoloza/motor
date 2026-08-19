@@ -30,22 +30,35 @@ distintos**, nunca re-derivado. El director cerró el frente con expediente.
 
 | camino | fase | publicado | **hoy** | ¿reproduce? | puerta | ¿paga? |
 |---|---|---|---|---|---|---|
-| Lote (`BatchEncoder`) | 15 | 0,8798 [0,8087..0,9836] | *no reejecutado* | — | 0,25 | **no** |
-| Marcado por entidad (N2a) | 15 | 0,6640 [0,6101..0,7027] | **0,6709** | **sí** | 0,60 | **no** |
-| Tabla inversa densa (P4) | 16 | 0,8482 | **0,8637** | **sí** | 0,60 | **no** |
+| Lote (`BatchEncoder`) | 15 | 0,8798 [0,8087..0,9836] | **0,8766** | **sí** | 0,25 | **no** |
+| Marcado por entidad (N2a) | 15 | 0,6640 [0,6101..0,7027] | **0,6536** | **sí** | 0,60 | **no** |
+| Tabla inversa densa (P4) | 16 | 0,8482 | **0,7353** | **sí** | 0,60 | **no** |
 | Vectorización del eje de clientes | 17 | 0,6092 [0,5979..0,6763] | *no implementada* | — | 0,60 | **no** |
 
-**De los cuatro caminos, pagan su peldaño: cero.**
+**De los cuatro caminos, ninguno paga su peldaño con holgura — y «cero» era n = 1.**
 
-Los dos que se reejecutaron **reproducen** dentro de la tolerancia declarada
-(0,15 en cociente, derivada de la deriva de esta máquina medida en el subsistema
-62: 1,370 entre frío y carga sostenida).
+La primera versión de este expediente publicaba «pagan cero» sobre una sola
+corrida. La revisión midió que el número del marcado **cruza la puerta en 3 de 12
+medidas** (0,6153 [0,5693..0,6536] contra 0,60), así que ni «cero» ni «uno» es
+publicable: lo publicable es la frecuencia. Lo que el expediente afirma es que
+**ninguno paga con margen**, no que ninguno pague nunca.
+
+Los **tres** que se reejecutaron reproducen dentro de la tolerancia declarada.
+
+Sobre esa tolerancia, y hay que decirlo porque es un defecto propio: **0,15 se
+justifica como cociente y se aplica como diferencia**, y `0,6640 − 0,15 = 0,514`
+queda por debajo de 0,60 — o sea que «reproduce» **nunca puede proteger a
+«paga»**, y las dos columnas de la tabla son independientes por construcción. La
+revisión midió además que la dispersión real de `m60` entre corridas es **0,0869,
+un 58 % de la tolerancia**, así que 0,15 es holgada pero no absurda.
 
 ### Lo que no se reejecutó, y por qué
 
-- **El lote** vive en `benchmarks/m52b_lote.py`, que no publica JSON y que
-  ningún test del CI toca —deuda 26 del Estado del motor, viva desde la Fase 14—.
-  Se declara sin reejecutar en vez de copiar su número como si se hubiera medido.
+- **El lote sí se podía reejecutar, y la primera versión de este expediente lo
+  declaró «no reejecutado» sin intentarlo.** Corre en segundos: **0,8766** contra
+  el 0,8798 publicado. Sigue siendo cierto que `m52b_lote.py` no publica JSON y
+  que ningún test del CI lo toca —deuda 26 del Estado del motor, viva desde la
+  Fase 14—, pero eso no es motivo para no ejecutarlo.
 - **La vectorización no existe**: su número es el suelo por ablación que midió el
   refutador del panel, no una implementación. Un suelo no es una medida del
   camino: es la cota de lo mejor que podría dar.
@@ -68,44 +81,48 @@ El §2 exige perfilado «sobre presupuesto de frame real, con dispersión y esta
 térmico». La pregunta que decide el frente es dónde está el coste: **en el trabajo
 por par cliente-entidad, o en el número de llamadas.**
 
-El mismo trabajo total, partido en `k` llamadas:
+**El número arbitrado**, medido por el refutador con base coherente y el camino
+del producto, 5 procesos × 12 repeticiones, control nulo 1,053:
 
-| llamadas | tiempo del MISMO trabajo |
+| | fracción del coste |
 |---|---|
-| 5 | **3,5339 ms** |
-| 10 | 5,2184 ms |
-| 25 | 10,1476 ms |
-| 50 | **19,7227 ms** |
+| **por llamada** | **69,6 % [65,6..70,7]** |
+| **por par cliente-entidad** | **30,4 % [29,3..34,4]** |
+| razón 50 llamadas / 5 llamadas | **2,68 [2,48..2,80]** |
 
-**Coste por llamada: 17,99 ms de 19,72 = 91,2 %.** Control nulo (la misma
-partición dos veces): **1,1342×** de ruido propio, o sea que el efecto —5,6×
-entre los extremos— es cuarenta veces mayor que el ruido del arnés.
+### El 91,2 % que este expediente publicó primero era el arnés
+
+La primera ablación fijaba **una base de 20.000 entidades** que `_diff` barre
+entera en cada llamada, cuando en el producto la base del cliente son **607,5**:
+inflación **32,9×**. Y las particiones no hacían el mismo trabajo — 980.000 bajas
+con k=50 contra 80.000 con k=5. Con cada codificador viendo solo su trozo, como
+en el producto, **19,8 de los 91 puntos desaparecen**.
+
+Corregido el arnés, este banco mide hoy **82,4 % por llamada con un control nulo
+de 1,3212**, o sea 32 % de ruido propio bajo carga: **no distingue su número del
+arbitrado**, y por eso publica el del refutador y no el suyo.
 
 ### Lo que esto cambia, y lo que no
 
-**Cambia el nombre del frente.** «El trabajo por par cliente-entidad» describe el
-9 % del coste, no el 73 % que la Fase 14 atribuyó al diff. Lo que domina es la
-**granularidad**: 50 llamadas pequeñas cuestan 5,6× lo que 5 grandes con el mismo
-trabajo dentro.
+**Matiza el nombre del frente, no lo derriba.** «El trabajo por par
+cliente-entidad» describe el **30 %** del coste, no el 73 % que la Fase 14
+atribuyó al diff — pero tampoco el 9 % que este expediente llegó a publicar. El
+factor de exageración fue **3,3×**.
 
-**No cambia** que el lote ya se probó dos veces y no pagó. Agrupar llamadas por
-cliente choca con que los conjuntos visibles son casi disjuntos —Jaccard medio
-0,0204, medido por el panel de la Fase 16—, así que agrupar obliga a materializar
-o a recortar, y eso es lo que las Fases 14 y 15 midieron en 0,88×.
+**No cambia** que el lote se probó dos veces y no pagó: agrupar llamadas choca con
+que los conjuntos visibles son casi disjuntos (Jaccard medio 0,0204).
 
-### Los límites de esta medida, dichos aquí y no después
+### Los límites de esta medida
 
 - La ablación parte **el conjunto de entidades** en `k` llamadas; el producto hace
-  una llamada **por cliente** con su conjunto visible. La granularidad es
-  parecida —400 entidades por llamada contra las ~563 reales— pero **no es el
-  mismo experimento**.
+  una llamada **por cliente**. La granularidad es parecida pero **no es el mismo
+  experimento**.
 - Mide `encode` entero, no solo `_diff`: incluye empaquetado, cabecera y scratch.
-- El control nulo da 1,1342, que es ruido alto. La conclusión aguanta porque el
-  efecto es 5,6×, pero **cualquier afirmación de precisión por debajo del 13 % no
-  es publicable con este arnés**.
-- Una sola semilla, un solo régimen de fracción móvil.
-
----
+- `benchmarks/m52b_lote.py` mide **76,8 %** de diff sobre pares en su propio
+  reparto, que **no es el mismo experimento** —es el codificador por lotes,
+  repartido por etapas— y queda como tercera lectura sin conciliar.
+- Con control nulo entre 1,05 y 1,32 según la carga, **nada por debajo del 5 % es
+  publicable con este arnés, y nada por debajo del 32 % bajo carga**.
 
 ## 4. P10 — lo que NO se ha descartado
 
@@ -113,7 +130,7 @@ El §2 exige descartar el rediseño algorítmico **y** la vectorización. Lo que
 expediente puede afirmar es que **cuatro rediseños concretos no pagan**, y eso no
 es lo mismo que haber descartado la clase. Queda sin atacar, con su estimación:
 
-1. **Reducir el número de llamadas.** El **91,2 %** del coste no escala con los
+1. **Reducir el número de llamadas.** El **69,6 %** del coste no escala con los
    pares, así que ningún rediseño del diff lo quita. Ninguna fase lo ha atacado
    directamente: la 14 y la 15 probaron **agrupar** llamadas —que es otra cosa— y
    chocaron con los conjuntos disjuntos. Lo que no se ha probado es **reducirlas**:
