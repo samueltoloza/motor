@@ -1,13 +1,13 @@
 # Estado del motor — informe transversal
 
-**Fecha:** 2026-08-18 · **Fases 0–16 cerradas** · **1.600 tests** con `--hardware`
+**Fecha:** 2026-08-18 · **Fases 0–17 cerradas** · **1.617 tests** con `--hardware`
 
 Este documento reúne, en un solo sitio, **qué hay implementado y qué mide cada
 pieza**. No sustituye a los informes de fase: cada número de aquí sale de uno de
 ellos y enlaza a él. Lo que añade es la vista de conjunto — qué se optimizó, con
 qué factor, y qué sigue sin cerrarse.
 
-**Máquina de referencia, la misma en las diecisiete fases:** Intel Core i7-1065G7 (Ice
+**Máquina de referencia, la misma en las dieciocho fases:** Intel Core i7-1065G7 (Ice
 Lake, 4c/8t) · 16 GB · Intel Iris Plus (iGPU) · Windows 10 · CPython 3.14.6
 (MSVC, GIL) · numpy 2.5.1 · wgpu-py 0.31.1 · glfw 2.10.2.
 
@@ -49,15 +49,15 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 |---|---|
 | **Motor** (`src/engine`, Python) | **31.746 líneas** |
 | **Nivel C** (`src/engine/native/*.c`) | **664 líneas** |
-| **Tests** | **34.418 líneas** · 73 ficheros · 1.600 tests |
-| **Bancos** (`benchmarks/`) | **13.029 líneas** · 51 ficheros |
-| **Juegos** (`games/`) | **4.373 líneas** |
-| **Documentación** (`docs/`) | **23.333 líneas** · 84 ficheros |
+| **Tests** | **34.775 líneas** · 73 ficheros · 1.617 tests |
+| **Bancos** (`benchmarks/`) | **13.987 líneas** · 54 ficheros |
+| **Juegos** (`games/`) | **4.532 líneas** |
+| **Documentación** (`docs/`) | **24.861 líneas** · 90 ficheros |
 
 La proporción que importa, y **sigue separándose**: hay **más líneas de test y
-banco (47.447) que de motor y juego (36.119)**. En la Fase 11 estaban casi
+banco (48.762) que de motor y juego (36.278)**. En la Fase 11 estaban casi
 empatadas (30.186 contra 27.845), en la 13 el instrumento pesaba un 15 % más, en
-la 14 un 23 %, en la 15 un 27 %, y hoy un **31 %**.
+la 14 un 23 %, en la 15 un 27 %, en la 16 un 31 %, y hoy un **34 %**.
 
 La Fase 14 lo enseñó en un cociente extremo: 294 líneas de producción contra
 2.870 de instrumento, **9,8×**. Y aquí hay que declarar la unidad, porque la
@@ -65,9 +65,11 @@ serie no se sostenía: el **+382 contra +960** que la Fase 15 publicó no reprod
 con ningún recorte del repositorio. Medido con un comando único y escrito
 —`git diff --shortstat <cierre anterior> <cierre> -- src games` frente a
 `-- tests benchmarks`, líneas netas— la serie real es: **Fase 15, +652 contra
-+2.250 (3,45×)**; **Fase 16, +792 contra +2.638 (3,33×)**. El cociente no baja
-por virtud ni sube por celo: en las dos fases hubo que escribir producción para
-arreglar lo que la anterior dio por cerrado.
++2.250 (3,45×)**; **Fase 16, +792 contra +2.638 (3,33×)**; **Fase 17, +159 contra
++1.315 (8,3×)**. El salto de la 17 no es celo: es una fase **del instrumento**,
+donde la producción que se toca es la del juego que mide y todo lo demás son
+bancos y tests. El cociente alto es lo que se espera cuando lo que se construye
+es el aparato, no el motor.
 
 No es celo. Es que en dieciséis fases el modo de fallo dominante no ha sido
 escribir código incorrecto, sino **medirlo con un instrumento que no podía verlo
@@ -301,11 +303,33 @@ presupuesto efectivo ≤ el absoluto del §4, con
 `partida_ecs_presupuesto_efectivo_ms` publicado al lado del booleano. Un
 denominador que crece ya no compra margen.
 
-**El defecto del espejo se cambió por el contrario, y queda declarado**: el suelo
-volvió a 12 iteraciones fijas —la configuración que la Fase 15 había retirado— y
-`suelo_p50` mide 0,1848 ms contra un frame de 36,14 ms: un listón **195,6× más
-corto** que lo que vigila, con la cola relativa **empeorando** (`p99/p50` de 1,90 a
-3,25).
+**El defecto del espejo se cambió por el contrario, y la Fase 17 lo cerró.** La 16
+dejó el suelo en 12 iteraciones fijas —un listón **195,6× más corto** que el
+frame—; la 17 lo subió a **96 iteraciones y 5.760.000 flops por muestra**, con lo
+que mide en el **30–39 % del presupuesto del §4** y **separa 2,71–2,90×** entre
+3.000 y 20.000 agentes.
+
+**Y con el suelo honesto, la deuda 23 se cierra y aparece la conclusión de
+fondo.** El bloque **no contamina** el frame que acompaña —`0,9999
+[0,9858..1,0163]`, contra el `0,9650 [0,6297..1,2983]` sin veredicto de la Fase
+15—, pero **el brazo del cociente de las dos puertas no llegó a arbitrar en 48 de
+48 corridas** (1,29–2,61 contra un umbral de 3,03). Lo que mueve el veredicto es
+la deriva térmica del denominador: **en esta máquina, a estas escalas, la puerta
+del presupuesto no la decide el motor**.
+
+Tres números de la máquina que la Fase 17 midió y que ahora son constantes del
+proyecto:
+
+| | |
+|---|---|
+| Dispersión intrínseca del suelo | **1,041** (la máquina sola) |
+| Sensibilidad a contención ajena | **×3,09** (cinco lazos de CPU: 0,8438 → 2,6058 ms) |
+| Dependencia de la escala del frame | **ninguna**: 0,8817 ms a 2.000 agentes contra 0,8888 a 20.000 |
+
+El tercero es lo que legitima dividir por él. El segundo tiene consecuencia
+operativa inmediata y está en la Constitución §4 por derecho propio: **no medir ni
+correr el CI mientras haya otros procesos trabajando**. Dos criterios cambian de
+veredicto bajo carga sin declararlo — el P6 de red y el C7 de la Fase 13.
 
 ---
 
@@ -605,7 +629,7 @@ criterios que la fase publica, **cinco no separan**—:
 | 20 | **Las cuatro puertas por absoluto**, resueltas salvo una: `partida_ecs_3ms` y `python_total_6ms` son hoy **conjunción** de cociente sobre suelo fijo Y presupuesto efectivo ≤ §4; `TICK_MS` retirada a informativa. Queda **`PRESUPUESTO_MS`**, y su salida ya no es enmendar el §4: **la dirección decidió el 2026-08-18 retirar el absoluto** y convertirla en conjunción como las otras dos —el «~5.000» del §4 está acotado por escrito a lógica en bucle de Python puro, y el techo global ya se enmendó a ≥ 32.000 medido en la Fase 11—. **Sin implementar**: el banco sigue comparando 3,0 ms y el registro sigue diciendo `enmienda`, que es el estado del código, no el de la decisión. Y el barrido ampliado destapó **dos más** (`s9_texturas` y `s10_materiales`, ambas contra 1.000 ms), sin salida decidida | Fase 12/15/16 |
 | 21 | **C14 publica 5,20×, que no reproduce** (5 corridas: 4,09..4,28), y su banda por ronda cruza el umbral 2,0: por la regla que la propia Fase 15 impone a N2a quedaría sin veredicto | Fase 15 |
 | 22 | **La foto completa de 20.000 entidades NO cabe**: el tope real es 255 × 1.170 = **298.350 B ≈ 17.545 entidades**, y no cabía tampoco antes del 58 | Fase 13/15 |
-| 23 | **`sim_p50` de la Fase 15 no es comparable** con el de las anteriores por el bloque de suelo intercalado. Si contamina el frame que mide quedó **SIN VEREDICTO**: 0,9650 [0,6297..1,2983] | Fase 15 |
+| 23 | ~~`sim_p50` de la Fase 15 no es comparable por el bloque de suelo intercalado~~ | **cerrado en la Fase 17** (P6): el bloque **no contamina** el frame que acompaña — `0,9999 [0,9858..1,0163]` sobre 300 pares, contra el `0,9650 [0,6297..1,2983]` sin veredicto de entonces. El intervalo es **diez veces más estrecho** |
 | 24 | **El coste de CPU del 58 quedó SIN VEREDICTO**: `step_once` con prueba / sin prueba da **1,0522 [0,8710..1,2873]**, banda que cruza 1,0 | Fase 15 |
 | 25 | **Atacante on-path e inundación desde muchas direcciones**: fuera de alcance y escritos en el modelo de amenaza. Lo primero exige cifrar el canal; lo segundo, una cookie con `HMAC(secreto, source, época)` | Fase 15 |
 | 26 | **`m52b_lote.py` se importa por ruta y ningún test del CI lo toca** (`grep BatchEncoder tests/*.py` = 0). El 57 apoya su conclusión sobre él | Fase 14/15 |
@@ -615,8 +639,13 @@ criterios que la fase publica, **cinco no separan**—:
 | 30 | **El subsistema de delta no produce ni un delta en la colonia**: `deltas = 0`, **251 de 301** encodes caen al fallback de foto. Por eso el criterio de bytes de P1 no podía fallar —rango dinámico **0,14 %**—, y por eso el 8,84 MB/s de C10 se midió con **B=1** mientras el §3 declara **B=18** | Fase 16 |
 | 31 | **`_inverse_table` crece con la edad de la sesión**, no con lo que ve el cliente: 8,00 MB por codificador a NetId 1.000.000, **800 MB** a 100.000.000. Latente en la colonia (spawn solo de arranque), inmediato con altas — y el codificador es de motor | Fase 16 |
 | 32 | **Los cuatro bancos de U2 congelan el conjunto de entidades**, así que ninguno podía ver el 31: 0 de 4 mueven el contador de NetId. Con altas por tick, el 0,8482× de P4 vale **2,2187×** con el mismo trabajo útil | Fase 16 |
-| 33 | **El suelo de plataforma es hoy un listón corto**: 12 iteraciones fijas, `suelo_p50` 0,1848 ms contra un frame de 36,14 ms (**195,6×**), con `p99/p50` empeorando de 1,90 a 3,25. El defecto de espejo se cambió por el contrario | Fase 16 |
+| 33 | ~~El suelo de plataforma es un listón corto~~ | **cerrado en la Fase 17** (subsistema 62): 96 iteraciones, 5.760.000 flops, **30–39 % del presupuesto del §4** y separa **2,71–2,90×** entre 3.000 y 20.000 agentes |
 | 34 | **Los 49 espejos del lazo devuelven la prueba sin las guardas del cliente real**, y `LocalLink()` va sin pérdida ni retraso: **la única red en la que U1 se ha medido es la perfecta** | Fase 16 |
+| 35 | **El brazo del cociente de las dos puertas no arbitra**: no llegó a decidir en **48 de 48 corridas** (1,29–2,61 contra un umbral de 3,03). Lo que mueve el veredicto es la deriva térmica del denominador, así que la puerta del presupuesto **no la decide el motor**. No se arregla con otra vuelta de instrumento | Fase 17 |
+| 36 | **El CI no es reproducible bajo carga**: el P6 de `test_net_client` y el C7 de la Fase 13 cambian de veredicto según lo que corra al lado, y ninguno lo declara. El número que lo explica: **×3,09** de sensibilidad del suelo a contención ajena | Fase 13/16/17 |
+| 37 | **`p99_publicable` necesita rederivar su listón**: no se rompió, **cambió de pregunta**. Con el suelo nuevo da False estable a 2.000 agentes —el motor cuesta menos que el bloque, 0,588 contra 0,816 ms— y SIN VEREDICTO a 20.000, con el cociente 2,396 entre la cola p10 del suelo (2,3156) y la p90 (3,0095) | Fase 17 |
+| 38 | **P4, P5 y P6 viven en `benchmarks/s17_suelo.py`, que el CI no corre**, y **P8, P9 y P10 no tienen mutante** — declarado en el arnés para que «7 de 7 mueren» no se lea como «los diez están cubiertos» | Fase 17 |
+| 39 | **La recarga en caliente por PNG no cumple el segundo a 2048²**: 6.726,7 ms, 6,7× por encima. Descubierto al decidir la salida de una puerta que llevaba fuera del registro desde la Fase 5c | Fase 5c/17 |
 
 ---
 
@@ -628,7 +657,7 @@ verde**. El panel juzga el diseño *antes de la primera línea de código*. El
 séptimo paso existe porque faltaba: la Fase 11 entera se cerró en local y se
 acumularon 38 commits sin subir.
 
-**Lo que el panel ha atrapado antes de implementar, en dieciséis fases:** un esquema
+**Lo que el panel ha atrapado antes de implementar, en diecisiete fases:** un esquema
 de timestamps inimplementable (F2), un `world.iter` con proxies vivos a 3× el
 presupuesto —medido, no opinado: 1.081 ns/entidad— (F3), el GIL retenido por
 `json.loads` que refundó la arquitectura de assets (F5), una escala objetivo
@@ -640,17 +669,26 @@ distintos» contra los **18** que su §51 implicaba, y en la F16 **la hipótesis
 central otra vez** —el brazo agrupado que el v1 daba por ganador es **1,55–1,88×
 MÁS LENTO**, IC90 [1,3196..1,9484]— junto con el descubrimiento de que **el suelo
 del 55 se recalibraba hasta valer lo que el frame**, que era lo que tenía
-bloqueado a U3.
+bloqueado a U3. Y en la **F17**, dos frentes enteros **antes de escribir una
+línea**: el suelo de la técnica de U2 queda *en* su propio umbral (0,5979–0,6763
+contra 0,60), y el subsistema 44 entra con el presupuesto gastado —física llana en
+**10,3388 ms** contra los 3,0 del §4— sobre un producto que no usa el terreno.
 
 **Lo que la revisión adversarial ha atrapado después:** entre 10 y 76 defectos
-por fase. Las seis últimas: **23 en la Fase 11**, **33 en la Fase 12**, **45 en
-la Fase 13**, **61 en la Fase 14**, **64 en la Fase 15** y **76 en la Fase 16**
-— todos con número ejecutado.
+por fase. Las siete últimas: **23 en la Fase 11**, **33 en la Fase 12**, **45 en
+la Fase 13**, **61 en la Fase 14**, **64 en la Fase 15**, **76 en la Fase 16** y
+**68 en la Fase 17** — todos con número ejecutado.
 
 Y una tendencia que dice algo del método: los refutadores tumbaron **2 de 26** en
-la Fase 13, **1 de 17** en la 14, **0 de 18** en la 15 y **1 de 17** en la 16, con
-las gravedades movidas **todas a la baja** en las tres últimas —en la 16, siete
-movimientos y **cero subidas**, con los cuatro corruptores degradados a graves—. Cuanto mejor apunta el revisor,
+la Fase 13, **1 de 17** en la 14, **0 de 18** en la 15, **1 de 17** en la 16 y
+**2 de 14** en la 17, con las gravedades movidas **todas a la baja** en las cuatro
+últimas.
+
+**Y en la Fase 17 los refutadores hicieron algo que no habían hecho nunca: traer
+el arreglo.** Dos de los tres no se limitaron a confirmar o tumbar — midieron la
+formulación alternativa y la ejecutaron. La guarda de validez que impide aflojar
+el §4 y los tres factores que cierran el trinquete **salieron del refutador, con
+sus mutantes muertos antes de proponerlos**. Cuanto mejor apunta el revisor,
 menos trabajo le queda al refutador — pero el refutador sigue haciendo falta para
 saberlo, y que no tumbe nada es el peor resultado posible para el revisado.
 
@@ -664,7 +702,7 @@ sentidos, y en un caso **agrandó** el hallazgo al intentar tumbarlo.
 ### El modo de fallo dominante de este proyecto, y cómo ha mutado
 
 No es escribir código incorrecto. Es **escribir un banco que no puede ver fallar
-lo que juzga**. Van dieciséis fases y la forma concreta ha cambiado cinco veces:
+lo que juzga**. Van diecisiete fases y la forma concreta ha cambiado seis veces:
 
 | Fase | La forma que tomó |
 |---|---|
@@ -674,6 +712,7 @@ lo que juzga**. Van dieciséis fases y la forma concreta ha cambiado cinco veces
 | **14** | **volvió a la primera** — N4 se midió al 10 % de fracción móvil, el único régimen donde su conclusión era cierta |
 | **15** | **el criterio aprueba el código SIN el mecanismo** — los cinco a la vez: quitar la ficha del cable dejaba la batería entera en verde |
 | **16** | **el criterio no puede fallar por construcción** — una guarda acota el resultado (P1/bytes, recorrido total 0,14 %), el sabotaje no cambia ni un valor (`carga` nace en `np.zeros`), o el mutante edita una copia que nadie importa (`games` no vive en `src`) |
+| **17** | **el criterio mide un artefacto con precisión creciente** — P6 pareaba frames con periodo 2 contra un motor que reconstruye la rejilla cada 8, así que **75 de 76 rebuilds caían en un solo brazo**: más muestras estrechaban el intervalo alrededor del número equivocado |
 
 La tercera es la peor, porque el banco puede estar impecable y el producto no
 tener nada que ver con él. Lo que la destapó fue **cerrar el lazo**: hasta que no
@@ -834,3 +873,29 @@ Están en la Constitución §4 porque cada una costó una corrida inválida:
     acertar). El v2 declaró «si el emparejamiento por tabla no baja del 0,60 del de
     ordenación, U4 no se abre» **antes de la primera medición**. P4 dio **0,8482**
     y el frente quedó fuera del alcance sin discusión.
+
+22. **Un criterio puede medir un artefacto con precisión creciente** (Fase 17). El
+    de contaminación pareaba frames alternos contra un motor que reconstruye la
+    rejilla **cada 8**: por aritmética, **75 de 76 rebuilds** caían en un solo
+    brazo. Subir el `n` estrechaba el intervalo **alrededor del número
+    equivocado** —de ahí un `1,0048` publicado con anchura 0,067—. Con el periodo
+    del muestreo coprimo con el del motor, la contaminación real es **cero**. Antes
+    de estrechar un intervalo hay que preguntarse **con qué periodicidad del
+    sistema medido está resonando el muestreo**.
+23. **Atar un producto no ata sus factores** (Fase 17). El trinquete del suelo ataba
+    `iteraciones × muestra × 2`, que es una hipérbola: 96→960 y 30.000→3.000 dejan
+    el producto intacto y mueven el coste real **×3,538** con la batería verde. Se
+    atan los factores —llamadas, bytes movidos, tipo— y cada mutante muere por el
+    suyo.
+24. **Una tolerancia dentro de una conjunción es un techo más alto** (Fase 17).
+    Cambiar `cociente ≤ K **y** K × suelo ≤ absoluto` por `cociente ≤ K **y**
+    deriva ≤ tolerancia` sube el techo real a `absoluto × tolerancia`: medido, **16
+    de 40 corridas aprobaban** donde la regla anterior aprobaba **0 de 40**. La
+    respuesta correcta a «el denominador se ha ido» no es ensanchar el techo: es
+    **SIN VEREDICTO**. Y un umbral derivado se **redondea hacia abajo**, o el
+    redondeo mismo afloja el presupuesto.
+25. **Medir con la máquina cargada produce hallazgos falsos** (Fase 17). Cuatro de
+    los seis cargos arbitrados de su revisión cayeron por eso, y la propia fase
+    midió el factor: **×3,09** de sensibilidad del suelo a contención ajena contra
+    **1,041** de dispersión intrínseca. Los revisores que miden tiempo **se
+    serializan**, y el CI no se corre con agentes trabajando.

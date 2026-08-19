@@ -513,73 +513,129 @@ decisión de dirección.
 
 ---
 
-## Fase 17+ — Sin abrir
+## Fase 17 — El instrumento ✅ (cerrada 2026-08-18 · [informe](fase17-informe.md) · [diseño v2](design/fase17-v2.md) · [panel](design/fase17-v1-panel.md) · [revisión](fase17-revision.md) · [expediente §2](fase17-expediente-u2.md))
 
-Lo que la deuda acumulada pide, por orden de peso:
+**Un frente implementado de los tres que se abrieron, y los otros dos retirados
+por medición ANTES de escribir código.** Es la primera vez que pasa: la Fase 12
+recortó el subsistema 44 a mitad de implementación, y esta lo descartó con el
+número delante —la física llana ya cuesta **10,3388 ms** contra los 3,0 del §4, y
+`HeightCache` tiene **0 llamantes**—.
 
-1. **El delta no produce ni un delta, y ahora hay lazo para verlo.** La Fase 16 le
-   dio a `engine.net` su primer productor fuera de `src/` —`games/colonia/red.py`,
-   50 clientes sobre `LocalLink`— y medido ahí emite **0 deltas**: 251 de 301
-   encodes caen al fallback de foto completa. De ahí cuelgan tres cosas: el
-   criterio de bytes de P1 tiene un rango dinámico del **0,14 %** porque el
-   fallback lo acota por construcción; el 8,84 MB/s de C10 se midió con **B = 1**
-   mientras el §3 declara **B = 18 tick-bases**; y el juego ejecutable
-   (`games/colonia/__main__.py`) **sigue sin importar `engine.net`**, así que el
-   59-60 % que el 56 dice haber quitado no está quitado en el producto. Con
-   productor de verdad, el contrato «marcar **antes** de serializar» pasa de
-   inofensivo a corruptor: 300 filas mutadas tarde dan 200 divergentes permanentes.
-2. **`_inverse_table` crece con la edad de la sesión**, no con lo que el cliente
-   ve: 8,00 MB por codificador a NetId 1.000.000 y **800 MB** a 100.000.000; ×50
-   clientes, 40 GB. Latente en la colonia —el spawn es solo de arranque— e
-   inmediato en cualquier juego con altas, y el codificador es **de motor**.
-   Crecer geométricamente o dimensionar por rango de la base; y **declarar las
-   altas por tick como parámetro normativo del §3**, porque los cuatro bancos de
-   U2 congelan el conjunto de entidades y por eso ninguno podía verlo.
-3. **El trabajo por par cliente-entidad.** Sigue siendo el muro: **73 %** del
-   coste, y ya son **tres** rediseños algorítmicos medidos sin que ninguno pague
-   el peldaño —lote **0,88×** contra 0,25, marcado **0,6640×** contra 0,60, tabla
-   inversa densa **0,8482×** contra 0,60—. **El derecho a la escalada de la
-   Constitución §2 (Nivel C) sigue sin ganarse**: lo que queda por descartar es
-   vectorizar el eje que no colapsa, y si no, Cython o mypyc antes que C, con el
-   camino puro conservado de oráculo. (La cita correcta es §2 «frontera nativa»;
-   §3 es «runtime normativo», y este documento la tenía cambiada.)
-4. **`PRESUPUESTO_MS`: la dirección decidió el 2026-08-18, y la decisión es
-   retirar el absoluto — no enmendar la Constitución.** La Fase 16 dejó escrito
-   que lo que había que corregir era el «~5.000» del §4, y eso era falso por dos
-   vías comprobables en el propio documento: ese ~5.000 está acotado **por
-   escrito** a «lógica por-entidad en bucle de Python puro» —que no es lo que la
-   colonia ejecuta— y el techo global del §4 ya se enmendó a **≥ 32.000 medido**
-   en la Fase 11, ratificado al abrir la 13. Así que la puerta pasa a
-   **conjunción de cociente sobre el suelo fijo Y presupuesto efectivo ≤ §4**,
-   igual que `partida_ecs_3ms` y `python_total_6ms`. **No está implementado**: el
-   banco sigue comparando 3,0 ms absolutos y su entrada del registro sigue
-   diciendo `enmienda`, que describe el código de hoy y no la decisión. Con él van
-   las **dos puertas nuevas** que el barrido ampliado destapó (`s9_texturas`,
-   `s10_materiales`, ambas contra 1.000 ms), todavía sin salida decidida.
-5. **El suelo de plataforma volvió a ser un listón corto.** La Fase 16 le quitó el
-   defecto de espejo —ya no persigue al frame— y le puso el contrario: 12
-   iteraciones fijas, `suelo_p50` **0,1848 ms** contra un frame de 36,14 ms
-   (**195,6×**), con la cola relativa **empeorando** (`p99/p50` de 1,90 a 3,25).
-   Fijarlo a una ventana del orden del frame normativo —los 3,0 ms del §4— queda
-   pendiente.
-6. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14. Sus 17
-   hallazgos de revisión **ya tienen expediente** (`docs/fase12-revision.md`,
-   Fase 16).
+**El resultado que manda, y no lo pedía ningún criterio: en esta máquina la puerta
+que decide el presupuesto NO la decide el motor.** El brazo del cociente no llegó
+a arbitrar en **48 de 48 corridas** (1,29–2,61 contra un umbral de 3,03); lo que
+mueve el veredicto es la deriva térmica del denominador. La fase deja la puerta
+honesta —si el suelo se va, dice SIN VEREDICTO— pero el fondo es que **el
+instrumento tiene más resolución que señal**.
+
+**Lo que queda medido.** La regla de la puerta vivía en **tres sitios** y
+`veredicto()` **leía el suelo cero veces**; hoy es una función embarcada que las
+tres llaman, con los dos brazos del §4 y una guarda de validez. El banco sale
+**rojo cuando no aprueba** —no tenía ni una rama con `rc != 0`—. El suelo pasa de
+720.000 a **5.760.000 flops** por muestra, mide en el **30–39 %** del presupuesto
+del §4, **separa 2,71–2,90×** entre 3.000 y 20.000 agentes, y **no contamina el
+frame que mide**: `0,9999 [0,9858..1,0163]`, que cierra la deuda 23 del Estado del
+motor —la Fase 15 la dejó en `0,9650 [0,6297..1,2983]`, un intervalo **diez veces
+más ancho**—.
+
+**Tres números de la máquina que ahora son constantes del proyecto:** dispersión
+intrínseca del suelo **1,041**, sensibilidad a contención ajena **×3,09**, y **el
+suelo no depende de la escala** del frame que acompaña (0,8817 ms a 2.000 agentes
+contra 0,8888 a 20.000). El tercero es el que legitima dividir por él; el segundo
+tiene consecuencia operativa: **no medir ni correr el CI con agentes trabajando**.
+
+**U2 cierra con expediente en vez de optimizador**, porque el suelo de su técnica
+queda *en* el umbral (0,5979–0,6763 contra 0,60). Lo que entrega es el requisito 1
+de la Constitución §2 —el perfilado que descarta el rediseño algorítmico— que **no
+existía escrito en ninguna parte**: cuatro caminos medidos, **ninguno paga su
+peldaño**, y el coste repartido en **69,6 % por llamada contra 30,4 % por par
+cliente-entidad**. Con eso, «el trabajo por par» —el nombre del frente desde la
+Fase 14— describe el **30 %** del coste, no el 73 % que aquella fase le atribuyó.
+
+**La revisión adversarial dejó 68 hallazgos y 9 corruptores, y los tres peores
+eran defectos del propio instrumento que la fase escribía:** meter una tolerancia
+dentro de la conjunción **aflojaba el §4 un 40 %** —aprobaba 16 de 40 corridas
+donde la regla anterior aprobaba 0—; el criterio de contaminación medía un
+**aliasing de 8 frames** con precisión creciente; y el trinquete ataba un
+**producto** (los flops), sobre el que dos cambios que se cancelan mueven el suelo
+**×3,538** con la batería en verde. Los tres arreglados dentro de la fase, y dos de
+ellos **con el arreglo que trajo el refutador medido y con sus mutantes muertos**
+—la primera vez que eso pasa en el proyecto—.
+
+**Deuda declarada:** el brazo del cociente que no arbitra; `p99_publicable`, que no
+se rompió sino que **cambió de pregunta** y necesita rederivar su listón; P4, P5 y
+P6 viviendo en un banco que el CI no corre; P8, P9 y P10 **sin mutante, declarado
+en el arnés**; **54 de los 68 hallazgos sin refutar**; dos criterios que cambian de
+veredicto bajo carga; y la recarga en caliente por PNG, que **no cumple el segundo
+a 2048²** (6.726,7 ms) —descubierto al decidir la salida de una puerta que llevaba
+fuera del registro desde la Fase 5c—.
+
+**+159 líneas netas de producción contra +1.315 de instrumento** (cociente 8,3×, el
+más alto desde la Fase 14), medido con `git diff --shortstat 03dea7a d43ffc8`. CI
+local con `-Hardware` y la máquina en reposo: **1.617 pasan, 1 saltado, 4 xfail**.
+
+---
+
+## Fase 18+ — Sin abrir
+
+Lo que la deuda acumulada pide, por orden de peso. **El orden cambia respecto de
+la lista anterior**, y lo cambia un número de la Fase 17.
+
+1. **La puerta del presupuesto no la decide el motor, y eso es una decisión de
+   dirección antes que de código.** El brazo del cociente no arbitró en **48 de 48
+   corridas** (1,29–2,61 contra un umbral de 3,03): lo que mueve el veredicto es la
+   deriva térmica del denominador. Tres fases han ido puliendo ese instrumento y
+   sigue sin poder decidirse por el motor. Las salidas, con lo que cada una
+   costaría: **(a)** subir la escala normativa hasta que el cociente signifique
+   algo —hoy el motor cuesta *menos* que el bloque de referencia a 2.000 agentes—;
+   **(b)** retirar esa puerta y medir otra cosa; **(c)** aceptar que en esta
+   máquina el presupuesto no es publicable y decirlo en el §4. Lo que no cabe es
+   otra vuelta de instrumento.
+2. **El delta no produce ni un delta.** `games/colonia/red.py` es productor de
+   `DeltaEncoder` fuera de `src/` y emite **0 deltas**: 251 de 301 encodes caen al
+   fallback de foto. El criterio de bytes de P1 tiene un rango dinámico del
+   **0,14 %** porque el fallback lo acota por construcción; el 8,84 MB/s de C10 se
+   midió con **B = 1** mientras el §3 declara **B = 18**; y el juego ejecutable
+   sigue sin importar `engine.net`. **Y la Fase 17 añadió el número que lo decide**:
+   `force_baseline` —mandar la foto siempre— es el camino más rápido de los tres en
+   la colonia, y su coste **no está medido**. Esa medida va antes que cualquier
+   optimización.
+3. **Reducir el NÚMERO de llamadas, que no es agruparlas.** El expediente del §2
+   midió el reparto: **69,6 % por llamada contra 30,4 % por par cliente-entidad**.
+   Las Fases 14 y 15 probaron *agrupar* —y chocaron con los conjuntos disjuntos,
+   Jaccard 0,0204—; nadie ha probado *reducirlas*: menos clientes por tick, cadencia
+   por cliente, o un formato que permita una llamada por tick. **Con esto y con el
+   punto 2, el derecho al Nivel C (§2) sigue sin ganarse**, y ahora está escrito
+   por qué.
+4. **`_inverse_table` crece con la edad de la sesión**: 8,00 MB por codificador a
+   NetId 1.000.000 y **800 MB** a 100.000.000; ×50 clientes, 40 GB. Latente en la
+   colonia, inmediato con altas, y el codificador es **de motor**. Y **declarar las
+   altas por tick como parámetro normativo del §3**, porque los cuatro bancos que
+   deberían verlo congelan el conjunto de entidades.
+5. **El instrumento que la Fase 17 dejó a medias**: `p99_publicable` necesita
+   rederivar su listón para el suelo nuevo —no se rompió, cambió de pregunta—;
+   **P4, P5 y P6 viven en un banco que el CI no corre**; P8, P9 y P10 no tienen
+   mutante; y **dos criterios cambian de veredicto bajo carga** (el P6 de red y el
+   C7 de la Fase 13) sin declararlo. Con el número que lo explica: **×3,09** de
+   sensibilidad a contención ajena.
+6. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14. La Fase 17 lo
+   retiró con número —física llana en **10,3388 ms** contra los 3,0 del §4, y
+   `HeightCache` con 0 llamantes—, así que abrirlo exige antes atacar **por qué la
+   física llana cuesta 10,34 ms** cuando la Fase 11 la dejó en 1,27 con kernel
+   nativo.
 7. **El atacante on-path y la cookie sin estado.** Lo primero exige cifrar el
-   canal; lo segundo, `HMAC(secreto, source, época)` para que una inundación
-   desde muchas direcciones no gaste memoria hasta `max_sessions`.
-8. Lo que quedaba del catálogo, y el panel de la Fase 16 le puso número a dos
-   piezas antes de dejarlas fuera: **`Ui` compila en cuadrático** —200 widgets
-   **35,084 ms**, más de dos frames; 1.000 widgets **769 ms**—, que hay que
-   arreglar **antes** de añadirle foco o navegación; y el criterio de bloom tal
-   como se planteó es **inescribible**, porque un bloom de mips desvía **21,35 %**
-   del mejor gaussiano posible cuando el C8 del que se copió da 0,0594 % con
-   puerta de 0,5 %. Detrás van visual scripting y editor (que llega **después** de
-   que el runtime demuestre su presupuesto: un editor sobre un runtime sin validar
-   es el modo de muerte clásico).
-9. **Los hallazgos duros sin arbitrar.** De la Fase 16, **16 de 33** corruptores o
-   graves no pasaron por refutador; la 15 dejó 25 de 43 y la 14, 10 por recorte
-   declarado. No están cerrados: están **sin medir**.
+   canal; lo segundo, `HMAC(secreto, source, época)` para que una inundación desde
+   muchas direcciones no gaste memoria hasta `max_sessions`.
+8. **La recarga en caliente por PNG no cumple el segundo a 2048²**: 6.726,7 ms,
+   6,7× por encima. Descubierto en la Fase 17 al decidir la salida de una puerta
+   que llevaba fuera del registro desde la Fase 5c.
+9. Lo que quedaba del catálogo: **`Ui` compila en cuadrático** —200 widgets
+   **35,084 ms**, 1.000 widgets **769 ms**—, que hay que arreglar antes de añadirle
+   foco; el criterio de bloom es **inescribible** tal como se planteó (21,35 % de
+   desviación contra el mejor gaussiano posible); y detrás, visual scripting y
+   editor.
+10. **Los hallazgos duros sin arbitrar**: **54 de 68** en la Fase 17, 16 de 33 en la
+    16, 25 de 43 en la 15. No están cerrados: están **sin medir**.
 
 Cada subsistema abre con su propio ADR y cierra con benchmarks contra los presupuestos de la Constitución.
 
