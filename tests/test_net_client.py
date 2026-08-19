@@ -725,6 +725,17 @@ class TestP6:
     #: no cubria la dispersion real y el veredicto cambiaba 3 de 5 veces.
     RONDAS = 120
 
+    #: **Cuanto tiene que estrecharse el IC para poder afirmar que NO hay
+    #: efecto** (Fase 17, U1). Es el mismo tope que P6 del subsistema 62 usa
+    #: para la contaminacion del suelo, y por la misma razon: sin el, «contiene
+    #: 1,0» lo cumple cualquier banda ancha y el criterio no distingue «no hay
+    #: efecto» de «no supe medirlo».
+    #:
+    #: Medido en esta maquina con 120 rondas: anchura 0,034. El tope se pone en
+    #: 0,10 --tres veces la anchura observada-- para que un dia malo no rompa el
+    #: CI sin que nadie haya tocado nada.
+    ANCHURA_SIN_EFECTO = 0.10
+
     def test_C4_mejora_con_el_emparejamiento_nuevo(self, capsys) -> None:
         """**Los dos escenarios se montan UNA vez, y eso es la mitad del test.**
 
@@ -820,14 +831,34 @@ class TestP6:
         # con `pytest.skip`, que da rc = 0. La revision lo midio: SUPERADO
         # reproducido en **2 de 5** corridas del mismo commit, con el skip
         # tapando las otras tres.
-        assert not (banda[0] < 1.0 < banda[1]), (
+        # **«No hay efecto» es un VEREDICTO, no una incapacidad** (Fase 17, U1).
+        #
+        # La Fase 16 convirtio el `pytest.skip` en fallo --bien-- pero dejo el
+        # criterio con una sola salida buena: que el IC excluyera 1,0. Con eso, un
+        # resultado tan legitimo como «el emparejamiento no mueve C4» rompia el CI
+        # para siempre, y el panel de la 17 lo midio como flaky: SUPERADO en 2 de
+        # 5 corridas del MISMO commit.
+        #
+        # La forma correcta es la de P6 del subsistema 62: el intervalo decide si
+        # **excluye** 1,0 --hay efecto-- o si **lo contiene y es estrecho**, que es
+        # afirmar que no lo hay con una precision declarada. Lo que no se puede es
+        # publicar «no se pudo medir» con una anchura de 0,034.
+        anchura = banda[1] - banda[0]
+        hay_efecto = not (banda[0] < 1.0 < banda[1])
+        assert hay_efecto or anchura <= self.ANCHURA_SIN_EFECTO, (
             f"P6 SIN VEREDICTO: el IC90 [{banda[0]:.4f}..{banda[1]:.4f}] cruza 1,0 "
-            f"con {self.RONDAS} rondas. El emparejamiento de U2 mejora el diff "
-            f"aislado (0,8482x) y **no se distingue en C4**, que esta dominado por "
-            f"el interes y el empaquetado. Con menos rondas que la distancia al "
-            f"umbral, este criterio no puede arbitrar: subir RONDAS o publicar la "
-            f"mediana de K corridas con su dispersion ENTRE corridas."
+            f"con anchura {anchura:.4f}, mayor que los {self.ANCHURA_SIN_EFECTO} que "
+            f"hacen falta para poder afirmar que NO hay efecto. Con {self.RONDAS} "
+            f"rondas el instrumento no decide ni en un sentido ni en el otro: subir "
+            f"RONDAS o publicar la mediana de K corridas con su dispersion ENTRE "
+            f"corridas"
         )
+        with capsys.disabled():
+            print(
+                f"  veredicto: {'HAY EFECTO' if hay_efecto else 'NO HAY EFECTO'} "
+                f"(anchura {anchura:.4f}, tope para afirmar ausencia "
+                f"{self.ANCHURA_SIN_EFECTO})"
+            )
         assert mejora < 1.0, (
             f"el emparejamiento nuevo deja C4 en {mejora:.4f}x del anterior "
             f"(IC90 [{banda[0]:.4f}..{banda[1]:.4f}]): U2 no movio el criterio que "

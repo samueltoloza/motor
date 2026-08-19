@@ -200,7 +200,9 @@ SALIDAS_MINIMAS = 2
 #:   descubridor con agujeros.
 #: - `benchmarks/s17_suelo.py`, que es un banco de verdad: mide P4 y P5 del
 #:   subsistema 62 y publica veredicto con rc != 0 si no aprueba.
-BANCOS_ESPERADOS = 17
+#: - `benchmarks/s18_escalada.py`, el expediente de U2: ejecuta los otros bancos
+#:   y recoge sus JSON en vez de citar sus numeros.
+BANCOS_ESPERADOS = 18
 
 
 def _emite_veredicto(ruta: pathlib.Path) -> bool:

@@ -27,6 +27,7 @@ Si el cociente sale **sin veredicto** —la banda cruza el umbral—, la conclus
 **no** es «hay que bajar a C». Es que no se pudo medir, y se dice.
 """
 
+import json
 import random
 import statistics
 import sys
@@ -229,12 +230,31 @@ def main(rondas: int = 12) -> int:
         f"{statistics.quantiles(por_ronda, n=10)[-1]:.4f}] · "
         f"cv {statistics.pstdev(por_ronda) / statistics.fmean(por_ronda):.1%}"
     )
+    # **Estado y codigo de salida** (Fase 17, P3). Devolvia 0 en las dos ramas,
+    # incluida la que imprime «NO SUPERADO»: la regla la declaro normativa la
+    # Fase 16 y el panel de la 17 midio que la cumplia 1 de 5 bancos.
     if banda[0] < UMBRAL < banda[1]:
+        estado = "SIN VEREDICTO"
         print("\n  N2a: **SIN VEREDICTO** — la banda cruza el umbral.")
         print("  Y la conclusion NO es «hay que bajar a C»: es que no se pudo medir.")
-        return 0
-    print(f"\n  N2a: {'SUPERADO' if cociente <= UMBRAL else 'NO SUPERADO'}")
-    return 0
+    else:
+        estado = "SUPERADO" if cociente <= UMBRAL else "NO SUPERADO"
+        print(f"\n  N2a: {estado}")
+    # JSON en la ultima linea: el expediente de U2 lo RECOGE en vez de citarlo.
+    print(
+        json.dumps(
+            {
+                "bench": "m56_diff",
+                "rondas": rondas,
+                "cociente": round(cociente, 4),
+                "ic90": [round(banda[0], 4), round(banda[1], 4)],
+                "umbral": UMBRAL,
+                "estado_termico": "no controlado; portatil pasivo",
+                "estado": estado,
+            }
+        )
+    )
+    return 0 if estado == "SUPERADO" else 1
 
 
 if __name__ == "__main__":

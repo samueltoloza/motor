@@ -40,6 +40,7 @@ brazos que diluye cualquier cociente hacia 1,0.
 """
 
 import importlib.util
+import json
 import pathlib
 import statistics
 import sys
@@ -248,19 +249,45 @@ def main(rondas: int = RONDAS_MINIMAS) -> int:
         f"sobre el MISMO trabajo.\n"
         f"    La segunda se apunta la victoria del 56, que ya estaba pagada."
     )
+    # **El estado y el codigo de salida** (Fase 17, P3). Este banco devolvia 0 en
+    # las TRES ramas --incluida la que imprime «NO SUPERADO»--, y la regla la
+    # habia declarado normativa la fase anterior: el panel de la 17 lo midio y lo
+    # llamo por su nombre. Un banco que sale con 0 sin aprobar dice que aprobo a
+    # cualquiera que mire el codigo de salida en vez de leerle la prosa.
     if rondas < RONDAS_MINIMAS:
+        estado = "SIN VEREDICTO"
         print(
             f"\n  P4: SIN VEREDICTO — {rondas} rondas. Con menos de "
             f"{RONDAS_MINIMAS} la semianchura del IC es mayor que la distancia al "
             f"umbral y el criterio no puede arbitrar."
         )
-        return 0
-    if banda[0] < UMBRAL < banda[1]:
+    elif banda[0] < UMBRAL < banda[1]:
+        estado = "SIN VEREDICTO"
         print(
             "\n  P4: **SIN VEREDICTO** — el IC cruza el umbral.\n"
             "  Y eso NO es «no superado»: es que no se pudo medir."
         )
-        return 0
+    else:
+        estado = "SUPERADO" if cociente <= UMBRAL else "NO SUPERADO"
+        print(f"\n  P4: {estado}")
+    # JSON en la ultima linea, para que el expediente de U2 lo RECOJA en vez de
+    # copiarlo de un informe -- que es el mutante `p8-numero-copiado`.
+    print(
+        json.dumps(
+            {
+                "bench": "m60_emparejamiento",
+                "rondas": rondas,
+                "cociente": round(cociente, 4),
+                "ic90": [round(banda[0], 4), round(banda[1], 4)],
+                "umbral": UMBRAL,
+                "control_nulo": round(statistics.median(nulos), 4),
+                "contra_columnas": round(statistics.median(contra_columnas), 4),
+                "estado_termico": "no controlado; portatil pasivo",
+                "estado": estado,
+            }
+        )
+    )
+    return 0 if estado == "SUPERADO" else 1
     print(f"\n  P4: {'SUPERADO' if cociente <= UMBRAL else 'NO SUPERADO'}")
     return 0
 
