@@ -382,6 +382,47 @@ class TestDeterminismo:
                 f"no {100 * c * 2}: ha vuelto a seguir al reparto"
             )
 
+    def test_la_politica_de_espera_se_fija_antes_de_cargar(self) -> None:
+        """U0: `OMP_WAIT_POLICY=PASSIVE`, y **antes** de cargar la biblioteca.
+
+        El runtime de OpenMP lee la variable al inicializarse, y se inicializa
+        con la `.dll`: ponerla después no hace nada, y no hacer nada aquí es
+        silencioso. Con la espera activa los hilos que llegan pronto a la barrera
+        queman CPU girando; medido en la Fase 18, el frame de la colonia va
+        **×1,2897 [1,2497..1,3888]** más lento, 4 de 4 pares, contra un control
+        nulo de **×1,0421**.
+        """
+        import os
+
+        from engine.native import POLITICA_DE_ESPERA, library
+
+        assert POLITICA_DE_ESPERA == "PASSIVE"
+        assert library() is not None, "sin biblioteca no hay nada que medir"
+        assert os.environ.get("OMP_WAIT_POLICY") == POLITICA_DE_ESPERA
+
+    def test_la_politica_puesta_desde_fuera_manda(self) -> None:
+        """Un motor que pisa la variable del que mide no se puede medir.
+
+        El banco de U0 necesita correr el brazo contrario —espera activa— para
+        que el número tenga un denominador. Si el motor la sobrescribiera, ese
+        brazo mediría lo mismo que el otro y el cociente saldría 1,00 sin que
+        nadie supiera por qué.
+        """
+        import os
+
+        from engine.native import _politica_de_espera
+
+        previo = os.environ.get("OMP_WAIT_POLICY")
+        os.environ["OMP_WAIT_POLICY"] = "ACTIVE"
+        try:
+            _politica_de_espera()
+            assert os.environ["OMP_WAIT_POLICY"] == "ACTIVE"
+        finally:
+            if previo is None:
+                del os.environ["OMP_WAIT_POLICY"]
+            else:
+                os.environ["OMP_WAIT_POLICY"] = previo
+
     def test_el_kernel_escalar_sigue_vivo(self) -> None:
         """`colision_resolver` **dejó de estar en el camino del motor**: antes lo
         elegía `hilos=1` y ahora todo pasa por el multihilo, porque desviar un

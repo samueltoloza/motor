@@ -20,6 +20,7 @@ La distinción importa: «no hay library» es un estado normal y silencioso;
 """
 
 import ctypes
+import os
 import threading
 from pathlib import Path
 
@@ -48,6 +49,35 @@ def expected_path() -> Path:
     return Path(__file__).resolve().parent / _NOMBRES.get(_plataforma(), "motor_native.so")
 
 
+#: Política de espera de OpenMP. **`PASSIVE`, y se pone antes de cargar.**
+#:
+#: Con la política por omisión —espera activa— los hilos que llegan pronto a la
+#: barrera **queman CPU girando** en vez de dormir. Eso hace dos daños a la vez:
+#: encarece el frame y contamina el suelo intercalado con el que el motor se
+#: mide, porque el suelo comparte máquina con la física.
+#:
+#: Medido en el panel de la Fase 18: sin `PASSIVE`, el barrido de 1/2/4/8 hilos
+#: abre **×2,21** en el frame y **×2,09** en la física, contra un control nulo de
+#: **×1,20**. Lo que NO está demostrado —y por eso no se escribe como logro— es
+#: que `PASSIVE` iguale cuatro hilos a uno: ese efecto quedó por debajo del
+#: control nulo del arnés.
+#:
+#: Se respeta un valor puesto desde fuera: los bancos necesitan medir el brazo
+#: contrario, y un motor que pisa la variable del que mide no se puede medir.
+POLITICA_DE_ESPERA = "PASSIVE"
+
+
+def _politica_de_espera() -> None:
+    """Fija `OMP_WAIT_POLICY` **antes** de que se cargue la biblioteca.
+
+    El runtime de OpenMP lee la variable **al inicializarse**, y se inicializa
+    con la `.dll`. Después ya no sirve de nada: dentro de un proceso no se puede
+    alternar, que es también la razón por la que este frente se mide entre
+    procesos y no pareado intra-proceso (excepción declarada a la §4.2).
+    """
+    os.environ.setdefault("OMP_WAIT_POLICY", POLITICA_DE_ESPERA)
+
+
 def _cargar() -> None:
     """Intenta cargar una vez. Idempotente y con candado: el motor puede
     preguntarlo desde varios hilos durante el arranque."""
@@ -65,6 +95,7 @@ def _cargar() -> None:
             ),
         )
         return
+    _politica_de_espera()
     try:
         lib = ctypes.CDLL(str(path))
     except OSError as exc:
@@ -107,4 +138,11 @@ def reset_native() -> None:
         _state.update(loaded=False, lib=None, reason="", path=None)
 
 
-__all__ = ["available", "expected_path", "library", "reason", "reset_native"]
+__all__ = [
+    "POLITICA_DE_ESPERA",
+    "available",
+    "expected_path",
+    "library",
+    "reason",
+    "reset_native",
+]
