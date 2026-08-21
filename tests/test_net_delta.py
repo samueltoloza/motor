@@ -522,3 +522,137 @@ class TestU2Emparejamiento:
             finally:
                 DeltaEncoder._inverse_table = original
         assert iguales_limpio == 6, "el camino limpio ya no coincide con el oráculo"
+
+
+class TestU4TablaInversa:
+    """U4 de la Fase 18: la tabla inversa dejaba de caber en una partida larga.
+
+    Los `NetId` se emiten crecientes y no se reciclan, y la tabla se dimensionaba
+    al **mayor** de la base. Con eso la memoria seguía a la historia de la sesión
+    y no a lo que había vivo: medido con 600 entidades vivas y 100 altas por tick,
+    la tabla llegaba a **8.004.008 B** —13.340 B por entidad viva— y subiendo. Un
+    servidor de partida larga se lo comía entero **por cliente**.
+    """
+
+    def _encoder_de_sesion_larga(self, ticks: int, vivas: int = 600, altas: int = 100):
+        """El conjunto vivo es SIEMPRE `vivas`; lo que crece es el `NetId`."""
+        rng = np.random.default_rng(7)
+        enc = DeltaEncoder(ESQUEMA)
+        siguiente, ultimo = 1, None
+        for tick in range(ticks + 1):
+            ids = np.arange(siguiente, siguiente + vivas, dtype=np.uint32)
+            enc.encode(ids, _columnas(vivas, rng), tick=tick, acked_tick=ultimo)
+            ultimo = tick
+            siguiente += altas
+        return enc
+
+    def test_la_tabla_no_crece_con_la_edad_de_la_sesion(self) -> None:
+        """**El criterio del frente**, con su número medido.
+
+        La cota es el conjunto vivo, no la historia: `MAX_TRAMO_POR_FILA` veces
+        las filas de la base. Antes del arreglo, a 1.000 ticks la tabla iba por
+        804.008 B; ahora se queda en los 8.192 del suelo de asignación.
+        """
+        from engine.net.delta import MAX_TRAMO_POR_FILA
+
+        vivas = 600
+        corta = self._encoder_de_sesion_larga(10, vivas=vivas)
+        larga = self._encoder_de_sesion_larga(1_000, vivas=vivas)
+
+        techo = MAX_TRAMO_POR_FILA * vivas * 8
+        assert larga._inverse.nbytes <= techo, (
+            f"{larga._inverse.nbytes} B con {vivas} vivas: la tabla sigue a la "
+            f"historia de la sesión y no al conjunto vivo (techo {techo})"
+        )
+        # Y no crece **entre las dos edades**: un techo generoso lo cumpliría
+        # también una tabla que crece despacio.
+        assert larga._inverse.nbytes == corta._inverse.nbytes
+
+    def test_una_base_desperdigada_da_LOS_MISMOS_BYTES_por_los_dos_caminos(
+        self, monkeypatch
+    ) -> None:
+        """Caer al oráculo **no puede cambiar un octeto**.
+
+        El emparejamiento por ordenación no es un apaño para el caso raro: es el
+        oráculo declarado de este camino, el mismo contra el que se comprueba la
+        tabla. Si los bytes difirieran, el arreglo de la memoria habría cambiado
+        el protocolo por la puerta de atrás.
+        """
+        from engine.net import delta as _delta
+
+        rng = np.random.default_rng(11)
+        n = 200
+        # Desperdigada de verdad: 200 vivas repartidas por 100.000 `NetId`, que
+        # es el régimen de una partida larga donde casi todo lo visto ya murió.
+        ids = np.sort(
+            rng.choice(np.arange(1, 100_000), size=n, replace=False)
+        ).astype(np.uint32)
+        cols = _columnas(n, rng)
+
+        def bytes_con(tramo_maximo: int) -> bytes:
+            monkeypatch.setattr(_delta, "MAX_TRAMO_POR_FILA", tramo_maximo)
+            enc = DeltaEncoder(ESQUEMA)
+            enc.encode(ids, cols, tick=0)
+            cols2 = dict(cols)
+            cols2["fatiga"] = cols["fatiga"] + np.float16(0.5)
+            return bytes(enc.encode(ids, cols2, tick=1, acked_tick=0))
+
+        por_tabla = bytes_con(10**9)  # el tramo cabe: tabla densa
+        por_orden = bytes_con(1)  # no cabe: oráculo
+        assert por_tabla == por_orden, (
+            f"la tabla da {len(por_tabla)} B y el oráculo {len(por_orden)}: "
+            "el camino de respaldo ha cambiado la salida"
+        )
+
+    def test_un_NetId_por_debajo_del_tramo_da_LOS_MISMOS_BYTES_que_el_oraculo(
+        self, monkeypatch
+    ) -> None:
+        """El caso que el desplazamiento hace peligroso, juzgado por el oráculo.
+
+        La tabla se indexa por `NetId − min`. Un `NetId` **por debajo** del mínimo
+        de la base daría índice negativo y numpy lo leería por el final del array:
+        la entidad se emparejaría con otra fila y viajaría un **delta contra el
+        estado de otra**. No revienta y no se ve; corrompe al cliente en silencio.
+
+        Hoy no pasa porque `encode` fuerza `uint32` y la resta **desborda hacia
+        arriba** en vez de bajar de cero, así que la cota superior lo excluye. Lo
+        que ata eso es este test, y el juez es el oráculo: si los bytes difieren,
+        el emparejamiento es falso.
+
+        Se llegó aquí por descarte, y merece quedar escrito: dos versiones
+        anteriores —una sobre la condición explícita, otra afirmando que la
+        entidad «llega»— **sobrevivían a sus mutantes**. La segunda porque la
+        entidad llega igual: lo que cambia es el paquete, no su presencia.
+        """
+        from engine.net import delta as _delta
+
+        rng = np.random.default_rng(5)
+        base = np.arange(10_000, 12_000, dtype=np.uint32)
+        cols_base = _columnas(base.size, rng)
+        con_intruso = np.concatenate([np.array([9_999], dtype=np.uint32), base])
+
+        # **El intruso lleva los datos de la fila contra la que se emparejaría
+        # mal** —la última de la base, que es donde aterriza el índice −1— y todo
+        # lo demás va sin tocar. Sin esto el test no distingue nada: una fila que
+        # el codificador cree «cambiada» viaja entera de todas formas, así que el
+        # emparejamiento falso no se nota. Se nota justo cuando el codificador
+        # concluye «no ha cambiado» y **no manda al cliente una entidad que
+        # acaba de nacer**.
+        cols_dos = {
+            nombre: np.concatenate([col[-1:], col]) for nombre, col in cols_base.items()
+        }
+
+        def bytes_con(tramo_maximo: int) -> bytes:
+            monkeypatch.setattr(_delta, "MAX_TRAMO_POR_FILA", tramo_maximo)
+            enc = DeltaEncoder(ESQUEMA)
+            enc.encode(base, cols_base, tick=0)
+            return bytes(enc.encode(con_intruso, cols_dos, tick=1, acked_tick=0))
+
+        # **`0` y no `1`.** Con factor 1 la condición es `tramo > 1 × filas`, y
+        # aquí `tramo == filas` exacto: no se cae al oráculo y el test compararía
+        # la tabla contra sí misma. Costó tres mutantes supervivientes darse
+        # cuenta — el brazo de control no era el que decía ser.
+        assert bytes_con(10**9) == bytes_con(0), (
+            "la tabla y el oráculo discrepan con un `NetId` bajo el tramo: el "
+            "índice negativo ha emparejado contra otra fila"
+        )

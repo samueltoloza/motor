@@ -58,6 +58,20 @@ from engine.net.wire import WireSchema
 #: desconecte hace crecer esto sin fin.
 MAX_PENDING = 80
 
+#: **Techo del tramo de la tabla inversa, en veces el número de filas de la base.**
+#:
+#: La tabla densa `NetId → fila` solo compensa si los `NetId` de la base están
+#: juntos. Cuando no lo están —una partida larga en la que casi todo lo visto ya
+#: murió— la tabla paga memoria por el hueco: medido, **8,00 MB por codificador**
+#: con 600 entidades vivas y un millón vistas, o sea **13.340 B por entidad viva**.
+#:
+#: Por encima de este factor se cae al emparejamiento por ordenación, que es el
+#: **oráculo declarado** de este camino: mismos bytes, `n log n`, memoria del
+#: tamaño de la base. `8` deja la tabla acotada en ~38 KB con la base normativa
+#: de 600 filas y no toca el régimen del producto, donde el tramo es ~1,0× las
+#: filas porque las entidades de un cliente se emiten juntas.
+MAX_TRAMO_POR_FILA = 8
+
 
 def removed_by_marking(base_net_ids: np.ndarray, base_row: np.ndarray) -> np.ndarray:
     """Los `NetId` de la base que ya no están. **Sin volver a buscar nada.**
@@ -299,20 +313,52 @@ class DeltaEncoder:
             # el tick siguiente el servidor la usa de base y muere.
             return np.ones(ids.size, dtype=bool), base.net_ids[:0]
 
-        # La tabla se dimensiona al mayor `NetId` de la BASE, no del mundo: un
-        # cliente ve ~600 de 20.000 y su base es lo único que hay que indexar.
+        # La tabla se dimensiona al TRAMO de la base --`max - min + 1`--, no a su
+        # mayor `NetId`. La diferencia no es cosmética: los `NetId` se emiten
+        # crecientes y no se reciclan, así que dimensionar al máximo ata la
+        # memoria a **la historia de la sesión** en vez de a lo que hay vivo.
+        # Medido en la Fase 18 con el conjunto vivo fijo en 600 entidades y 100
+        # altas por tick durante 10.000 ticks: la tabla llegaba a **8,00 MB por
+        # codificador** —8,00 B por entidad **vista**, o sea 13.340 B por entidad
+        # **viva**— y seguía subiendo. Un servidor de partida larga se lo comía
+        # entero por cliente.
+        #
         # Y es un scratch del codificador, no del `_Snapshot`: guardarla por foto
         # serían 80 KB × 40 fotos × 50 clientes = 160 MB de tabla para consultar
         # cada entrada una vez.
-        table = self._inverse_table(int(base_ids.max()) + 1)
-        table[base_ids] = np.arange(base_ids.size, dtype=np.int64)
-        dentro = ids < table.size
+        lo = int(base_ids.min())
+        tramo = int(base_ids.max()) - lo + 1
+        if tramo > MAX_TRAMO_POR_FILA * base_ids.size:
+            # **La base está desperdigada: la tabla no compensa.** Es el caso que
+            # producía el defecto —tres entidades vivas repartidas por un millón
+            # de `NetId`— y ahí una tabla densa es peor que ordenar en todo:
+            # memoria proporcional al hueco y una pasada para limpiarlo.
+            #
+            # El camino de ordenación **no es un apaño**: es el oráculo declarado
+            # de este emparejamiento, el que produce los mismos bytes y contra el
+            # que se comprueba la tabla. Caer en él cuesta `n log n` y no cambia
+            # ni un octeto de la salida.
+            return self._diff_ordenando(base, ids, columns, modified, base_tick)
+        table = self._inverse_table(tramo)
+        table[base_ids - lo] = np.arange(base_ids.size, dtype=np.int64)
+        # **El extremo de abajo no lo guarda esta línea: lo guarda el tipo.**
+        # `encode` fuerza `uint32`, así que `ids - lo` de un `NetId` menor que
+        # `lo` no da negativo — desborda a ~4.294.967.295— y la comparación de
+        # arriba lo deja fuera. Con enteros con signo daría índice negativo y
+        # numpy leería **por el final de la tabla**: emparejamiento falso y
+        # silencioso, un delta contra el estado de otra entidad.
+        #
+        # Se deja escrito porque no es evidente y porque **ningún test puede
+        # distinguirlo hoy**: se intentó, y el mutante que quita el guardia
+        # explícito sobrevive a los tres criterios de U4. Lo que sí se ata es el
+        # tipo, en `test_los_NetId_entran_como_uint32_y_eso_es_lo_que_protege`.
+        dentro = ids - lo < tramo
         row = np.full(ids.size, -1, dtype=np.int64)
-        row[dentro] = table[ids[dentro]]
+        row[dentro] = table[ids[dentro] - lo]
         # **Se limpia lo que se tocó, no la tabla entera.** Un `fill(-1)` sobre
         # el mayor NetId visto haría el coste proporcional a la historia de la
         # partida en vez de al tamaño de la base.
-        table[base_ids] = -1
+        table[base_ids - lo] = -1
 
         known = row >= 0
         changed = ~known  # las altas van siempre
@@ -360,11 +406,13 @@ class DeltaEncoder:
         return changed, removed_by_marking(base.net_ids, base_row)
 
     def _inverse_table(self, size: int) -> np.ndarray:
-        """El scratch de `NetId → fila`, a −1 y del tamaño que haga falta.
+        """El scratch de `NetId − min → fila`, a −1 y del tamaño que haga falta.
 
-        Crece y no encoge: en régimen el mayor `NetId` de la base es estable, así
-        que esto se asigna una vez por codificador. Preasignar en el
-        constructor no vale — el codificador no sabe cuántas entidades habrá— y
+        Crece y no encoge, pero ahora **con techo**: el llamante solo pide un
+        tamaño cuando el tramo de la base cabe en `MAX_TRAMO_POR_FILA` veces su
+        número de filas, así que la tabla queda acotada por el tamaño del
+        conjunto vivo y no por la historia de la sesión. Preasignar en el
+        constructor no vale —el codificador no sabe cuántas entidades habrá— y
         asignar por tick sería el patrón que la Constitución §5 prohíbe.
         """
         if self._inverse is None or self._inverse.size < size:
