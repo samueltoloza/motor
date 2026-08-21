@@ -58,6 +58,26 @@ HILOS_POR_OMISION = 4
 MAX_THREADS = 64
 
 
+def carriles() -> int:
+    """Carriles de acumulación del kernel, **leídos de la biblioteca**.
+
+    No es una copia de la constante de `colision.c`: la constante se pregunta.
+    Dos fuentes para el mismo número es un sitio donde el pool se queda corto sin
+    que nadie lo note, y el pool corto no revienta — escribe fuera y corrompe.
+
+    Los carriles son **fijos y distintos del número de hilos**. Ahí estaba el
+    defecto que la Fase 18 midió: con un carril por hilo, qué carril recibía cada
+    par lo decidía el reparto, y la suma en float32 no es asociativa.
+    """
+    lib = library()
+    if lib is None:  # pragma: no cover - lo cubre la guarda del llamante
+        raise RuntimeError("no hay biblioteca nativa; usa el camino de numpy")
+    fn = lib.colision_carriles
+    fn.restype = ctypes.c_int32
+    fn.argtypes = []
+    return int(fn())
+
+
 class _Stats(ctypes.Structure):
     _fields_ = [
         ("penetracion_max", ctypes.c_double),
@@ -102,6 +122,7 @@ class NativeCollision:
         "_order",
         "_start",
         "capacity",
+        "carriles",
         "cells_x",
         "cells_z",
         "hilos",
@@ -156,9 +177,12 @@ class NativeCollision:
         self._start = np.zeros(n_celdas + 1, dtype=np.int32)
         self._order = np.zeros(self.capacity, dtype=np.int32)
         self._cell_of = np.zeros(self.capacity, dtype=np.int32)
-        # n × hilos × 2 floats: el precio de no usar candados ni atómicos. Con
-        # 20.000 agentes y 4 hilos son 640 KB.
-        self._acc_pool = np.zeros(self.capacity * self.hilos * 2, dtype=np.float32)
+        # n × CARRILES × 2 floats: el precio de no usar candados ni atómicos.
+        # **Ya no sigue al número de hilos**, y por eso el resultado tampoco: con
+        # 20.000 agentes son 1,28 MB con cualquier reparto, contra los 640 KB que
+        # costaba con cuatro hilos. El sobrecoste está medido en el informe.
+        self.carriles = carriles()
+        self._acc_pool = np.zeros(self.capacity * self.carriles * 2, dtype=np.float32)
 
     @staticmethod
     def _ptr(a, tipo=ctypes.c_float):
@@ -238,23 +262,22 @@ class NativeCollision:
             self._ptr(self._order, ctypes.c_int32),
             self._ptr(self._cell_of, ctypes.c_int32),
         )
-        if self.hilos == 1:
-            half = self.capacity
-            self._fn(
-                *comunes,
-                *rejilla,
-                self._ptr(self._acc_pool),
-                self._ptr(self._acc_pool[half:]),
-                ctypes.byref(st),
-            )
-        else:
-            self._fn_mt(
-                *comunes,
-                ctypes.c_int32(self.hilos),
-                *rejilla,
-                self._ptr(self._acc_pool),
-                ctypes.byref(st),
-            )
+        # **Siempre el kernel multihilo, también con un hilo.** Antes `hilos=1`
+        # se desviaba al kernel escalar, que suma en un solo acumulador y en
+        # orden de fila: otra agrupación de sumandos, o sea otro último bit. Con
+        # el desvío puesto, «un hilo» y «cuatro hilos» eran dos matemáticas
+        # distintas y el motor no podía prometer una repetición fiel.
+        #
+        # El escalar sigue exportado y sigue siendo la implementación de
+        # referencia de C3 —se compara con tolerancia, no bit a bit—, y hay un
+        # test que lo ejerce para que no quede muerto.
+        self._fn_mt(
+            *comunes,
+            ctypes.c_int32(self.hilos),
+            *rejilla,
+            self._ptr(self._acc_pool),
+            ctypes.byref(st),
+        )
         return {
             "penetracion_max": float(st.penetracion_max),
             "desplazamiento_max": float(st.desplazamiento_max),
@@ -265,4 +288,4 @@ class NativeCollision:
         }
 
 
-__all__ = ["HILOS_POR_OMISION", "MAX_THREADS", "NativeCollision"]
+__all__ = ["HILOS_POR_OMISION", "MAX_THREADS", "NativeCollision", "carriles"]

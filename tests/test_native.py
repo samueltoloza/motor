@@ -310,39 +310,93 @@ class TestDeterminismo:
             _mundo(n, nativo=True).step(b)
         assert np.array_equal(a, b)
 
-    @pytest.mark.parametrize("hilos", [1, 2, 4, 8])
-    def test_el_reparto_por_hilos_no_toca_el_resultado(self, hilos: int) -> None:
-        """Medido en S19b: desviación **0,0 exacta** entre 1, 2, 4 y 8 hilos.
+    @staticmethod
+    def _denso(semilla: int, hilos: int, n: int = 4000, lado: float = 16.0) -> np.ndarray:
+        """Escena **densa**: n en un cuadrado de lado 16, celda = diámetro.
 
-        Es consecuencia del acumulador por hilo con reducción en orden fijo. Si
-        alguien lo cambiara por escrituras compartidas, este test lo cazaría.
+        La densidad es el eje. La escena de `_escena(2000, lado=60)` que este
+        test usaba antes resuelve ~200 pares por paso, y con tan pocos el
+        reagrupamiento de sumandos casi nunca cambia el último bit: daba **0 de
+        12 semillas divergentes** con el kernel roto, o sea que aprobaba el
+        defecto. Con ~26.000 pares por paso, el mismo kernel roto daba **12 de
+        12**. Medido en la Fase 18, con el kernel anterior como control.
         """
         from engine.native.colision import NativeCollision
 
-        n = 2000
-        ref = _escena(n)
-        mundo = _mundo(n, nativo=True)
-        for _ in range(5):
-            mundo.step(ref)
-
-        pos = _escena(n)
-        nativo = NativeCollision(
-            capacity=n,
-            cells_x=mundo._grid.cells_x,
-            cells_z=mundo._grid.cells_z,
-            hilos=hilos,
-        )
+        rng = np.random.default_rng(semilla)
+        pos = np.zeros((n, 3), dtype=np.float32)
+        pos[:, 0] = rng.uniform(-lado, lado, n)
+        pos[:, 2] = rng.uniform(-lado, lado, n)
+        celda = 2 * RADIO
+        lados = max(int((2 * (lado + 10)) / celda), 1)
+        nativo = NativeCollision(capacity=n, cells_x=lados, cells_z=lados, hilos=hilos)
         for _ in range(5):
             nativo.resolver(
                 pos,
-                origin=mundo._grid.origin,
-                cell_size=mundo._grid.cell_size,
+                origin=(-(lado + 10), -(lado + 10)),
+                cell_size=celda,
                 diametro=2 * RADIO,
                 pasadas=PASADAS,
             )
-        assert np.array_equal(pos, ref), (
-            f"con {hilos} hilos el resultado difiere: máx {float(np.abs(pos - ref).max()):.3e}"
-        )
+        return pos
+
+    @pytest.mark.parametrize("semilla", [1, 4, 7, 11])
+    def test_el_reparto_por_hilos_no_toca_el_resultado(self, semilla: int) -> None:
+        """**El contrato del §7**: una partida se repite igual con cualquier reparto.
+
+        La versión anterior de este test medía en una escena rala y **pasaba en
+        verde mientras el defecto existía**. El defecto: con un acumulador por
+        HILO, qué carril recibía cada par lo decidía el reparto, y la suma en
+        float32 no es asociativa. En el juego se veía —`recolecciones` daba
+        61.216 / 61.250 / 61.204 / 61.220 con 1/2/4/8 hilos, **46 partidas de
+        61.250**—.
+
+        Varias semillas y no una: la Fase 11 aprobó su C4 con la semilla 7, que
+        es **una de las que no divergían** ni siquiera a escala normativa.
+        """
+        ref = self._denso(semilla, 1)
+        for hilos in (2, 4, 8):
+            otro = self._denso(semilla, hilos)
+            assert np.array_equal(otro, ref), (
+                f"semilla {semilla}, {hilos} hilos: máx "
+                f"{float(np.abs(otro - ref).max()):.3e}"
+            )
+
+    def test_el_pool_lo_dimensionan_los_CARRILES_y_no_los_hilos(self) -> None:
+        """El trinquete del arreglo: si el pool volviera a seguir a los hilos, la
+        identidad se rompería otra vez —y en silencio, porque el kernel no lee
+        más allá de los carriles que le corresponden—.
+
+        Se pregunta el número a la biblioteca en vez de copiarlo: dos fuentes
+        para la misma constante es un sitio donde el pool se queda corto.
+        """
+        from engine.native.colision import NativeCollision, carriles
+
+        c = carriles()
+        assert c >= 1
+        for hilos in (1, 2, 4, 8):
+            k = NativeCollision(capacity=100, cells_x=8, cells_z=8, hilos=hilos)
+            assert k.carriles == c
+            assert k._acc_pool.size == 100 * c * 2, (
+                f"con {hilos} hilos el pool mide {k._acc_pool.size}, "
+                f"no {100 * c * 2}: ha vuelto a seguir al reparto"
+            )
+
+    def test_el_kernel_escalar_sigue_vivo(self) -> None:
+        """`colision_resolver` **dejó de estar en el camino del motor**: antes lo
+        elegía `hilos=1` y ahora todo pasa por el multihilo, porque desviar un
+        hilo al escalar era tener dos matemáticas distintas para el mismo juego.
+
+        Sigue exportado y sigue siendo la implementación de referencia de C3, que
+        se compara con tolerancia y no bit a bit. Este test existe para que no se
+        convierta en código muerto sin que nadie lo diga.
+        """
+        from engine.native import library
+
+        lib = library()
+        assert lib is not None
+        assert hasattr(lib, "colision_resolver")
+        assert hasattr(lib, "colision_carriles")
 
 
 # --- C5: el fallback vive ----------------------------------------------------

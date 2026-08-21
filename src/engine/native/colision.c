@@ -211,13 +211,38 @@ API void colision_resolver(
  * kernel recorta ademas por su cuenta: ver N3 mas abajo. */
 #define MAX_HILOS 64
 
+/* CARRILES DE ACUMULACION. **Fijo, y no igual a `hilos`: ahi estaba el defecto.**
+ *
+ * Con un acumulador por HILO, que carril recibe la contribucion de un par lo
+ * decide el reparto, y la suma en float32 no es asociativa: cambiar el numero
+ * de hilos reagrupa los sumandos y mueve el ultimo bit. Medido en la Fase 18:
+ * divergen 7 de 12 semillas a escala normativa y 11 de 12 a densidad de
+ * colonia, y el juego lo nota --`recolecciones` da 61.216 / 61.250 / 61.204 /
+ * 61.220 con 1/2/4/8 hilos, 46 partidas de 61.250--.
+ *
+ * Con el carril atado a la FILA (`cz % CARRILES`) y el bucle paralelo recorriendo
+ * carriles en vez de filas, el conjunto de sumandos de cada carril y su orden
+ * son los mismos con cualquier numero de hilos. Cada carril lo posee una sola
+ * iteracion, asi que sigue sin haber candados ni atomicos.
+ *
+ * El precio: el paralelismo efectivo queda **acotado a CARRILES**; con
+ * `hilos > CARRILES` los hilos de mas no reciben trabajo. Y el pool pasa a
+ * costar n x CARRILES x 8 B siempre --1,28 MB con 20.000 agentes-- en vez de
+ * seguir al numero de hilos. Las dos cosas estan medidas en el informe. */
+#define CARRILES 8
+
+/* El envoltorio de Python dimensiona `acc_pool` con este numero. Se expone en
+ * vez de duplicarlo: dos fuentes para la misma constante es un sitio donde el
+ * pool se queda corto sin que nadie lo note. */
+API int32_t colision_carriles(void) { return CARRILES; }
+
 API void colision_resolver_mt(
     float *px, float *pz, int32_t stride, int32_t n,
     float origin_x, float origin_z, float celda,
     int32_t cells_x, int32_t cells_z,
     float diametro, int32_t pasadas, int32_t hilos,
     int32_t *cursor, int32_t *inicio, int32_t *orden, int32_t *celda_de,
-    float *acc_pool,          /* n * hilos * 2 floats */
+    float *acc_pool,          /* n * CARRILES * 2 floats */
     Stats *out)
 {
     const float inv_celda = 1.0f / celda;
@@ -254,31 +279,35 @@ API void colision_resolver_mt(
 
     for (int32_t paso = 0; paso < pasadas; ++paso) {
         out->pasadas += 1;
-        memset(acc_pool, 0, (size_t)n * (size_t)hilos * 2 * sizeof(float));
+        memset(acc_pool, 0, (size_t)n * (size_t)CARRILES * 2 * sizeof(float));
 
-        /* Estadísticas POR HILO y reducidas después, en orden fijo. MSVC trae
+        /* Estadísticas POR CARRIL y reducidas después, en orden fijo. MSVC trae
          * OpenMP 2.0, que no admite `reduction(max:)` ni `reduction(|:)`; y aun
          * pudiendo, sumar en el orden en que terminen los hilos haría que el
-         * resultado dependiera de la planificación. */
-        Stats por_hilo[MAX_HILOS];
-        memset(por_hilo, 0, sizeof(por_hilo));
-        int32_t hubo_hilo[MAX_HILOS];
-        memset(hubo_hilo, 0, sizeof(hubo_hilo));
+         * resultado dependiera de la planificación.
+         *
+         * Por CARRIL y no por hilo: los contadores enteros son asociativos y
+         * daban igual, pero `penetracion_max` es un máximo sobre dobles y el
+         * resto acompaña al acumulador. Indexar por hilo aquí volvería a atar
+         * una salida al reparto. */
+        Stats por_carril[CARRILES];
+        memset(por_carril, 0, sizeof(por_carril));
+        int32_t hubo_carril[CARRILES];
+        memset(hubo_carril, 0, sizeof(hubo_carril));
 
-        #pragma omp parallel
-        {
-            const int t = omp_get_thread_num();
-            float *ax = acc_pool + (size_t)t * n * 2;
+        /* El bucle paralelo recorre CARRILES, no filas. Cada iteración posee su
+         * carril en exclusiva --de ahí que se pueda escribir sin átomicos-- y
+         * barre las filas `l, l+CARRILES, l+2·CARRILES…` en orden creciente.
+         * Ese orden no depende de cuántos hilos repartan las iteraciones. */
+        int32_t l;
+        #pragma omp parallel for schedule(static, 1)
+        for (l = 0; l < CARRILES; ++l) {
+            float *ax = acc_pool + (size_t)l * n * 2;
             float *az = ax + n;
-            Stats *st = &por_hilo[t];
-            int32_t *h = &hubo_hilo[t];
+            Stats *st = &por_carril[l];
+            int32_t *h = &hubo_carril[l];
 
-            /* La variable del bucle va DECLARADA FUERA: la forma canónica de
-             * OpenMP 2.0, que es la que trae MSVC. Declararla en el `for` da
-             * «la forma de la inicialización no es adecuada». */
-            int32_t cz;
-            #pragma omp for schedule(static)
-            for (cz = 0; cz < cells_z; ++cz) {
+            for (int32_t cz = l; cz < cells_z; cz += CARRILES) {
                 for (int32_t cx = 0; cx < cells_x; ++cx) {
                     const int32_t c = cz * cells_x + cx;
                     const int32_t desde = inicio[c], hasta = inicio[c + 1];
@@ -302,23 +331,24 @@ API void colision_resolver_mt(
         }
 
         int32_t hubo = 0;
-        for (int32_t t = 0; t < hilos; ++t) {
-            out->resueltos += por_hilo[t].resueltos;
-            out->coincidentes += por_hilo[t].coincidentes;
-            out->candidatos += por_hilo[t].candidatos;
-            if (por_hilo[t].penetracion_max > out->penetracion_max)
-                out->penetracion_max = por_hilo[t].penetracion_max;
-            hubo |= hubo_hilo[t];
+        for (int32_t c = 0; c < CARRILES; ++c) {
+            out->resueltos += por_carril[c].resueltos;
+            out->coincidentes += por_carril[c].coincidentes;
+            out->candidatos += por_carril[c].candidatos;
+            if (por_carril[c].penetracion_max > out->penetracion_max)
+                out->penetracion_max = por_carril[c].penetracion_max;
+            hubo |= hubo_carril[c];
         }
 
         /* Reducción de los acumuladores y aplicación. El orden de suma es
-         * SIEMPRE el mismo (hilo 0, 1, 2…), así que el resultado no depende de
-         * quién termine antes. */
+         * SIEMPRE el mismo (carril 0, 1, 2…) y el NÚMERO de sumandos también,
+         * porque los carriles son una constante y no el número de hilos. Esa
+         * segunda mitad es la que faltaba: el orden fijo ya estaba. */
         double peor = 0.0;
         for (int32_t i = 0; i < n; ++i) {
             float sx = 0.0f, sz = 0.0f;
-            for (int32_t t = 0; t < hilos; ++t) {
-                const float *ax = acc_pool + (size_t)t * n * 2;
+            for (int32_t c = 0; c < CARRILES; ++c) {
+                const float *ax = acc_pool + (size_t)c * n * 2;
                 sx += ax[i];
                 sz += ax[n + i];
             }
