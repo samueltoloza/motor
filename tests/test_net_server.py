@@ -281,3 +281,108 @@ class TestInforme:
         srv.step_once()
         srv.step_once()
         assert srv.last_report.packets_sent == 0
+
+
+class TestCadencia:
+    """U8 de la Fase 18: reducir el NÚMERO de llamadas, no agruparlas.
+
+    El perfilado del §2 midió que **el 69,6 % del coste de la red no escala con
+    los pares cliente-entidad sino con el número de llamadas**. Agrupar se probó
+    dos veces —Fases 14 y 15— y chocó con que los conjuntos visibles son casi
+    disjuntos. Reducirlas no se había probado.
+    """
+
+    def _clientes(self, link, srv, cuantos: int):
+        conns = []
+        for i in range(cuantos):
+            recibidos: list[bytes] = []
+            conn = Connection()
+
+            def entra(_src, d, r=recibidos, c=conn):
+                r.append(d)
+                cabecera, _ = Header.unpack(d)
+                if cabecera.connection_id and not c.connection_id:
+                    c.connection_id = cabecera.connection_id
+
+            nombre = f"c{i}"
+            link.bind(nombre, entra)
+            entrar_en_sesion(link, srv, conn, nombre, tick=srv.tick)
+            conns.append((nombre, conn, recibidos))
+        return conns
+
+    def test_la_cadencia_parte_las_llamadas_sin_perder_a_nadie(self) -> None:
+        """El número medido: **50 llamadas/tick pasan a 25,0 exactas**.
+
+        Y «sin perder a nadie» es la mitad que importa: un cliente aplazado tiene
+        que recibir en el tick siguiente, no dejar de recibir. Se comprueba que
+        **nadie pasa más de `k` ticks** sin que le toque.
+        """
+        _, link, srv = _servidor(cadence=2, state_for=lambda s, t: b"x" * 8)
+        clientes = self._clientes(link, srv, 8)
+
+        served: dict[str, list[int]] = {}
+        servidos = 0
+        deferred = 0
+        for _ in range(10):
+            antes = {n: len(r) for n, _, r in clientes}
+            rep = srv.step_once()
+            servidos += rep.served
+            deferred += rep.deferred
+            for nombre, _, recibidos in clientes:
+                if len(recibidos) > antes[nombre]:
+                    served.setdefault(nombre, []).append(rep.tick)
+
+        # 8 clientes × 10 ticks ÷ 2 = 40 exactas, y las otras 40 aplazadas.
+        assert servidos == 40, f"servidos {servidos}"
+        assert deferred == 40, f"aplazados {deferred}"
+        # **Nadie se queda fuera.** Un reparto de ranuras roto daría clientes con
+        # cero atenciones y otros con veinte, y el total seguiría cuadrando.
+        assert len(served) == 8, f"atendidos {len(served)} de 8"
+        for nombre, ticks in served.items():
+            huecos = [b - a for a, b in zip(ticks, ticks[1:], strict=False)]
+            assert all(h <= 2 for h in huecos), f"{nombre}: huecos {huecos}"
+
+    def test_las_ranuras_se_reparten_y_no_se_apelotonan(self) -> None:
+        """Con todos los clientes en la misma fase, la cadencia **no ahorra: mueve**.
+
+        El trabajo de `k` ticks caería entero en uno y los otros `k-1` quedarían
+        vacíos. El pico es lo que revienta un frame, no la media, así que un
+        reparto que apelotone es peor que no tener cadencia.
+        """
+        _, link, srv = _servidor(cadence=4, state_for=lambda s, t: b"x" * 8)
+        self._clientes(link, srv, 8)
+        ranuras = sorted(s.slot for s in srv._by_id.values())
+        assert ranuras == [0, 0, 1, 1, 2, 2, 3, 3], f"ranuras {ranuras}"
+
+        # Y el reparto se ve en el bucle: dos clientes por tick, nunca ocho.
+        por_tick = [srv.step_once().served for _ in range(4)]
+        assert por_tick == [2, 2, 2, 2], f"por tick {por_tick}"
+
+    def test_la_ranura_no_se_mueve_cuando_entra_o_sale_otro(self) -> None:
+        """Si la ranura saliera de la posición en un diccionario, un cliente que
+        entra correría las fases de los demás y habría clientes saltados dos
+        veces seguidas."""
+        _, link, srv = _servidor(cadence=3, state_for=lambda s, t: b"x" * 8)
+        self._clientes(link, srv, 3)
+        antes = {s.connection_id: s.slot for s in srv._by_id.values()}
+        self._clientes(link, srv, 1)
+        for s in srv._by_id.values():
+            if s.connection_id in antes:
+                assert s.slot == antes[s.connection_id]
+
+    def test_por_omision_no_hay_cadencia(self) -> None:
+        """El motor no toma por nadie una decisión de producto: la cadencia
+        cuesta latencia —de 50 a 100 ms a 20 Hz con k=2— y por eso el valor por
+        omisión sigue siendo «a todos, todos los ticks»."""
+        _, link, srv = _servidor(state_for=lambda s, t: b"x" * 8)
+        assert srv.cadence == 1
+        self._clientes(link, srv, 4)
+        rep = srv.step_once()
+        assert rep.served == 4 and rep.deferred == 0
+
+    @pytest.mark.parametrize("mala", [0, -1, -7])
+    def test_una_cadencia_imposible_lanza_y_no_se_recorta(self, mala: int) -> None:
+        """`max(cadencia, 1)` convertiría un 0 en «a todos, todos los ticks», que
+        es lo contrario de lo que espera quien escribe un 0."""
+        with pytest.raises(ValueError, match="cadencia"):
+            _servidor(cadence=mala)

@@ -202,7 +202,7 @@ SALIDAS_MINIMAS = 2
 #:   subsistema 62 y publica veredicto con rc != 0 si no aprueba.
 #: - `benchmarks/s18_escalada.py`, el expediente de U2: ejecuta los otros bancos
 #:   y recoge sus JSON en vez de citar sus numeros.
-BANCOS_ESPERADOS = 18
+BANCOS_ESPERADOS = 19
 
 
 def _emite_veredicto(ruta: pathlib.Path) -> bool:

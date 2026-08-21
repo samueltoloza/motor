@@ -95,6 +95,36 @@ DEFAULT_TIMEOUT_TICKS = 100
 #: reconexiones legítimas sin dejar la puerta abierta.
 DEFAULT_MAX_SESSIONS = 200
 
+#: **Cadencia de envío por cliente.** A cada cliente le toca 1 de cada
+#: `cadencia` ticks. `1` es «a todos, todos los ticks», que es lo que el motor
+#: hacía y sigue siendo lo que hace por omisión.
+#:
+#: Existe porque el perfilado del §2 midió que **el 69,6 % del coste de la red no
+#: escala con los pares cliente-entidad: escala con el NÚMERO DE LLAMADAS**. Ese
+#: 69,6 % no lo quita ningún rediseño del diff, y agrupar llamadas ya se probó
+#: dos veces y chocó con que los conjuntos visibles son casi disjuntos (Jaccard
+#: medio 0,0204). Lo que no se había probado es **reducirlas**.
+#:
+#: Medido en la Fase 18 sobre el mundo de `m61`, 50 clientes, dos corridas con
+#: bytes y llamadas **idénticos**:
+#:
+#: | `k` | llamadas/tick | B/tick | MB/s | deltas | fallbacks |
+#: |-----|---------------|--------|------|--------|-----------|
+#: | 1   | 50,0          | 405.429| 8,11 | 2.150  | 0         |
+#: | 2   | 25,0          | 258.050| 5,16 | 1.050  | **0**     |
+#: | 3   | 16,6          | 184.190| 3,68 |   619  | 64        |
+#: | 4   | 12,5          | 142.034| 2,84 |    80  | 420       |
+#:
+#: **`k = 2` es el único punto que no paga**: parte las llamadas por la mitad sin
+#: un solo fallback. A partir de 3 la base envejece entre envíos, el delta deja
+#: de emparejar y el codificador vuelve a la foto — o sea que se ahorran llamadas
+#: comprando bytes, que es el intercambio contrario al que se busca.
+#:
+#: **Lo que cuesta, y no es de rendimiento**: la latencia por cliente pasa de 1 a
+#: `k` ticks. A 20 Hz, de 50 a 100 ms con `k = 2`. Es una decisión de producto y
+#: por eso el valor por omisión sigue siendo 1: el motor no la toma por nadie.
+DEFAULT_CADENCE = 1
+
 
 @dataclass(slots=True)
 class Session:
@@ -104,6 +134,12 @@ class Session:
     connection: Connection = field(default_factory=Connection)
     #: Último tick en que llegó algo suyo.
     last_seen: int = 0
+    #: **Ranura de cadencia.** Fija al abrir la sesión y estable mientras viva:
+    #: el cliente recibe estado en los ticks `t` con `(t + ranura) % cadencia ==
+    #: 0`. Si se recalculara por tick —por posición en un diccionario, por
+    #: ejemplo— un cliente que entra o sale correría las fases de los demás y
+    #: habría clientes saltados dos veces seguidas.
+    slot: int = 0
     #: Todavía no ha recibido una foto completa. Lo consume el subsistema 48:
     #: un cliente que entra a mitad de partida **no puede** recibir un delta,
     #: porque no tiene contra qué aplicarlo.
@@ -190,6 +226,15 @@ class TickReport:
     #: de ruta. **Se publica**: si crece, o hay clientes que no consiguen
     #: repetir su `connection_id`, o alguien está inundando de saludos.
     unconfirmed: int = 0
+    #: Sesiones que este tick no tocaban por cadencia. **Se publica**: sin él no
+    #: hay forma de distinguir «los aplacé» de «los perdí».
+    deferred: int = 0
+    #: **Llamadas a `_state_for` en este tick.** No es `clients`, que son las
+    #: sesiones vivas: es el número que el frente U8 ataca, porque el 69,6 % del
+    #: coste de la red va por llamada y no por par cliente-entidad. Sin este
+    #: contador, la cadencia no se puede medir desde dentro del motor —solo desde
+    #: un banco— y un criterio que solo vive en un banco no lo vigila el CI.
+    served: int = 0
 
     @property
     def net_ms(self) -> float:
@@ -226,6 +271,8 @@ class Server:
         "address",
         "max_catchup",
         "max_send_failures",
+        "_next_slot",
+        "cadence",
         "max_sessions",
         "netids",
         "rejected_sessions",
@@ -253,6 +300,7 @@ class Server:
         ack_horizon: int = DEFAULT_ACK_HORIZON,
         max_send_failures: int = DEFAULT_MAX_SEND_FAILURES,
         max_sessions: int = DEFAULT_MAX_SESSIONS,
+        cadence: int = DEFAULT_CADENCE,
         arena: ScratchArena | None = None,
     ) -> None:
         if tick_rate <= 0.0:
@@ -265,6 +313,21 @@ class Server:
         self.ack_horizon = max(int(ack_horizon), 1)
         self.max_send_failures = max(int(max_send_failures), 1)
         self.max_sessions = max(int(max_sessions), 1)
+        # **Se valida, no se recorta.** Un `max(..., 1)` silencioso convertiría
+        # `cadencia=0` en «a todos, todos los ticks», que es justo lo contrario
+        # de lo que quien escribe un 0 espera; y `cadencia=-1` es un error de
+        # cálculo del llamante, no una preferencia.
+        if int(cadence) < 1:
+            raise ValueError(
+                f"cadencia={cadence}: al menos 1. Es «1 de cada k ticks por "
+                "cliente», así que 1 es «a todos, todos los ticks»"
+            )
+        self.cadence = int(cadence)
+        #: Ranura del próximo cliente. Reparte las fases para que los clientes no
+        #: caigan todos en el mismo tick: con todos a fase 0 la cadencia no
+        #: ahorraría trabajo, lo APELOTONARÍA en uno de cada `k` ticks y dejaría
+        #: los otros vacíos. El pico es lo que mata un frame, no la media.
+        self._next_slot = 0
         #: Total de fallos de producción o envío desde que arrancó.
         self.send_errors = 0
         #: Saludos que no consiguieron sesión, o desalojaron a una sin confirmar,
@@ -457,8 +520,19 @@ class Server:
             if not session.confirmed:
                 report.unconfirmed += 1
                 continue
+            # **La cadencia va DESPUÉS de la confirmación y ANTES de producir.**
+            # Después, porque un cliente sin retorno de ruta probado no está
+            # aplazado: está sin derecho a estado, y contarlo en las dos casillas
+            # haría que las cifras del informe no sumaran. Y antes de producir,
+            # porque el 69,6 % que este frente ataca **es la llamada**: aplazar
+            # después de `_state_for` ahorraría el envío y pagaría el codificador
+            # igual, que es la mitad barata.
+            if self.cadence > 1 and (self.tick + session.slot) % self.cadence:
+                report.deferred += 1
+                continue
             try:
                 t0 = time.perf_counter()
+                report.served += 1
                 payload = self._state_for(session, self.tick)
                 report.produce_ms += (time.perf_counter() - t0) * 1000.0
                 if not payload:
@@ -551,6 +625,8 @@ class Server:
             self._forget_session(newest)
             self.rejected_sessions += 1
         session = Session(address=source, connection_id=secrets.randbits(64))
+        session.slot = self._next_slot % self.cadence
+        self._next_slot += 1
         session.connection.connection_id = session.connection_id
         self._sessions[source] = session
         self._by_id[session.connection_id] = session
