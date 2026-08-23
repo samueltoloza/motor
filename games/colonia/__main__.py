@@ -299,6 +299,19 @@ def escena(world: World) -> None:
     world.spawn(g.Colonia(almacenado=0.0, recolecciones=0, frame=0))
 
 
+def _nativo_disponible() -> bool:
+    """¿Está la biblioteca nativa? Envuelto para que el juego no importe `ctypes`."""
+    from engine.native import available
+
+    return bool(available())
+
+
+def _nativo_motivo() -> str:
+    from engine.native import reason
+
+    return str(reason())
+
+
 def _colonia(world: World) -> tuple[float, int]:
     """Lee el singleton. Fuera del frame: es para las métricas."""
     for (col,) in world.query(g.Colonia):
@@ -756,6 +769,16 @@ def main() -> dict:
             # precedente: el ataque 5 de la instalación pasaba 3 de 3 con
             # `render` convertido en no-op porque no existía ese número.
             "fisica": "off" if SIN_FISICA else "on",
+            # **Si el kernel nativo está o no.** Se publica porque su ausencia no
+            # revienta: el motor degrada al camino de numpy y sigue. A 2.000
+            # agentes eso es solo ×1,36 en física y ×1,66 en el frame, o sea que
+            # **no se distingue mirando el tiempo** — un informe de un jugador con
+            # el juego lento sería indistinguible de uno con la máquina ocupada.
+            # Medido en la Fase 19 al empaquetar el ejecutable: la primera versión
+            # del test de degradación intentaba inferirlo del cronómetro y no
+            # cazaba nada.
+            "nativo": _nativo_disponible(),
+            "nativo_motivo": _nativo_motivo(),
             "fisica_radio_agente": None if SIN_FISICA else g.RADIO_AGENTE,
             **(
                 {}
