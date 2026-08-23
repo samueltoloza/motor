@@ -371,3 +371,120 @@ class TestDibujo:
             assert stats.draws > 0
         finally:
             engine.close()
+
+
+class TestU3NoEsCuadratico:
+    """U3 de la Fase 19: construir una UI dejó de costar n².
+
+    `add` marcaba el estado sucio **y recompilaba**, así que construir `n`
+    widgets costaba `n` recompilaciones de `n` elementos. Medido antes de
+    arreglarlo: 200 widgets **10,580 ms**, 400 **46,138**, 1.000 **252,287** — un
+    **23,75×** entre 200 y 1.000, donde lo lineal daría 5,0 y el n² da 25.
+
+    Hoy se compila **al leer**, y de punta a punta —altas más la primera
+    consulta— 1.000 widgets cuestan **0,546 ms**: ×462 más barato, y el cociente
+    baja a **4,17×**.
+    """
+
+    #: El tramo del criterio P3 y su listón. **250 → 4.000 widgets**, o sea ×16:
+    #: lo lineal daría 16 y el n² daría **256**.
+    #:
+    #: El primer intento comparaba 200 con 1.000 —×5 contra 25— y **fallaba con el
+    #: código sano**: a 0,129 ms el coste fijo de arrancar el `Ui` domina y el
+    #: cociente se va con el ruido de la máquina. Con el tramo ancho, medido tres
+    #: veces seguidas, el sano da **6,80 / 9,27 / 16,24**. El listón en 48 —tres
+    #: veces lo lineal— separa las dos hipótesis con margen por los dos lados,
+    #: que es lo que un umbral tiene que hacer.
+    PEQUENO, GRANDE = 250, 4_000
+    COCIENTE_MAXIMO = 48.0
+
+    @staticmethod
+    def _widgets(n: int):
+        return [
+            Widget(x=i % 40 * 10.0, y=i // 40 * 10.0, ancho=8.0, alto=8.0, comando=f"w{i}")
+            for i in range(n)
+        ]
+
+    def test_construir_NO_recompila_por_cada_alta(self) -> None:
+        """El criterio exacto, y el que no depende de la máquina.
+
+        Un test que solo mire el reloj aprueba una máquina rápida con el defecto
+        puesto. Este cuenta compilaciones: `n` altas tienen que costar **una**.
+        """
+        ui = Ui()
+        veces = 0
+        original = Ui._recompilar
+
+        def contando(self):
+            nonlocal veces
+            veces += 1
+            original(self)
+
+        Ui._recompilar = contando
+        try:
+            for w in self._widgets(1_000):
+                ui.add(w)
+            assert veces == 0, f"{veces} compilaciones **antes de leer nada**"
+            ui.hit(5.0, 5.0)
+            assert veces == 1, f"{veces} compilaciones para 1.000 altas y una consulta"
+        finally:
+            Ui._recompilar = original
+
+    def test_el_coste_no_crece_como_el_cuadrado(self) -> None:
+        """La conducta, de punta a punta.
+
+        **La primera consulta va dentro del cronómetro**: con la compilación
+        diferida, medir solo las altas mediría que el trabajo se movió, no que se
+        quitó. Lo que le cuesta al juego es construir la UI *y usarla*.
+        """
+
+        def construir_y_usar(n: int) -> float:
+            ws = self._widgets(n)
+            t0 = time.perf_counter()
+            ui = Ui()
+            for w in ws:
+                ui.add(w)
+            ui.hit(5.0, 5.0)
+            return (time.perf_counter() - t0) * 1000.0
+
+        import statistics
+
+        a = statistics.median([construir_y_usar(self.PEQUENO) for _ in range(7)])
+        b = statistics.median([construir_y_usar(self.GRANDE) for _ in range(7)])
+        assert b / a <= self.COCIENTE_MAXIMO, (
+            f"{self.GRANDE} widgets cuestan {b / a:.2f}× los de {self.PEQUENO} "
+            f"({a:.3f} → {b:.3f} ms): con este tramo lo lineal da 16 y el n² da 256"
+        )
+
+    def test_un_widget_anadido_DESPUES_de_consultar_se_ve(self) -> None:
+        """El riesgo que introduce compilar tarde: estado rancio.
+
+        Si `add` no marcase sucio, el widget nuevo no existiría para `hit` y el
+        botón simplemente no respondería — un fallo que en un juego se lee como
+        «la interfaz va mal» y no como un defecto del motor.
+        """
+        ui = Ui()
+        ui.add(Widget(x=0.0, y=0.0, ancho=10.0, alto=10.0, comando="primero"))
+        assert ui.hit(5.0, 5.0) == 0
+
+        ui.add(Widget(x=0.0, y=0.0, ancho=10.0, alto=10.0, z=1.0, comando="segundo"))
+        assert ui.hit(5.0, 5.0) == 1, "el widget añadido tras la primera consulta no se ve"
+        assert ui.click(5.0, 5.0) == "segundo"
+
+    def test_clear_tambien_marca_sucio(self) -> None:
+        ui = Ui([Widget(x=0.0, y=0.0, ancho=10.0, alto=10.0, comando="a")])
+        assert ui.hit(5.0, 5.0) == 0
+        ui.clear()
+        assert ui.hit(5.0, 5.0) == NADA
+        ui.add(Widget(x=0.0, y=0.0, ancho=10.0, alto=10.0, comando="b"))
+        assert ui.click(5.0, 5.0) == "b"
+
+    def test_hit_many_ve_lo_mismo_que_hit_tras_una_alta_tardia(self) -> None:
+        """Las dos rutas comparten el estado compilado, así que las dos tienen que
+        refrescarlo. Si solo lo hiciera `hit`, `hit_many` respondería con la UI de
+        antes — y es la ruta que usa el juego en lote."""
+        ui = Ui([Widget(x=0.0, y=0.0, ancho=10.0, alto=10.0, comando="a")])
+        ui.hit(5.0, 5.0)
+        ui.add(Widget(x=0.0, y=0.0, ancho=10.0, alto=10.0, z=1.0, comando="b"))
+        puntos = np.array([[5.0, 5.0]], dtype=np.float32)
+        assert int(ui.hit_many(puntos)[0]) == ui.hit(5.0, 5.0) == 1
