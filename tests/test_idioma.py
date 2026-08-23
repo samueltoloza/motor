@@ -58,6 +58,25 @@ RAIZ = pathlib.Path(__file__).resolve().parent.parent
 #: útil a esta puerta es el trinquete, que sí funciona (la deuda listada no
 #: crece). Lo que se cierra aquí es el agujero medido, no la categoría.
 RAICES = {
+    # --- Las que la Fase 19 metió en `src/engine` sin que el trinquete las viera.
+    #
+    # Es el mismo agujero que la Fase 18 destapó con los TODO_EN_MAYÚSCULAS, otra
+    # vez: **el trinquete solo caza lo que ya conocía**. Renombrar los
+    # identificadores sin ampliar esta lista deja el mecanismo igual de ciego para
+    # la siguiente fase, así que se hacen las dos cosas.
+    "carril",
+    "carriles",
+    "comprobar",
+    "desde",
+    "dia",
+    "discrepan",
+    "espera",
+    "marcado",
+    "politica",
+    "roto",
+    "toca",
+    "ultima",
+    "verificacion",
     "accion",
     "activo",
     "altura",
@@ -188,7 +207,11 @@ DEUDA: dict[str, list[str]] = {
     "src/engine/render/fullscreen.py": ["VERTICES_PANTALLA_COMPLETA"],
     "src/engine/render/raymarch/__init__.py": ["DISTANCIA_CAMARA"],
     "src/engine/ai/slicing.py": ["vivos"],
-    "src/engine/ai/utility.py": ["columna", "salida"],
+    "src/engine/ai/utility.py": [
+        "columna",
+        "politica",
+        "salida",
+    ],
     "src/engine/assets/formats.py": ["indices", "n_indices"],
     "src/engine/assets/gltf.py": ["crudo", "filas", "indices"],
     "src/engine/assets/images.py": [

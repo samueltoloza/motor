@@ -255,6 +255,134 @@ class TestU4ElMarcadoDesalineado:
             "test de arriba aprobaría por casualidad"
         )
 
+    def test_MARCAR_DE_MAS_no_apaga_nada(self) -> None:
+        """El test que faltaba, y su ausencia era el defecto.
+
+        Marcar de más **es legal**: manda de más, nunca de menos. Y es lo que la
+        colonia hace — `marcar_todo` escribe la columna entera porque tres de sus
+        cinco sistemas usan `ufunc` y no saben quiénes cambiaron.
+
+        La primera versión de este frente comparaba los dos conjuntos con `!=`,
+        que es simétrico, así que **la marca ancha apagaba el subsistema 56 en la
+        primera comprobación** con cero entidades mal en el cliente, y el aviso
+        acusaba al juego de un defecto que no tenía. La revisión adversarial midió
+        además por qué la colonia no lo destapaba: sobrevive por un margen de
+        **exactamente cero filas**, porque hoy el 100 % de su conjunto de interés
+        cambia cada tick.
+
+        El test anterior no lo veía porque usaba una marca **exactamente igual** al
+        conjunto que cambió, que es el único régimen donde los dos criterios
+        coinciden.
+        """
+        from engine.net import apply_packet
+
+        rng = np.random.default_rng(11)
+        enc = DeltaEncoder(self.ESQ)
+        ids = np.arange(1, self.N + 1, dtype=np.uint32)
+        verdad = rng.integers(0, 1000, self.N, dtype=np.uint32)
+        cliente = apply_packet(
+            {}, self.ESQ.unpack(enc.encode(ids, {"v": verdad}, tick=0)), self.ESQ
+        )
+        for tick in range(1, 81):
+            cambian = rng.choice(self.N, self.N // 2, replace=False)
+            verdad = verdad.copy()
+            verdad[cambian] = (verdad[cambian] + 1) % 1000
+            # **La marca ANCHA**: la columna entera, como `marcar_todo`.
+            marcas = np.full(self.N, tick, dtype=np.int64)
+            datos = enc.encode(ids, {"v": verdad}, tick=tick, acked_tick=tick - 1, modified=marcas)
+            cliente = apply_packet(cliente, self.ESQ.unpack(datos), self.ESQ)
+
+        assert enc.stats.marking_checks >= 1, "no llegó a comprobar: el test no mide nada"
+        assert enc.stats.marking_disabled == 0, (
+            "apagó el marcado con una marca ANCHA, que es correcta: marcar de más "
+            "manda de más, nunca de menos"
+        )
+        mal = sum(
+            1
+            for i, netid in enumerate(ids)
+            if int(cliente.get(int(netid), {}).get("v", -1)) != int(verdad[i])
+        )
+        assert mal == 0
+
+    def test_la_ruta_del_ORACULO_tambien_comprueba(self) -> None:
+        """El segundo bloqueante: `pairing="sort"` no comprobaba nada.
+
+        Y no es una ruta exótica: la tabla inversa **cae al oráculo** cuando la
+        base se desperdiga y pasa el techo de memoria de la Fase 18. Medido por la
+        revisión antes del arreglo: **70 de 200 entidades permanentemente mal con
+        `marking_checks = 0`**.
+
+        Un oráculo que no hace lo mismo que el camino que juzga deja de ser un
+        oráculo, que es justo lo que la Constitución §2 le exige.
+        """
+        from engine.net import apply_packet
+
+        rng = np.random.default_rng(23)
+        enc = DeltaEncoder(self.ESQ, pairing="sort")
+        ids = np.arange(1, self.N + 1, dtype=np.uint32)
+        verdad = rng.integers(0, 1000, self.N, dtype=np.uint32)
+        apply_packet({}, self.ESQ.unpack(enc.encode(ids, {"v": verdad}, tick=0)), self.ESQ)
+        for tick in range(1, 81):
+            cambian = rng.choice(self.N, self.N // 2, replace=False)
+            verdad = verdad.copy()
+            verdad[cambian] = (verdad[cambian] + 1) % 1000
+            marcas = np.zeros(self.N, dtype=np.int64)
+            marcas[cambian] = tick
+            marcas = np.roll(marcas, 1)  # desalineado por orden
+            enc.encode(ids, {"v": verdad}, tick=tick, acked_tick=tick - 1, modified=marcas)
+
+        assert enc.stats.marking_checks >= 1, "la ruta del oráculo no comprueba nunca"
+        assert enc.stats.marking_disabled >= 1, (
+            'el marcado desalineado pasa mudo por `pairing="sort"`'
+        )
+
+    def test_el_marcado_se_REACTIVA_cuando_vuelve_a_cubrir(self) -> None:
+        """Un tick raro no puede condenar la sesión entera.
+
+        Quedarse apagado cuesta **+38,6 %** en la ruta de codificación, medido por
+        la revisión, y si el apagón fue por un `NaN` quieto o un valor que fue y
+        volvió, se paga a cambio de nada. Con reintento, el motor vuelve solo.
+        """
+        from engine.net import delta as _delta
+
+        rng = np.random.default_rng(31)
+        enc = DeltaEncoder(self.ESQ)
+        ids = np.arange(1, self.N + 1, dtype=np.uint32)
+        verdad = rng.integers(0, 1000, self.N, dtype=np.uint32)
+        enc.encode(ids, {"v": verdad}, tick=0)
+
+        tick = 0
+        # Primero, roto: se marca al revés hasta que lo caza.
+        while not enc.stats.marking_disabled and tick < 400:
+            tick += 1
+            cambian = rng.choice(self.N, self.N // 2, replace=False)
+            verdad = verdad.copy()
+            verdad[cambian] = (verdad[cambian] + 1) % 1000
+            marcas = np.zeros(self.N, dtype=np.int64)
+            marcas[cambian] = tick
+            enc.encode(
+                ids,
+                {"v": verdad},
+                tick=tick,
+                acked_tick=tick - 1,
+                modified=np.roll(marcas, 1),
+            )
+        assert enc.stats.marking_disabled == 1, "no llegó a apagarse"
+
+        # Y ahora el juego lo arregla: marca bien y espera al reintento.
+        for _ in range(_delta.RETRY_EVERY + 2):
+            tick += 1
+            cambian = rng.choice(self.N, self.N // 2, replace=False)
+            verdad = verdad.copy()
+            verdad[cambian] = (verdad[cambian] + 1) % 1000
+            marcas = np.zeros(self.N, dtype=np.int64)
+            marcas[cambian] = tick
+            enc.encode(ids, {"v": verdad}, tick=tick, acked_tick=tick - 1, modified=marcas)
+
+        assert enc.stats.marking_restored >= 1, (
+            "el juego arregló el marcado y el motor sigue pagando el camino lento"
+        )
+
     def test_el_contrato_de_orden_de_fase_esta_escrito(self) -> None:
         """La deuda 17: «marcar antes de serializar» era un contrato **sin escribir**.
 

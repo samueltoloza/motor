@@ -26,6 +26,8 @@ PyInstaller es dependencia **de construcción**, no de ejecución: va en el grup
 """
 
 import argparse
+import hashlib
+import os
 import pathlib
 import shutil
 import subprocess
@@ -35,7 +37,12 @@ import time
 RAIZ = pathlib.Path(__file__).resolve().parents[1]
 SALIDA = RAIZ / "dist"
 TRABAJO = RAIZ / "build"
-sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+#: El fichero que estampa de qué árbol salió un bundle. Sin él, un test que
+#: ejecute `dist/` puede aprobar un ejecutable construido hace tres commits: la
+#: revisión adversarial lo demostró mutando la fuente sin reconstruir y viendo
+#: pasar el test en verde.
+SELLO = ".motor-build"
 
 
 #: Los tres orígenes de binario nativo, resueltos en tiempo de construcción y no
@@ -64,6 +71,26 @@ def _datos_nativos() -> list[tuple[pathlib.Path, str]]:
             file=sys.stderr,
         )
     return datos
+
+
+def huella(juego: str) -> str:
+    """Hash del árbol que entra en el bundle: motor, juego, script y `.dll`.
+
+    Es lo que permite decir si un `dist/` está al día. No se calcula sobre el
+    `.exe` —eso solo diría que existe— sino sobre **las fuentes de las que
+    debería derivarse**.
+    """
+    h = hashlib.blake2b(digest_size=16)
+    fuentes = sorted((RAIZ / "src" / "engine").rglob("*.py"))
+    fuentes += sorted((RAIZ / "games" / juego).rglob("*.py"))
+    fuentes += [RAIZ / "scripts" / "build_app.py"]
+    nativa = RAIZ / "src" / "engine" / "native" / "motor_native.dll"
+    if nativa.exists():
+        fuentes.append(nativa)
+    for f in fuentes:
+        h.update(f.name.encode())
+        h.update(f.read_bytes())
+    return h.hexdigest()
 
 
 def construir(juego: str, *, limpiar: bool = False, consola: bool = True) -> int:
@@ -101,8 +128,21 @@ def construir(juego: str, *, limpiar: bool = False, consola: bool = True) -> int
         "--collect-submodules",
         "engine",
     ]
-    for origen, destino in _datos_nativos():
-        orden += ["--add-data", f"{origen}{__import__('os').pathsep}{destino}"]
+    datos = _datos_nativos()
+    if not any("motor_native" in pathlib.Path(o).name for o, _ in datos):
+        # **Falla, no avisa.** La primera versión imprimía el aviso por stderr y
+        # devolvía 0 igualmente, así que un script de release construía un
+        # ejecutable degradado y se reportaba correcto — el fallo silencioso que
+        # este mismo script existe para impedir.
+        print(
+            "no se construye sin `motor_native.dll`: el ejecutable arrancaría "
+            "degradado al camino de numpy sin decirlo.\n"
+            "    uv run python scripts/build_native.py",
+            file=sys.stderr,
+        )
+        return 3
+    for origen, destino in datos:
+        orden += ["--add-data", f"{origen}{os.pathsep}{destino}"]
     if not consola:
         orden.append("--windowed")
     orden.append(str(entrada))
@@ -113,10 +153,13 @@ def construir(juego: str, *, limpiar: bool = False, consola: bool = True) -> int
         return res.returncode
 
     exe = SALIDA / juego / f"{juego}.exe"
-    total = sum(f.stat().st_size for f in (SALIDA / juego).rglob("*") if f.is_file())
+    ficheros = [f for f in (SALIDA / juego).rglob("*") if f.is_file()]
+    total = sum(f.stat().st_size for f in ficheros)
+    # El sello, para que un test pueda distinguir un bundle al día de uno viejo.
+    (SALIDA / juego / SELLO).write_text(huella(juego), encoding="utf-8")
     print(
         f"\n  {exe.relative_to(RAIZ)}\n"
-        f"  {total / 1e6:.1f} MB en {len(list((SALIDA / juego).rglob('*')))} ficheros"
+        f"  {total / 1e6:.1f} MB en {len(ficheros)} ficheros"
         f" · construido en {(time.perf_counter() - t0):.1f} s\n"
     )
     return 0
@@ -127,12 +170,20 @@ def main() -> int:
     ap.add_argument("juego", nargs="?", default="colonia")
     ap.add_argument("--limpiar", action="store_true")
     ap.add_argument(
+        "--huella",
+        action="store_true",
+        help="imprime la huella del árbol y sale, sin construir nada",
+    )
+    ap.add_argument(
         "--sin-consola",
         action="store_true",
         help="sin ventana de consola. Se deja FUERA por omisión: sin consola, un "
         "fallo de arranque no deja rastro y el jugador ve una ventana que no abre",
     )
     args = ap.parse_args()
+    if args.huella:
+        print(huella(args.juego))
+        return 0
     return construir(args.juego, limpiar=args.limpiar, consola=not args.sin_consola)
 
 

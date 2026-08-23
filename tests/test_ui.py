@@ -382,8 +382,13 @@ class TestU3NoEsCuadratico:
     **23,75×** entre 200 y 1.000, donde lo lineal daría 5,0 y el n² da 25.
 
     Hoy se compila **al leer**, y de punta a punta —altas más la primera
-    consulta— 1.000 widgets cuestan **0,546 ms**: ×462 más barato, y el cociente
-    baja a **4,17×**.
+    consulta— 1.000 widgets cuestan **0,546 ms**: ×462 más barato.
+
+    **El cociente publicado antes aquí —4,17×— no lo produce nada**, y lo señaló
+    la revisión adversarial: salía de un tramo (200→1.000) que se abandonó porque
+    fallaba con el código sano. El cociente del tramo que este test usa es
+    **6,80–16,24** en las corridas del commit y **7,77–13,19** en las diez de la
+    revisión.
     """
 
     #: El tramo del criterio P3 y su listón. **250 → 4.000 widgets**, o sea ×16:
@@ -472,12 +477,26 @@ class TestU3NoEsCuadratico:
         assert ui.click(5.0, 5.0) == "segundo"
 
     def test_clear_tambien_marca_sucio(self) -> None:
+        """La revisión adversarial encontró que la versión anterior de este test
+        **no mataba a su mutante**: quitar `self._dirty = True` de `clear()` lo
+        dejaba pasar, porque `hit` sale por `if not self.widgets` antes de tocar
+        los arrays y el `add` siguiente vuelve a marcar sucio.
+
+        O sea que el test comprobaba que `clear()` vacía la UI, que es otra cosa
+        que su nombre. Aquí se mira **el estado compilado**, que es lo único que
+        distingue las dos versiones: tras vaciar y volver a llenar, los arrays no
+        pueden conservar la geometría del widget viejo.
+        """
         ui = Ui([Widget(x=0.0, y=0.0, ancho=10.0, alto=10.0, comando="a")])
         assert ui.hit(5.0, 5.0) == 0
         ui.clear()
         assert ui.hit(5.0, 5.0) == NADA
-        ui.add(Widget(x=0.0, y=0.0, ancho=10.0, alto=10.0, comando="b"))
-        assert ui.click(5.0, 5.0) == "b"
+
+        ui.add(Widget(x=100.0, y=100.0, ancho=10.0, alto=10.0, comando="b"))
+        assert ui.hit(105.0, 105.0) == 0, "no ve el widget nuevo"
+        assert ui.hit(5.0, 5.0) == NADA, "sigue viendo el widget que `clear` quitó"
+        ui._ensure_compiled()
+        assert float(ui._x[0]) == 100.0, "el array compilado conserva el widget viejo"
 
     def test_hit_many_ve_lo_mismo_que_hit_tras_una_alta_tardia(self) -> None:
         """Las dos rutas comparten el estado compilado, así que las dos tienen que

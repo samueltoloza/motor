@@ -96,7 +96,7 @@ class Ui:
         self.widgets.clear()
         self._dirty = True
 
-    def _al_dia(self) -> None:
+    def _ensure_compiled(self) -> None:
         """Compila **si hace falta**, y lo hace justo antes de que alguien lea.
 
         `add` marcaba sucio y **recompilaba**, o sea que construir `n` widgets
@@ -132,7 +132,7 @@ class Ui:
         """
         if not self.widgets:
             return NADA
-        self._al_dia()
+        self._ensure_compiled()
         # El mismo float32 que usa `hit_many`. Sin esto, las dos rutas
         # discrepaban en el **59,77 %** de los puntos cuando las coordenadas
         # llegaban en `np.float64` —el borde x=0,1 redondea a un lado en 32 bits
@@ -186,7 +186,7 @@ class Ui:
         puntos = np.asarray(puntos, dtype=np.float32).reshape(-1, 2)
         if not self.widgets:
             return np.full(len(puntos), NADA, dtype=np.int64)
-        self._al_dia()
+        self._ensure_compiled()
         px = puntos[:, 0][:, None]
         py = puntos[:, 1][:, None]
         dentro = (

@@ -28,6 +28,8 @@ traiga todo encendido es un juego ajeno del que hay que borrar cosas, que es
 justo lo que esta plantilla viene a evitar.
 """
 
+import os
+import pathlib
 import sys
 
 # **Del paquete, no del submódulo.** `engine.core.config` existe y funciona, pero
@@ -36,8 +38,11 @@ import sys
 # —`test_slice.py::test_el_juego_no_rompe_la_frontera`— y cazó la primera versión
 # de esta plantilla. Una plantilla que enseña a saltarse la frontera es peor que
 # no tenerla.
+import numpy as np
+
 from engine.core import EngineConfig, GcPolicy, RunMode
 from engine.ecs import component, f32, system
+from engine.native import available as native_available
 from engine.platform import WindowConfig
 from engine.runtime import Engine
 from engine.ui import Ui, Widget
@@ -47,10 +52,21 @@ from engine.ui import Ui, Widget
 # ellos, y el linter lo rechaza con razón.
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+
+def _frames() -> int | None:
+    """`--frames N`, y **con guarda**: `--frames` sin valor reventaba con un
+    `IndexError` crudo, que en la plantilla de la que todo el mundo copia es la
+    peor primera impresión posible."""
+    if "--frames" not in sys.argv:
+        return None
+    i = sys.argv.index("--frames") + 1
+    if i >= len(sys.argv):
+        raise SystemExit("--frames necesita un número: `--frames 120`")
+    return int(sys.argv[i])
+
+
 HEADLESS = "--headless" in sys.argv
-FRAMES = None
-if "--frames" in sys.argv:
-    FRAMES = int(sys.argv[sys.argv.index("--frames") + 1])
+FRAMES = _frames()
 
 #: Cuántas entidades crea la escena de ejemplo. Un número pequeño a propósito:
 #: la plantilla tiene que arrancar al instante en cualquier máquina.
@@ -97,6 +113,13 @@ def mover(ctx) -> None:
         p.vy[fuera_y] *= -1.0
 
 
+def _posiciones(engine: Engine) -> np.ndarray:
+    """Copia de las posiciones vivas, para poder decir cuánto se movió el mundo."""
+    for (p,) in engine.world.query(Posicion):
+        return np.stack([np.asarray(p.x), np.asarray(p.y)], axis=1).copy()
+    return np.zeros((0, 2), dtype=np.float32)
+
+
 def poblar(engine: Engine) -> None:
     """La escena. Sin `numpy` a la vista: `spawn` acepta valores por entidad."""
     for i in range(ENTIDADES):
@@ -108,6 +131,43 @@ def poblar(engine: Engine) -> None:
                 vy=7.0 + (i % 5),
             )
         )
+
+
+#: Estado del ratón entre el sistema de interfaz y el bucle. Un módulo, no una
+#: clase: la plantilla enseña lo mínimo, y una clase de estado para tres campos
+#: es ceremonia que el copiador tendría que deshacer.
+_UI: dict = {"ui": None, "acciones": {}, "clicks": 0, "salir": False}
+
+
+def atender_menu(engine: Engine) -> None:
+    """**El menú, conectado.** Lee el flanco de botón y resuelve el clic.
+
+    El menú se construía y **no se cableaba**: la ventana salía vacía y el
+    docstring prometía una garantía —«un comando sin atender lanza»— que ninguna
+    línea ejercía. Lo encontró la revisión adversarial de la Fase 19.
+
+    **No es un `@system`**, y eso también se aprende aquí: `SystemContext` da
+    mundo, `dt`, `frame` y consultas, pero **no la entrada** —la extracción y la
+    entrada son fases del `Engine`, no sistemas—. Por eso el bucle de un juego
+    con interfaz se escribe con `engine.step(dt)` y no con `engine.run()`.
+
+    `button_just_pressed` y no `button`: sondear el estado hace que un botón
+    mantenido dispare el comando en todos los frames, y el flanco **es
+    inimplementable sondeando** —lo explica la cabecera de `engine.platform`—.
+    """
+    # `engine.input` es el **lector** de la plataforma; el estado consolidado
+    # del frame vive en `.state`. La primera versión llamaba al lector y reventaba
+    # con ventana abierta y no en `--headless`, donde `input` es `None`: el modo
+    # en que se prueba no ejercía el camino que se usa.
+    entrada = None if engine.input is None else engine.input.state
+    ui = _UI["ui"]
+    if entrada is None or ui is None:
+        return
+    if not entrada.button_just_pressed(0):
+        return
+    x, y = entrada.mouse
+    if ui.click(float(x), float(y), _UI["acciones"]):
+        _UI["clicks"] += 1
 
 
 def menu(engine: Engine) -> Ui:
@@ -122,11 +182,33 @@ def menu(engine: Engine) -> Ui:
     )
 
 
+def ruta_de_partida() -> pathlib.Path:
+    """Dónde se guarda. **No en el directorio actual**: un `.exe` instalado en
+    `C:\\Program Files` no puede escribir ahí, y la plantilla es de la que se
+    copia. Medido por la revisión: `save_game("partida.motor")` con ese `cwd`
+    lanza `PermissionError`."""
+    base = pathlib.Path(os.environ.get("LOCALAPPDATA", ".")) / "plantilla"
+    base.mkdir(parents=True, exist_ok=True)
+    return base / "partida.motor"
+
+
+def cargar(engine: Engine) -> None:
+    """**El mundo se vacía antes.** `load()` exige mundo vacío, así que el botón
+    tal como estaba lanzaba `SaveError` **siempre**: la plantilla enseñaba un
+    ciclo de guardado y carga que no cargaba. Lo midió la revisión adversarial."""
+    engine.world.clear()
+    engine.load_game(ruta_de_partida())
+
+
 def despacho(engine: Engine) -> dict:
     return {
-        "guardar": lambda: engine.save_game("partida.motor"),
-        "cargar": lambda: engine.load_game("partida.motor"),
-        "salir": engine.app.request_stop,
+        "guardar": lambda: engine.save_game(ruta_de_partida()),
+        "cargar": lambda: cargar(engine),
+        # La bandera es de la plantilla y no del motor: con bucle explícito,
+        # quien decide cuándo parar es el bucle. `app.request_stop()` es lo que
+        # se llama cuando el bucle lo lleva `engine.run()`, que es el otro
+        # camino y el que la plantilla no toma por lo del menú.
+        "salir": lambda: _UI.__setitem__("salir", True),
     }
 
 
@@ -146,17 +228,44 @@ def main() -> int:
     engine.add_system(mover)
     poblar(engine)
 
-    ui = menu(engine)
-    acciones = despacho(engine)
+    _UI["ui"] = menu(engine)
+    _UI["acciones"] = despacho(engine)
 
-    engine.run(frames=FRAMES)
+    inicio = _posiciones(engine)
+
+    # **El bucle, a la vista.** `engine.run()` es más corto pero no deja sitio
+    # para atender la interfaz, porque la entrada no llega a los sistemas. Un
+    # juego con menú se escribe así, y la plantilla enseña la forma que sirve.
+    engine.start()
+    dt = 1.0 / 60.0
+    # Una bandera propia, y no el estado de la aplicación: tras `start()` queda
+    # en STARTED, y a RUNNING solo la lleva `app.run()` —que es justo lo que este
+    # bucle sustituye—. Preguntar por el estado dejaba el bucle sin dar un solo
+    # frame: **0 frames y recorrido 0,0**, y lo destapó el número nuevo, que es
+    # exactamente para lo que se añadió.
+    while not _UI["salir"]:
+        if engine.window is not None and engine.window.should_close:
+            break
+        if FRAMES is not None and engine.app.clock.frame_index >= FRAMES:
+            break
+        engine.step(dt, tick=True)
+        atender_menu(engine)
+    engine.close()
+
+    recorrido = float(np.abs(_posiciones(engine) - inicio).sum())
 
     # Se publica algo al cerrar. No es telemetría de adorno: es la forma más
     # barata de saber que el bucle corrió de verdad, y lo que un test o un banco
     # pueden leer sin abrir una ventana.
+    # **`recorrido` y `nativo` no son adorno.** Un bucle que no mueve nada
+    # arranca igual que uno que sí, y un motor degradado al camino de numpy
+    # arranca igual que uno con su kernel: los dos son fallos que solo se ven si
+    # alguien publica el número. Con `recorrido` el test puede exigir que el
+    # mundo AVANCE en vez de que el proceso termine.
     print(
         f"plantilla · {ENTIDADES} entidades · {engine.app.clock.frame_index} frames · "
-        f"{len(ui)} widgets ({', '.join(sorted(acciones))})"
+        f"recorrido {recorrido:.1f} · nativo {native_available()} · "
+        f"{len(_UI['ui'])} widgets ({', '.join(sorted(_UI['acciones']))})"
     )
     return 0
 

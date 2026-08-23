@@ -103,7 +103,13 @@ MAX_PENDING = 80
 #: por **1/64 del coste** —el trabajo que el 56 vino a quitar se paga una vez de
 #: cada 64— y una desalineación aparece dentro de los primeros 64 envíos: a 20 Hz
 #: y 50 clientes, en menos de un tick.
-VERIFICACION_CADA = 64
+VERIFY_EVERY = 64
+
+#: Cada cuántos envíos se **reintenta** tras apagar el marcado. Sin reintento, un
+#: solo tick raro dejaba el 56 apagado el resto de la sesión, y quedarse apagado
+#: cuesta **+38,6 %** en la ruta de codificación —medido— a cambio de nada si el
+#: apagón fue un falso positivo.
+RETRY_EVERY = VERIFY_EVERY * 16
 
 MAX_TABLE_BYTES = 524_288
 
@@ -173,6 +179,9 @@ class DeltaStats:
     #: juego tiene un defecto de orden de fase y el codificador esta pagando el
     #: coste que el 56 vino a quitar.
     marking_disabled: int = 0
+    #: Veces que el marcado se **reactivó** tras un apagón. Va al lado del
+    #: anterior: `disabled` sin `restored` no dice si el juego lo arregló.
+    marking_restored: int = 0
     #: Veces que el delta salió más caro que la foto y se mandó la foto. Si esto
     #: crece, o el cliente acusa mal o el interés le está cambiando entero cada
     #: tick — las dos cosas hay que mirarlas, y ninguna se ve sin el contador.
@@ -194,12 +203,12 @@ class DeltaEncoder:
     """
 
     __slots__ = (
-        "_desde_la_ultima",
         "_inverse",
-        "_marcado_roto",
+        "_marking_broken",
         "_pairing",
         "_pending",
         "_removed_of",
+        "_since_last_check",
         "_verify",
         "schema",
         "stats",
@@ -235,14 +244,18 @@ class DeltaEncoder:
         #: `IndexError`, asi que aporta 0 de 1 casos nuevos.
         self._verify = bool(verify)
         #: Cuántos `encode` van desde la última comprobación muestreada.
-        self._desde_la_ultima = 0
+        #: **Arranca desfasado** por codificador. Si todos empezaran en cero, los
+        #: 50 clientes de una partida comprobarían en el mismo tick —un pico de
+        #: coste sincronizado— y la primera comprobación de todos llegaría a los
+        #: 3,25 s. Desfasados, la primera llega en el tick 2.
+        self._since_last_check = id(self) // 16 % VERIFY_EVERY
         #: **Se apagó el marcado porque llegó desalineado.** A partir de aquí el
         #: codificador compara columnas: más lento y **correcto**. Es deliberado
         #: que no lance: un `modified` mal alineado es un defecto del juego que lo
         #: produce, no entrada hostil, y tirar el servidor de un jugador por un
         #: error de programación de otro no arregla nada. Lo que no puede pasar es
         #: **seguir mandando estado erróneo en silencio**, que es lo que pasaba.
-        self._marcado_roto = False
+        self._marking_broken = False
         #: Cómo se empareja `NetId` con fila de la base (Fase 16, U2).
         #: `"table"` es la tabla inversa densa; `"sort"` es el camino por
         #: `argsort` + `searchsorted`, **conservado como oráculo** y no como
@@ -425,63 +438,28 @@ class DeltaEncoder:
         changed = ~known  # las altas van siempre
         base_row = row[known]
         if known.any():
-            if modified is not None and not self._marcado_roto:
-                # **Un entero contra un entero.** La pregunta «¿cambió desde la
-                # base?» la contesta quien mutó el estado, no una comparación de
-                # 21 B por fila. Con B = 18 la base tiene ~9 ticks y a 71,7 %
-                # moviéndose casi todo ha cambiado: el diff hacía 28.340 filas de
-                # trabajo para descubrir que ~99 % cambió.
-                #
-                # `>` y no `>=`: el estado marcado EN el tick base ya viajó con
-                # esa foto. Con `>=` se reenviaría entero cada vez.
-                changed_rows = np.asarray(modified)[known] > int(base_tick or 0)
-                changed[np.flatnonzero(known)[changed_rows]] = True
-                self._desde_la_ultima += 1
-                toca = self._desde_la_ultima >= VERIFICACION_CADA
-                if toca:
-                    self._desde_la_ultima = 0
-                if self._verify or toca:
-                    # **La otra mitad de P3.** Se calcula el mismo conjunto por
-                    # columnas y se cuenta la discrepancia. Duplica el trabajo
-                    # que el 56 vino a quitar, y por eso está apagado por
-                    # defecto: es un modo de diagnóstico, no el camino normal.
-                    by_columns = np.zeros(changed_rows.size, dtype=bool)
-                    for name, col in columns.items():
-                        before = base.columns[name][base_row]
-                        now = np.asarray(col)[known]
-                        differs = before != now
-                        if differs.ndim > 1:
-                            differs = differs.any(axis=tuple(range(1, differs.ndim)))
-                        by_columns |= differs
-                    self.stats.marking_checks += 1
-                    discrepan = int((by_columns != changed_rows).sum())
-                    if discrepan:
-                        # **Se deja de usar el marcado, y se dice.** Seguir
-                        # usándolo es seguir corrompiendo al cliente; el camino
-                        # por columnas da el conjunto correcto y solo cuesta lo
-                        # que el 56 ahorraba.
-                        self._marcado_roto = True
-                        self.stats.marking_disabled += 1
-                        _log.error(
-                            "`modified` desalineado: %d de %d filas discrepan del "
-                            "conjunto por columnas. Se deja de usar el marcado en "
-                            "este codificador y se compara por columnas, que es "
-                            "correcto y más lento. Revisa el orden de fase: el 56 "
-                            "exige MARCAR ANTES DE SERIALIZAR",
-                            discrepan,
-                            changed_rows.size,
-                        )
-                    self.stats.marking_mismatches += int(
-                        np.count_nonzero(by_columns != changed_rows)
-                    )
+            # **Un entero contra un entero.** La pregunta «¿cambió desde la
+            # base?» la contesta quien mutó el estado, no una comparación de 21 B
+            # por fila. Con B = 18 la base tiene ~9 ticks y a 71,7 % moviéndose
+            # casi todo ha cambiado: el diff hacía 28.340 filas de trabajo para
+            # descubrir que ~99 % cambió.
+            #
+            # `>` y no `>=`: el estado marcado EN el tick base ya viajó con esa
+            # foto. Con `>=` se reenviaría entero cada vez.
+            marks = None if modified is None else np.asarray(modified)[known] > int(base_tick or 0)
+            if marks is not None and not self._marking_broken:
+                changed[np.flatnonzero(known)[marks]] = True
+                self._check_marking(marks, columns, base, base_row, known)
             else:
-                for name, col in columns.items():
-                    before = base.columns[name][base_row]
-                    now = np.asarray(col)[known]
-                    differs = before != now
-                    if differs.ndim > 1:
-                        differs = differs.any(axis=tuple(range(1, differs.ndim)))
-                    changed[np.flatnonzero(known)[differs]] = True
+                # Sin marcado, o con el marcado apagado por no ser de fiar.
+                by_columns = self._changed_by_columns(columns, base, base_row, known)
+                changed[np.flatnonzero(known)[by_columns]] = True
+                if marks is not None:
+                    # **El reintento vive aquí, y no en la rama de arriba.** La
+                    # primera versión comprobaba solo cuando el marcado estaba
+                    # activo, así que tras apagarlo no volvía a mirar nunca y el
+                    # «se reintenta» del aviso era falso.
+                    self._retry_marking(marks, by_columns)
 
         if self._removed_of is not None:
             return changed, self._removed_of(base.net_ids, ids)
@@ -500,6 +478,107 @@ class DeltaEncoder:
         if self._inverse is None or self._inverse.size < size:
             self._inverse = np.full(max(size, 1024), -1, dtype=np.int64)
         return self._inverse
+
+    def _changed_by_columns(self, columns, base, base_row, known) -> np.ndarray:
+        """El conjunto que cambió, comparando columna a columna.
+
+        Es el camino que el subsistema 56 vino a evitar y el que queda cuando el
+        marcado no es de fiar. Vive aquí porque lo usan tres sitios —las dos
+        rutas de emparejamiento y la comprobación muestreada— y tenerlo escrito
+        tres veces es tener tres sitios donde puede divergir.
+        """
+        by_columns = np.zeros(int(np.count_nonzero(known)), dtype=bool)
+        for name, col in columns.items():
+            before = base.columns[name][base_row]
+            now = np.asarray(col)[known]
+            differs = before != now
+            if differs.ndim > 1:
+                differs = differs.any(axis=tuple(range(1, differs.ndim)))
+            by_columns |= differs
+        return by_columns
+
+    def _retry_marking(self, marks, by_columns) -> None:
+        """Con el marcado apagado, mira **de vez en cuando** si ya se puede volver.
+
+        Se llama desde el camino por columnas, que es el que corre mientras el
+        marcado está apagado, y por eso recibe `by_columns` ya calculado: el
+        reintento no cuesta nada más que la comparación de dos arrays de bool.
+
+        Existe porque sin él un solo tick raro —un `NaN` quieto, un valor que fue
+        y volvió entre dos acuses— condenaba la sesión entera a pagar **+38,6 %**
+        en la ruta de codificación, medido, y a cambio de nada si el apagón fue un
+        falso positivo.
+        """
+        if not self._marking_broken:
+            return
+        self._since_last_check += 1
+        if self._since_last_check < RETRY_EVERY:
+            return
+        self._since_last_check = 0
+        self.stats.marking_checks += 1
+        missing = int(np.count_nonzero(by_columns & ~marks))
+        self.stats.marking_mismatches += missing
+        if not missing:
+            self._marking_broken = False
+            self.stats.marking_restored += 1
+            _log.info("`modified` vuelve a cubrir lo que cambió: marcado reactivado")
+
+    def _check_marking(self, changed_rows, columns, base, base_row, known) -> None:
+        """Muestrea si el marcado es un **superconjunto** de lo que cambió.
+
+        **Superconjunto y no igualdad, y ahí estaba el defecto.** La primera
+        versión comparaba los dos conjuntos con `!=`, que es simétrico, y las dos
+        discrepancias no son la misma cosa:
+
+        - **cambió y NO está marcado** → el cliente se queda con estado viejo.
+          Ese es el defecto, y es lo único que se persigue aquí.
+        - **está marcado y no cambió** → se manda de más. **Es legal**, y es
+          justo lo que hace la colonia: `marcar_todo` escribe la columna entera
+          porque tres de sus cinco sistemas usan `ufunc` y **no saben quiénes
+          cambiaron**; la marca estrecha cuesta 40,3× más donde serviría.
+
+        Con el criterio simétrico, la marca ancha —correcta y documentada—
+        apagaba el 56 en la primera comprobación con **cero entidades mal en el
+        cliente**, y el aviso acusaba al juego de un defecto que no tenía. Lo
+        mismo con un valor que sube y baja entre dos acuses, o con un `NaN`
+        quieto en una columna: `NaN != NaN` dice que cambió.
+
+        Por qué no saltó en la colonia, medido por la revisión adversarial:
+        sobrevive por un margen de **exactamente cero filas** —hoy el 100 % del
+        conjunto de interés cambia cada tick— y el banco que lo habría visto
+        corre 60 ticks, **cuatro por debajo del primer muestreo**.
+        """
+        self._since_last_check += 1
+        due = self._since_last_check >= VERIFY_EVERY
+        if due:
+            self._since_last_check = 0
+        if not (self._verify or due):
+            return
+
+        # El mismo conjunto, calculado por columnas. Duplica el trabajo que el 56
+        # vino a quitar, y por eso se muestrea en vez de hacerse siempre.
+        by_columns = self._changed_by_columns(columns, base, base_row, known)
+        self.stats.marking_checks += 1
+        # **Solo «cambió y no está marcado».** Marcar de más no es un defecto.
+        missing = int(np.count_nonzero(by_columns & ~changed_rows))
+        self.stats.marking_mismatches += missing
+
+        if missing and not self._marking_broken:
+            # Se deja de usar el marcado, y se dice. Seguir usándolo es seguir
+            # corrompiendo al cliente; comparar columnas da el conjunto correcto
+            # y cuesta lo que el 56 ahorraba: **+38,6 %**, medido.
+            self._marking_broken = True
+            self.stats.marking_disabled += 1
+            _log.error(
+                "`modified` no cubre lo que cambió: %d de %d filas cambiaron y no "
+                "están marcadas. Se deja de usar el marcado en este codificador y "
+                "se compara por columnas —correcto y ~38 %% más lento—, con "
+                "reintento cada %d envíos. Causa más probable: el orden de fase, "
+                "porque el 56 exige MARCAR ANTES DE SERIALIZAR",
+                missing,
+                changed_rows.size,
+                RETRY_EVERY,
+            )
 
     def _diff_ordenando(
         self,
@@ -526,17 +605,21 @@ class DeltaEncoder:
         changed = ~known
         base_row = order[pos[known]]
         if known.any():
-            if modified is not None and not self._marcado_roto:
-                changed_rows = np.asarray(modified)[known] > int(base_tick or 0)
-                changed[np.flatnonzero(known)[changed_rows]] = True
+            # **La misma comprobación que la ruta de la tabla.** La primera
+            # versión solo comprobaba allí, así que `pairing="sort"` —y la tabla
+            # cuando la base se desperdiga y cae aquí por el techo de la Fase
+            # 18— se quedaban ciegas: medido por la revisión adversarial, **70 de
+            # 200 entidades permanentemente mal con `marking_checks = 0`**. Un
+            # oráculo que no hace lo mismo que el camino que juzga no es oráculo.
+            marks = None if modified is None else np.asarray(modified)[known] > int(base_tick or 0)
+            if marks is not None and not self._marking_broken:
+                changed[np.flatnonzero(known)[marks]] = True
+                self._check_marking(marks, columns, base, base_row, known)
             else:
-                for name, col in columns.items():
-                    before = base.columns[name][base_row]
-                    now = np.asarray(col)[known]
-                    differs = before != now
-                    if differs.ndim > 1:
-                        differs = differs.any(axis=tuple(range(1, differs.ndim)))
-                    changed[np.flatnonzero(known)[differs]] = True
+                by_columns = self._changed_by_columns(columns, base, base_row, known)
+                changed[np.flatnonzero(known)[by_columns]] = True
+                if marks is not None:
+                    self._retry_marking(marks, by_columns)
         if self._removed_of is not None:
             return changed, self._removed_of(base.net_ids, ids)
         return changed, removed_by_marking(base.net_ids, base_row)

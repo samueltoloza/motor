@@ -17,9 +17,13 @@ así que el juego **publica** si el kernel viajó, y el test lo pregunta.
 import json
 import os
 import pathlib
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
+import numpy as np
 import pytest
 
 RAIZ = pathlib.Path(__file__).resolve().parents[1]
@@ -77,59 +81,68 @@ class TestElEjecutable:
     un test que construye 67 MB en cada corrida de CI no lo quiere nadie.
     """
 
-    def test_arranca_con_el_PATH_limpio_y_NO_degrada(self) -> None:
+    def test_arranca_FUERA_DEL_REPO_y_NO_degrada(self) -> None:
         if not EXE.exists():
             pytest.skip(
                 "no hay ejecutable; constrúyelo con `uv run python scripts/build_app.py colonia`"
             )
 
-        # **Sin el `.venv` ni Python en el PATH**: es lo más cerca de una máquina
-        # ajena que se puede montar sin tener otra máquina. Un ejecutable que solo
-        # arranca donde se construyó no está entregado.
-        limpio = os.pathsep.join(
-            p
-            for p in os.environ.get("PATH", "").split(os.pathsep)
-            if p and "venv" not in p.lower() and "python" not in p.lower()
+        # **El bundle tiene que ser el de ESTE árbol.** La primera versión de
+        # este test aprobaba un `dist/` construido hace tres commits: la revisión
+        # adversarial mutó la fuente sin reconstruir y el test pasó en verde
+        # mientras el intérprete sí veía el cambio. Un test que valida un
+        # artefacto que nadie garantiza fresco no valida nada.
+        sello = EXE.parent / ".motor-build"
+        assert sello.exists(), "el bundle no lleva sello: reconstrúyelo"
+        assert sello.read_text(encoding="utf-8").strip() == _build_app().huella("colonia"), (
+            "el ejecutable es de otro árbol: reconstrúyelo con "
+            "`uv run python scripts/build_app.py colonia`"
         )
-        entorno = {**os.environ, "PATH": limpio}
-        for var in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"):
-            entorno.pop(var, None)
 
-        res = subprocess.run(
-            [str(EXE), "2000", "--headless"],
-            cwd=EXE.parent,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=entorno,
-            timeout=600,
-            check=False,
-        )
-        assert res.returncode == 0, f"el ejecutable salió {res.returncode}:\n{res.stderr[-2000:]}"
+        # **Se corre desde FUERA del repositorio, con el PATH vacío.** Filtrar el
+        # PATH era rigor decorativo y la revisión lo midió: un `--onedir` carga
+        # `_internal/python314.dll` por ruta relativa y **nunca mira el PATH**
+        # —arranca con `PATH=""`—, y el filtro además dejaba en pie tres
+        # lanzadores de Python de esta misma máquina. Lo que sí discrimina es
+        # sacarlo del árbol: eso descarta el `sys.path` del repositorio.
+        temporal = pathlib.Path(tempfile.mkdtemp(prefix="motor-exe-"))
+        copia = temporal / "colonia"
+        shutil.copytree(EXE.parent, copia)
+        entorno = {
+            k: os.environ[k] for k in ("SystemRoot", "windir", "TEMP", "TMP") if k in os.environ
+        }
+        entorno["PATH"] = ""
 
-        lineas = [ln for ln in res.stdout.splitlines() if ln.startswith("{")]
-        assert lineas, f"no publicó JSON:\n{res.stdout[-1500:]}"
-        d = json.loads(lineas[-1])
+        try:
+            res = subprocess.run(
+                [str(copia / "colonia.exe"), "2000", "--headless"],
+                cwd=copia,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=entorno,
+                timeout=600,
+                check=False,
+            )
+        finally:
+            shutil.rmtree(temporal, ignore_errors=True)
+
+        assert res.returncode == 0, f"el ejecutable salió {res.returncode}: {res.stderr[-2000:]}"
+        lineas_json = [ln for ln in res.stdout.splitlines() if ln.startswith("{")]
+        assert lineas_json, f"no publicó JSON: {res.stdout[-1500:]}"
+        d = json.loads(lineas_json[-1])
 
         # Que simuló de verdad, no que abrió y cerró.
         assert d["frames"] >= 600 and d["recolecciones"] > 0
 
-        # **Y que el kernel nativo viajó.** Sin esta comprobación el test aprueba
-        # un ejecutable degradado, que es exactamente lo que `P1` persigue.
-        #
-        # Se pregunta, no se cronometra. La primera versión de este test infería
-        # la degradación del tiempo de física con un listón de 2,5 ms, y **no
-        # cazaba nada**: medido con la `.dll` retirada del bundle, a 2.000 agentes
-        # el camino de numpy da 1,509 ms contra 1,111 del nativo —×1,36— y el
-        # frame entero ×1,66. Dos números que el ruido de un portátil pasivo se
-        # come. Por eso el juego **publica** `nativo`, que es exacto y no depende
-        # de la máquina.
+        # **Y que el kernel nativo viajó.** Se pregunta, no se cronometra: medido
+        # con la `.dll` retirada del bundle, a 2.000 agentes el camino de numpy da
+        # 1,509 ms de física contra 1,111 del nativo —×1,36— y ×1,66 en el frame.
+        # El ruido de un portátil pasivo se come esa diferencia.
         assert d["fisica"] == "on"
         assert d["nativo"] is True, (
-            f"el ejecutable corre DEGRADADO al camino de numpy: {d['nativo_motivo']}. "
-            "`motor_native.dll` no viajó en el bundle o no se encontró donde "
-            "`expected_path()` la busca"
+            f"el ejecutable corre DEGRADADO al camino de numpy: {d['nativo_motivo']}"
         )
 
     @pytest.mark.skipif(sys.platform != "win32", reason="el ejecutable es de Windows")
@@ -153,6 +166,15 @@ class TestU2LaPlantilla:
     """
 
     PLANTILLA = RAIZ / "games" / "plantilla"
+
+    def _modulo(self):
+        import importlib.util
+
+        ruta = self.PLANTILLA / "__main__.py"
+        spec = importlib.util.spec_from_file_location("plantilla_bajo_prueba", ruta)
+        modulo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modulo)
+        return modulo
 
     def test_todo_vive_en_un_solo_fichero(self) -> None:
         """El criterio literal. `__init__.py` no cuenta: no se toca para nada."""
@@ -190,9 +212,69 @@ class TestU2LaPlantilla:
             check=False,
         )
         assert res.returncode == 0, res.stderr[-1500:]
-        # Sin caracteres no ASCII: la consola de Windows los sustituye por `?`
-        # y el test fallaría por la codificación, no por el motor.
-        assert "entidades" in res.stdout and "frames" in res.stdout, res.stdout[-800:]
+        # **Se exige el NÚMERO, no la palabra.** La primera versión comprobaba
+        # que la salida contuviera «entidades» y «frames», y la revisión
+        # adversarial mató tres mutantes contra ella y los tres **sobrevivieron**:
+        # quitar el único sistema del juego, dejar el bucle sin correr un solo
+        # frame, y anular el `dt`. Los tres dejan la salida intacta.
+        recorrido = re.search(r"recorrido ([\d.]+)", res.stdout)
+        assert recorrido, res.stdout[-800:]
+        assert float(recorrido.group(1)) > 0.0, (
+            f"el mundo NO avanzó: {res.stdout[-300:]}. El proceso terminó bien, que es otra cosa"
+        )
+        assert "nativo True" in res.stdout, (
+            "la plantilla corre degradada al camino de numpy, o no lo publica"
+        )
+
+    def test_el_ciclo_de_GUARDAR_y_CARGAR_funciona(self) -> None:
+        """El botón «Cargar» **lanzaba siempre**, y ningún test lo tocaba.
+
+        `load()` exige mundo vacío y la plantilla deja 64 entidades vivas, así que
+        el despacho daba `SaveError` garantizado: la plantilla de la que todo el
+        mundo copia enseñaba un ciclo de guardado y carga **que no cargaba**. Lo
+        encontró la revisión adversarial de la Fase 19 montando el despacho a mano
+        —que es lo que hacía falta porque el menú tampoco estaba cableado—.
+        """
+        modulo = self._modulo()
+
+        from engine.core import EngineConfig, GcPolicy, RunMode
+        from engine.runtime import Engine
+
+        engine = Engine(
+            EngineConfig(app_name="t", mode=RunMode.DEV, gc_policy=GcPolicy.ENGINE),
+            headless=True,
+        )
+        engine.add_system(modulo.mover)
+        modulo.poblar(engine)
+        acciones = modulo.despacho(engine)
+
+        antes = modulo._posiciones(engine)
+        acciones["guardar"]()
+        assert modulo.ruta_de_partida().exists()
+
+        acciones["cargar"]()  # lanzaba SaveError aquí
+        despues = modulo._posiciones(engine)
+        assert len(despues) == len(antes) == modulo.ENTIDADES
+        assert np.allclose(antes, despues)
+
+    def test_el_menu_esta_CABLEADO_y_no_solo_construido(self) -> None:
+        """El menú se construía y no lo llamaba nadie.
+
+        La ventana salía vacía y el docstring de `menu()` prometía una garantía
+        —«un comando sin atender lanza»— que **ninguna línea ejercía**. Y el
+        cableado no se puede escribir como `@system`: `SystemContext` da mundo,
+        `dt`, `frame` y consultas, pero **no la entrada**, así que hace falta el
+        bucle explícito. Eso es justo lo que la plantilla tiene que enseñar.
+        """
+        modulo = self._modulo()
+        fuente = (self.PLANTILLA / "__main__.py").read_text(encoding="utf-8")
+        assert "atender_menu(engine)" in fuente, "el menú no se llama desde el bucle"
+        assert ".click(" in fuente, "nadie resuelve el clic"
+        assert "button_just_pressed" in fuente, (
+            "sondea el estado del botón: un botón mantenido dispararía el comando "
+            "en todos los frames"
+        )
+        assert hasattr(modulo, "atender_menu")
 
     def test_el_sistema_de_ejemplo_mueve_y_rebota(self) -> None:
         """El sistema, en proceso y sin arrancar el motor entero.
