@@ -46,11 +46,14 @@ de una hora guarda 72.000 fotos por cliente.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import numpy as np
 
 from engine.net.wire import WireSchema
+
+_log = logging.getLogger("motor.net.delta")
 
 #: Fotos enviadas que se conservan como mucho. A 20 Hz son 4 segundos de vuelo:
 #: un cliente que no acuse nada en ese tiempo se ha ido, y el plazo del servidor
@@ -85,6 +88,23 @@ MAX_PENDING = 80
 #: **8.000.000 B**. `524.288` deja **3,28× de margen** sobre el producto y acota
 #: un servidor de 50 clientes en 25 MB en vez de los 400 MB que el defecto
 #: permitía. Con el techo puesto, **0 % de las bases del producto cae al oráculo**.
+#: **Cada cuántos `encode` se comprueba que `modified` está alineado.**
+#:
+#: El subsistema 56 sustituye «¿cambió esta fila?» por la lectura de un entero
+#: que escribe el juego. Si ese array llega **desalineado por orden** —mismo
+#: tamaño, otro orden— el codificador manda el conjunto equivocado y **no pasa
+#: nada visible**: mismos bytes, ninguna excepción, ningún contador. Medido en la
+#: Fase 19 con 1.000 entidades y la mitad cambiando: **el 25,7 % de las entidades
+#: le quedan mal al cliente**, y así se queda.
+#:
+#: La comprobación completa existe desde la Fase 16 (`verify=True`) y **estaba
+#: apagada por omisión**, que es lo mismo que no tenerla: nadie enciende un modo
+#: de diagnóstico antes de tener el defecto. Muestrear la deja encendida siempre
+#: por **1/64 del coste** —el trabajo que el 56 vino a quitar se paga una vez de
+#: cada 64— y una desalineación aparece dentro de los primeros 64 envíos: a 20 Hz
+#: y 50 clientes, en menos de un tick.
+VERIFICACION_CADA = 64
+
 MAX_TABLE_BYTES = 524_288
 
 #: Octetos por entrada de la tabla. `int64` porque guarda índices de fila y −1.
@@ -149,6 +169,10 @@ class DeltaStats:
     #: Veces que el modo de verificacion corrio. Va al lado del anterior porque
     #: cero discrepancias con cero comprobaciones no dice nada.
     marking_checks: int = 0
+    #: Veces que se **apago** el marcado por llegar desalineado. Si no es cero, el
+    #: juego tiene un defecto de orden de fase y el codificador esta pagando el
+    #: coste que el 56 vino a quitar.
+    marking_disabled: int = 0
     #: Veces que el delta salió más caro que la foto y se mandó la foto. Si esto
     #: crece, o el cliente acusa mal o el interés le está cambiando entero cada
     #: tick — las dos cosas hay que mirarlas, y ninguna se ve sin el contador.
@@ -169,7 +193,17 @@ class DeltaEncoder:
     medir C3 sin abrir un puerto.
     """
 
-    __slots__ = ("_inverse", "_pairing", "_pending", "_removed_of", "_verify", "schema", "stats")
+    __slots__ = (
+        "_desde_la_ultima",
+        "_inverse",
+        "_marcado_roto",
+        "_pairing",
+        "_pending",
+        "_removed_of",
+        "_verify",
+        "schema",
+        "stats",
+    )
 
     def __init__(
         self,
@@ -200,6 +234,15 @@ class DeltaEncoder:
         #: Validar la forma NO sirve: la desalineacion por tamano ya revienta con
         #: `IndexError`, asi que aporta 0 de 1 casos nuevos.
         self._verify = bool(verify)
+        #: Cuántos `encode` van desde la última comprobación muestreada.
+        self._desde_la_ultima = 0
+        #: **Se apagó el marcado porque llegó desalineado.** A partir de aquí el
+        #: codificador compara columnas: más lento y **correcto**. Es deliberado
+        #: que no lance: un `modified` mal alineado es un defecto del juego que lo
+        #: produce, no entrada hostil, y tirar el servidor de un jugador por un
+        #: error de programación de otro no arregla nada. Lo que no puede pasar es
+        #: **seguir mandando estado erróneo en silencio**, que es lo que pasaba.
+        self._marcado_roto = False
         #: Cómo se empareja `NetId` con fila de la base (Fase 16, U2).
         #: `"table"` es la tabla inversa densa; `"sort"` es el camino por
         #: `argsort` + `searchsorted`, **conservado como oráculo** y no como
@@ -382,7 +425,7 @@ class DeltaEncoder:
         changed = ~known  # las altas van siempre
         base_row = row[known]
         if known.any():
-            if modified is not None:
+            if modified is not None and not self._marcado_roto:
                 # **Un entero contra un entero.** La pregunta «¿cambió desde la
                 # base?» la contesta quien mutó el estado, no una comparación de
                 # 21 B por fila. Con B = 18 la base tiene ~9 ticks y a 71,7 %
@@ -393,7 +436,11 @@ class DeltaEncoder:
                 # esa foto. Con `>=` se reenviaría entero cada vez.
                 changed_rows = np.asarray(modified)[known] > int(base_tick or 0)
                 changed[np.flatnonzero(known)[changed_rows]] = True
-                if self._verify:
+                self._desde_la_ultima += 1
+                toca = self._desde_la_ultima >= VERIFICACION_CADA
+                if toca:
+                    self._desde_la_ultima = 0
+                if self._verify or toca:
                     # **La otra mitad de P3.** Se calcula el mismo conjunto por
                     # columnas y se cuenta la discrepancia. Duplica el trabajo
                     # que el 56 vino a quitar, y por eso está apagado por
@@ -407,6 +454,23 @@ class DeltaEncoder:
                             differs = differs.any(axis=tuple(range(1, differs.ndim)))
                         by_columns |= differs
                     self.stats.marking_checks += 1
+                    discrepan = int((by_columns != changed_rows).sum())
+                    if discrepan:
+                        # **Se deja de usar el marcado, y se dice.** Seguir
+                        # usándolo es seguir corrompiendo al cliente; el camino
+                        # por columnas da el conjunto correcto y solo cuesta lo
+                        # que el 56 ahorraba.
+                        self._marcado_roto = True
+                        self.stats.marking_disabled += 1
+                        _log.error(
+                            "`modified` desalineado: %d de %d filas discrepan del "
+                            "conjunto por columnas. Se deja de usar el marcado en "
+                            "este codificador y se compara por columnas, que es "
+                            "correcto y más lento. Revisa el orden de fase: el 56 "
+                            "exige MARCAR ANTES DE SERIALIZAR",
+                            discrepan,
+                            changed_rows.size,
+                        )
                     self.stats.marking_mismatches += int(
                         np.count_nonzero(by_columns != changed_rows)
                     )
@@ -462,7 +526,7 @@ class DeltaEncoder:
         changed = ~known
         base_row = order[pos[known]]
         if known.any():
-            if modified is not None:
+            if modified is not None and not self._marcado_roto:
                 changed_rows = np.asarray(modified)[known] > int(base_tick or 0)
                 changed[np.flatnonzero(known)[changed_rows]] = True
             else:

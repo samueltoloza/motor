@@ -24,6 +24,8 @@ Lo que cambió y lo que está marcado tienen que ser el mismo conjunto, y el
 sabotaje declarado es un sistema que se olvida de marcar.
 """
 
+import pathlib
+
 import numpy as np
 
 from engine.net import DeltaEncoder, FieldSpec, WireSchema
@@ -161,4 +163,110 @@ class TestN2b:
         assert paquete.net_ids.size == 0, (
             f"{paquete.net_ids.size} entidades reenviadas sin haber cambiado desde la "
             f"base: el marcado se está comparando con `>=` en vez de con `>`"
+        )
+
+
+class TestU4ElMarcadoDesalineado:
+    """U4 de la Fase 19: un `modified` desalineado dejaba al cliente corrupto y mudo.
+
+    El subsistema 56 sustituye «¿cambió esta fila?» por leer un entero que escribe
+    el juego. Si ese array llega **desalineado por orden** —mismo tamaño, otro
+    orden— el codificador manda el conjunto equivocado y **no pasa nada visible**:
+    mismos bytes, ninguna excepción, ningún contador.
+
+    Medido antes de arreglarlo, 1.000 entidades y la mitad cambiando: **el 25,7 %
+    de las entidades le quedan mal al cliente**, y así se quedan.
+
+    La comprobación completa existía desde la Fase 16 (`verify=True`) y estaba
+    **apagada por omisión**, que para este defecto es lo mismo que no tenerla:
+    nadie enciende un modo de diagnóstico antes de tener el problema.
+    """
+
+    ESQ = WireSchema([FieldSpec("v", "uint32")])
+    N = 1000
+
+    def _sesion(self, *, desalinear: bool, ticks: int = 80):
+        """Un cliente que sigue el estado tick a tick, como el de verdad."""
+        from engine.net import apply_packet
+
+        rng = np.random.default_rng(7)
+        enc = DeltaEncoder(self.ESQ)
+        ids = np.arange(1, self.N + 1, dtype=np.uint32)
+        verdad = rng.integers(0, 1000, self.N, dtype=np.uint32)
+        cliente = apply_packet(
+            {}, self.ESQ.unpack(enc.encode(ids, {"v": verdad}, tick=0)), self.ESQ
+        )
+
+        for tick in range(1, ticks + 1):
+            cambian = rng.choice(self.N, self.N // 2, replace=False)
+            verdad = verdad.copy()
+            verdad[cambian] = (verdad[cambian] + 1) % 1000
+            marcas = np.zeros(self.N, dtype=np.int64)
+            marcas[cambian] = tick
+            if desalinear:
+                marcas = np.roll(marcas, 1)
+            datos = enc.encode(ids, {"v": verdad}, tick=tick, acked_tick=tick - 1, modified=marcas)
+            cliente = apply_packet(cliente, self.ESQ.unpack(datos), self.ESQ)
+
+        mal = sum(
+            1
+            for i, netid in enumerate(ids)
+            if int(cliente.get(int(netid), {}).get("v", -1)) != int(verdad[i])
+        )
+        return mal, enc.stats
+
+    def test_un_marcado_desalineado_se_CAZA_sin_encender_nada(self) -> None:
+        """El criterio del frente. **Sin `verify=True`**: por omisión.
+
+        La detección va muestreada —una de cada `VERIFICACION_CADA`— porque la
+        completa duplica el trabajo que el 56 vino a quitar. Muestrear la deja
+        encendida siempre y una desalineación aparece dentro de los primeros 64
+        envíos: a 20 Hz y 50 clientes, en menos de un tick.
+        """
+        _, stats = self._sesion(desalinear=True)
+        assert stats.marking_disabled >= 1, (
+            "el marcado desalineado pasó mudo: el cliente diverge y nadie se entera"
+        )
+
+    def test_y_el_cliente_ACABA_CORRECTO_porque_se_deja_de_usar_el_marcado(
+        self,
+    ) -> None:
+        """Detectar no basta: lo que importa es que deje de corromper.
+
+        Al cazarlo, el codificador **deja de fiarse del marcado** y compara
+        columnas — más lento y correcto—, así que el cliente converge. Antes la
+        divergencia era permanente.
+        """
+        mal, _ = self._sesion(desalinear=True)
+        assert mal == 0, f"{mal} de {self.N} entidades siguen mal en el cliente"
+
+    def test_con_el_marcado_ALINEADO_no_se_apaga_nada(self) -> None:
+        """El otro lado, y es el que más daño haría si fallara.
+
+        Un falso positivo apagaría el 56 en todas las partidas y las haría más
+        lentas sin que nadie supiera por qué. El test que solo comprueba que caza
+        el defecto aprueba un detector que salta siempre.
+        """
+        mal, stats = self._sesion(desalinear=False)
+        assert mal == 0
+        assert stats.marking_disabled == 0, "falso positivo: apagó un marcado sano"
+        assert stats.marking_checks >= 1, (
+            "no llegó a comprobar ni una vez: el muestreo no está corriendo y el "
+            "test de arriba aprobaría por casualidad"
+        )
+
+    def test_el_contrato_de_orden_de_fase_esta_escrito(self) -> None:
+        """La deuda 17: «marcar antes de serializar» era un contrato **sin escribir**.
+
+        300 filas mutadas tarde dan 200 divergentes permanentes. No se puede
+        comprobar desde el motor —el motor no ve el orden en que el juego llama—,
+        así que lo que se exige es que el mensaje de error **lo diga**: quien se
+        encuentre el aviso tiene que saber qué mirar.
+        """
+        import engine.net.delta as _d
+
+        fuente = pathlib.Path(_d.__file__).read_text(encoding="utf-8")
+        assert "MARCAR ANTES DE SERIALIZAR" in fuente, (
+            "el aviso no nombra el contrato de orden de fase, que es la causa "
+            "más probable de un `modified` desalineado"
         )
