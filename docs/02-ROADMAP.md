@@ -576,10 +576,47 @@ local con `-Hardware` y la máquina en reposo: **1.617 pasan, 1 saltado, 4 xfail
 
 ---
 
-## Fase 18+ — Sin abrir
+## Fase 18 — Los defectos escondidos ✅ (cerrada 2026-08-23 · [informe](fase18-informe.md) · [diseño v5](design/fase18-v5.md) · [panel v3](design/fase18-v3.md) · [panel v2](design/fase18-v2.md))
 
-Lo que la deuda acumulada pide, por orden de peso. **El orden cambia respecto de
-la lista anterior**, y lo cambia un número de la Fase 17.
+**Cinco frentes entregados, dos recortados con su línea escrita.** Pero el
+resultado que manda **no lo pidió ningún frente del director**: la física **no era
+determinista entre números de hilo**. `recolecciones` daba **61.216 / 61.250 /
+61.204 / 61.220** con 1, 2, 4 y 8 hilos — **46 partidas de 61.250**. Un motor así
+no puede prometer que una partida guardada se reproduzca, y el §7 declara los
+modos de ejecución contrato de primera clase.
+
+**Y lo que lo tapaba durante siete fases era la escena del guardián.** El test de
+determinismo medía ~200 pares resueltos por paso contra los ~26.000 de la escala
+normativa: en esa escena divergen **0 de 12** semillas, a escala normativa **7 de
+12**, y a densidad de colonia **11 de 12**. No aprobó por casualidad — **aprobaba
+en un régimen que no es el del producto**. Hoy el carril de acumulación se ata a
+la fila y no al hilo, y el resultado es idéntico bit a bit **con 1 a 64 hilos**.
+
+**Lo demás que entrega:** `OMP_WAIT_POLICY=PASSIVE` antes de cargar la `.dll` deja
+el frame **×1,2897** más rápido —la espera activa quemaba CPU en la barrera—; la
+**cadencia por cliente** parte las llamadas de red por la mitad con **cero
+fallbacks** a `k=2`; la **tabla inversa** deja de crecer con la edad de la sesión
+(**8.004.008 → 8.192 B**, ×977); y el §2 recupera el número que declaraba ausente:
+**retirar el delta cuesta ~la mitad que desactivarlo**, con los bytes idénticos.
+
+**Lo que NO consiguió, y está publicado:** `PASSIVE` **no arregla la puerta** —
+sigue en **0 de 10** veredictos, con la deriva del suelo en 1,332 contra una guarda
+de 1,10 y la CPU al 87 % de su reloj. U0 **no se declara resuelto**.
+
+**La revisión adversarial fue la más dura del proyecto: ~30 hallazgos y 3
+bloqueantes**, y uno de ellos era que el arreglo de la tabla inversa **apagaba en
+silencio la tabla densa de la Fase 16 para el 100 % del producto** — el techo iba
+por cociente y el número que lo justificaba lo escribí sin medirlo. Cuatro formas
+de defecto nuevas quedan en el informe, y la peor no es de código: **el trinquete
+del idioma era ciego a todas las constantes del motor**, y lo destapó una falta
+mía.
+
+## Fase 19+ — Sin abrir
+
+Lo que la deuda acumulada pide, por orden de peso. **La Fase 18 cerró tres de los
+puntos de la lista anterior y dejó dos a medias**, así que el orden cambia otra
+vez. Lo que no se ha movido en tres fases es el punto 1, y sigue siendo el
+primero.
 
 1. **La puerta del presupuesto no la decide el motor, y eso es una decisión de
    dirección antes que de código.** El brazo del cociente no arbitró en **48 de 48
@@ -591,50 +628,76 @@ la lista anterior**, y lo cambia un número de la Fase 17.
    **(b)** retirar esa puerta y medir otra cosa; **(c)** aceptar que en esta
    máquina el presupuesto no es publicable y decirlo en el §4. Lo que no cabe es
    otra vuelta de instrumento.
-2. **El delta no produce ni un delta.** `games/colonia/red.py` es productor de
-   `DeltaEncoder` fuera de `src/` y emite **0 deltas**: 251 de 301 encodes caen al
-   fallback de foto. El criterio de bytes de P1 tiene un rango dinámico del
-   **0,14 %** porque el fallback lo acota por construcción; el 8,84 MB/s de C10 se
-   midió con **B = 1** mientras el §3 declara **B = 18**; y el juego ejecutable
-   sigue sin importar `engine.net`. **Y la Fase 17 añadió el número que lo decide**:
-   `force_baseline` —mandar la foto siempre— es el camino más rápido de los tres en
-   la colonia, y su coste **no está medido**. Esa medida va antes que cualquier
-   optimización.
-3. **Reducir el NÚMERO de llamadas, que no es agruparlas.** El expediente del §2
-   midió el reparto: **69,6 % por llamada contra 30,4 % por par cliente-entidad**.
-   Las Fases 14 y 15 probaron *agrupar* —y chocaron con los conjuntos disjuntos,
-   Jaccard 0,0204—; nadie ha probado *reducirlas*: menos clientes por tick, cadencia
-   por cliente, o un formato que permita una llamada por tick. **Con esto y con el
-   punto 2, el derecho al Nivel C (§2) sigue sin ganarse**, y ahora está escrito
-   por qué.
-4. **`_inverse_table` crece con la edad de la sesión**: 8,00 MB por codificador a
-   NetId 1.000.000 y **800 MB** a 100.000.000; ×50 clientes, 40 GB. Latente en la
-   colonia, inmediato con altas, y el codificador es **de motor**. Y **declarar las
-   altas por tick como parámetro normativo del §3**, porque los cuatro bancos que
-   deberían verlo congelan el conjunto de entidades.
+2. **El delta: la medida ya está, falta la decisión — y es del director.** La
+   Fase 18 midió lo que faltaba (`m65_delta_retirado.py`): **retirar** el delta
+   cuesta **~la mitad** que desactivarlo, con los bytes idénticos, así que la
+   mitad del coste del brazo «foto» es maquinaria de delta. Y el cruce con C10
+   deja el compromiso desnudo: **a la edad de base que el §3 declara (B = 18) C10
+   está roja con delta y sin él** (10,89 y 11,09 contra 10,0); solo con **base
+   fresca** el delta cabe (8,11) y la foto no (11,09). O sea: **el delta no paga
+   en CPU y solo salva C10 en un régimen que el §3 no declara**. Lo que queda es
+   decidir qué régimen manda y si el subsistema 48 sigue. Lo demás sigue igual:
+   `games/colonia/red.py` emite **0 deltas** y el juego ejecutable no importa
+   `engine.net`.
+3. **Reducir el número de llamadas: la palanca barata está puesta, el formato
+   sigue sin probar.** La Fase 18 entregó la **cadencia por cliente** —50 → **25,0
+   llamadas/tick** con **cero fallbacks** a `k=2`, en decenas de líneas— y midió su
+   frontera: a `k=3` aparecen 64 fallbacks y a `k=4`, 420, o sea que más allá de 2
+   se ahorran llamadas **comprando bytes**. Cuesta latencia: de 50 a 100 ms a
+   20 Hz, decisión de producto, y por eso el motor trae cadencia **1** por omisión.
+   **Lo que sigue fuera es el formato nuevo** —una llamada por tick en vez de una
+   por cliente, con oráculo e identidad byte a byte—, estimado en 800–1.500 líneas
+   y **sin implementación de la que sacar la estimación**. Con eso pendiente, el
+   derecho al Nivel C (§2) **sigue sin ganarse**.
+4. **Las altas por tick siguen sin ser parámetro normativo.** La mitad de este
+   punto la cerró la Fase 18: `_inverse_table` ya **no crece con la edad de la
+   sesión** —de 8.004.008 a 8.192 B, ×977— porque la tabla se acota por un techo de
+   memoria declarado (`MAX_TABLE_BYTES`) y por encima se ordena. La otra mitad
+   **no se entregó y la fase no lo declaró hasta su informe**: los cuatro bancos
+   que deberían ejercer las altas siguen congelando el conjunto de entidades, y el
+   parámetro no está escrito en el §4 de la Constitución, que es donde viven las
+   escalas —el diseño decía «§3» y el §3 es Runtime normativo—.
 5. **El instrumento que la Fase 17 dejó a medias**: `p99_publicable` necesita
    rederivar su listón para el suelo nuevo —no se rompió, cambió de pregunta—;
    **P4, P5 y P6 viven en un banco que el CI no corre**; P8, P9 y P10 no tienen
    mutante; y **dos criterios cambian de veredicto bajo carga** (el P6 de red y el
    C7 de la Fase 13) sin declararlo. Con el número que lo explica: **×3,09** de
    sensibilidad a contención ajena.
-6. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14. La Fase 17 lo
+6. **Lo que la Fase 18 dejó abierto de sí misma.** Cuatro cosas, y ninguna es
+   grande por separado: **(a)** `HILOS_POR_OMISION = 4` **no se ha revalidado**
+   tras cambiar la descomposición a carriles — en el barrido de la revisión 8 salió
+   mejor que 4 en las dos escalas, pero con la máquina al 53 % eso no es
+   arbitrable; **(b)** el paralelismo efectivo está **acotado a 8 carriles** y el
+   pool cuesta ×8 con un hilo; **(c)** `OMP_WAIT_POLICY` es una política
+   process-global **sin opt-in**, declarada como enmienda al ADR-0006 y a revisitar
+   si el motor se distribuye embebido; **(d)** U1, U0 y U4 publican cifras **sin
+   banco en el repositorio** — tienen tests, que atan la conducta, pero no un
+   reproductor que publique el número.
+
+7. **Quince constantes castellanas heredadas en once módulos**, que el trinquete
+   del idioma no veía porque su troceador desmenuzaba los identificadores
+   TODO_EN_MAYÚSCULAS en letras sueltas. El trinquete está arreglado y las quince
+   están declaradas; renombrarlas es trabajo mecánico que no cabía en la Fase 18
+   sin convertirla en otra cosa.
+
+8. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14. La Fase 17 lo
    retiró con número —física llana en **10,3388 ms** contra los 3,0 del §4, y
    `HeightCache` con 0 llamantes—, así que abrirlo exige antes atacar **por qué la
    física llana cuesta 10,34 ms** cuando la Fase 11 la dejó en 1,27 con kernel
    nativo.
-7. **El atacante on-path y la cookie sin estado.** Lo primero exige cifrar el
+9. **El atacante on-path y la cookie sin estado.** Lo primero exige cifrar el
    canal; lo segundo, `HMAC(secreto, source, época)` para que una inundación desde
    muchas direcciones no gaste memoria hasta `max_sessions`.
-8. **La recarga en caliente por PNG no cumple el segundo a 2048²**: 6.726,7 ms,
+10. **La recarga en caliente por PNG no cumple el segundo a 2048²**: 6.726,7 ms,
    6,7× por encima. Descubierto en la Fase 17 al decidir la salida de una puerta
    que llevaba fuera del registro desde la Fase 5c.
-9. Lo que quedaba del catálogo: **`Ui` compila en cuadrático** —200 widgets
+11. Lo que quedaba del catálogo: **`Ui` compila en cuadrático** —200 widgets
    **35,084 ms**, 1.000 widgets **769 ms**—, que hay que arreglar antes de añadirle
    foco; el criterio de bloom es **inescribible** tal como se planteó (21,35 % de
    desviación contra el mejor gaussiano posible); y detrás, visual scripting y
    editor.
-10. **Los hallazgos duros sin arbitrar**: **54 de 68** en la Fase 17, 16 de 33 en la
+12. **Los hallazgos duros sin arbitrar**: **~30 en la Fase 18 con 3 refutadores,
+    54 de 68** en la Fase 17, 16 de 33 en la
     16, 25 de 43 en la 15. No están cerrados: están **sin medir**.
 
 Cada subsistema abre con su propio ADR y cierra con benchmarks contra los presupuestos de la Constitución.

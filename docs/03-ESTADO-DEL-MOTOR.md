@@ -1,13 +1,13 @@
 # Estado del motor — informe transversal
 
-**Fecha:** 2026-08-18 · **Fases 0–17 cerradas** · **1.617 tests** con `--hardware`
+**Fecha:** 2026-08-23 · **Fases 0–18 cerradas** · **1.646 tests** con `--hardware`
 
 Este documento reúne, en un solo sitio, **qué hay implementado y qué mide cada
 pieza**. No sustituye a los informes de fase: cada número de aquí sale de uno de
 ellos y enlaza a él. Lo que añade es la vista de conjunto — qué se optimizó, con
 qué factor, y qué sigue sin cerrarse.
 
-**Máquina de referencia, la misma en las dieciocho fases:** Intel Core i7-1065G7 (Ice
+**Máquina de referencia, la misma en las diecinueve fases:** Intel Core i7-1065G7 (Ice
 Lake, 4c/8t) · 16 GB · Intel Iris Plus (iGPU) · Windows 10 · CPython 3.14.6
 (MSVC, GIL) · numpy 2.5.1 · wgpu-py 0.31.1 · glfw 2.10.2.
 
@@ -131,6 +131,9 @@ salvo donde se indica.
 | 8 | **`hit()` de UI vs. readback** | 1.695,6 µs | 15,2 µs | **111×** | 10 |
 | 9 | **Rebuild de rejilla in-place** | — | — | 1,3–2,2× y 3,7–7,2× menos pico | 7 |
 | 10 | **Vectorizado vs. bucle Python** | 10,9 ms | 87 µs | **~125×** a 131k filas | 1 |
+| 11 | **La tabla inversa deja de seguir a la edad de la sesión** (memoria, no tiempo) | 8.004.008 B | **8.192 B** | **×977** | 18 |
+| 12 | **La cadencia por cliente** (llamadas de red, no tiempo) | 50,0 llam/tick | **25,0** | **×2**, con 0 fallbacks | 18 |
+| 13 | **Retirar la espera activa de OpenMP** (`OMP_WAIT_POLICY=PASSIVE`) | 22,3061 ms | **17,3219 ms** | **×1,2897** [1,2497..1,3888], nulo 1,0421 | 18 |
 
 ¹ Máquina ociosa. Con la máquina cargada el cociente cae a 55×; ese factor dos
 entre estados térmicos es la razón de que el número viva en `s23_raycast.py` con
@@ -613,7 +616,7 @@ criterios que la fase publica, **cinco no separan**—:
 | 4 | **Los WGSL siguen en castellano**: §5b y su puerta cubren identificadores de Python; `cam.arriba` vive dentro de una cadena | Fase 11 |
 | 5 | **La puerta del idioma es una lista a mano**: la categoría no se cierra añadiendo palabras. Lo que la hace útil es el trinquete, y ese sí funciona | Fase 11 |
 | 6 | **Sin jerarquía de prefabs, sin morph targets**, y `CUBICSPLINE` se rechaza en vez de aproximarse | Fase 11 |
-| 7 | **El ejecutor paralelo con `phases` sin medir**: todo F1 se comprobó con el secuencial | Fase 11 |
+| 7 | ~~El ejecutor paralelo con `phases` sin medir~~ | **cerrado en la Fase 18 por MEDICIÓN, no por implementación**: el ejecutor con `phases` da el mismo resultado **bit a bit** que el secuencial en las tres configuraciones, con control de discriminación (el filtro sí cambia el resultado). Y el mecanismo lo explica: el filtro se aplica dentro de `Schedule.run` y por entrada, sin recalcular etapas, y un sistema `Structural` queda aislado en etapa de un miembro, que se ejecuta en línea. **Lo que se publica en su lugar**: 0 sistemas de producto declaran `PRESENTATION` y 0 usan `ThreadPoolExecutor` fuera de los reexports, o sea que las dos construcciones son latentes |
 | 8 | **El subsistema 44 (física con altura) no se hizo**, y con él C12 y C13 sin ejecutar. Arrastra el 31 % del kernel C y 138 tests que codifican la premisa del plano | Fase 12 |
 | 9 | **C10 y C14 no se cumplen a la vez con esta arquitectura**: la caché barata da 19,9992 cm de error, la correcta no cabe en el presupuesto | Fase 12 |
 | 10 | ~~Los 17 hallazgos de revisión de la Fase 12 sin expediente~~ | **cerrado en la Fase 16** (P9): `docs/fase12-revision.md`, rehecho sobre el código de hoy. Las 16 correcciones están vivas, comprobadas por ejecución; 4 de ellas se reintrodujeron en esta fase porque el expediente las había dejado huérfanas |
@@ -641,11 +644,18 @@ criterios que la fase publica, **cinco no separan**—:
 | 32 | **Los cuatro bancos de U2 congelan el conjunto de entidades**, así que ninguno podía ver el 31: 0 de 4 mueven el contador de NetId. Con altas por tick, el 0,8482× de P4 vale **2,2187×** con el mismo trabajo útil | Fase 16 |
 | 33 | ~~El suelo de plataforma es un listón corto~~ | **cerrado en la Fase 17** (subsistema 62): 96 iteraciones, 5.760.000 flops, **30–39 % del presupuesto del §4** y separa **2,71–2,90×** entre 3.000 y 20.000 agentes |
 | 34 | **Los 49 espejos del lazo devuelven la prueba sin las guardas del cliente real**, y `LocalLink()` va sin pérdida ni retraso: **la única red en la que U1 se ha medido es la perfecta** | Fase 16 |
-| 35 | **El brazo del cociente de las dos puertas no arbitra**: no llegó a decidir en **48 de 48 corridas** (1,29–2,61 contra un umbral de 3,03). Lo que mueve el veredicto es la deriva térmica del denominador, así que la puerta del presupuesto **no la decide el motor**. No se arregla con otra vuelta de instrumento | Fase 17 |
+| 35 | **El brazo del cociente de las dos puertas no arbitra**: no llegó a decidir en **48 de 48 corridas** (1,29–2,61 contra un umbral de 3,03). Lo que mueve el veredicto es la deriva térmica del denominador, así que la puerta del presupuesto **no la decide el motor**. No se arregla con otra vuelta de instrumento. **La Fase 18 lo intentó por otra vía —quitando la contaminación que el propio motor producía con la espera activa— y no bastó: 0 de 10 veredictos, deriva mediana 1,332 contra una guarda de 1,10** | Fase 17/18 |
 | 36 | **El CI no es reproducible bajo carga**: el P6 de `test_net_client` y el C7 de la Fase 13 cambian de veredicto según lo que corra al lado, y ninguno lo declara. El número que lo explica: **×3,09** de sensibilidad del suelo a contención ajena | Fase 13/16/17 |
 | 37 | **`p99_publicable` necesita rederivar su listón**: no se rompió, **cambió de pregunta**. Con el suelo nuevo da False estable a 2.000 agentes —el motor cuesta menos que el bloque, 0,588 contra 0,816 ms— y SIN VEREDICTO a 20.000, con el cociente 2,396 entre la cola p10 del suelo (2,3156) y la p90 (3,0095) | Fase 17 |
 | 38 | **P4, P5 y P6 viven en `benchmarks/s17_suelo.py`, que el CI no corre**, y **P8, P9 y P10 no tienen mutante** — declarado en el arnés para que «7 de 7 mueren» no se lea como «los diez están cubiertos» | Fase 17 |
 | 39 | **La recarga en caliente por PNG no cumple el segundo a 2048²**: 6.726,7 ms, 6,7× por encima. Descubierto al decidir la salida de una puerta que llevaba fuera del registro desde la Fase 5c | Fase 5c/17 |
+| 40 | **`HILOS_POR_OMISION = 4` no se ha revalidado** tras cambiar la descomposición del kernel a carriles fijos. Su justificación («4 y no 8, medido en S19b») se tomó sobre bandas de filas con acumulador por hilo, que ya no es cómo reparte. En el barrido de la revisión 8 salió mejor que 4 en las dos escalas (2,2498 contra 2,3117 ms y 9,4591 contra 10,2942), pero **con la máquina al 53 % eso no es arbitrable**: hay que rehacerlo en reposo | Fase 18 |
+| 41 | **El paralelismo efectivo del kernel está acotado a 8 carriles**, y el pool cuesta `n × 8 × 8 B` **siempre** — ×8 respecto de lo que costaba con un hilo. Pedir más de 8 hilos se recorta y queda registrado en `hilos_pedidos`. Unificar las dos matemáticas costó además pasar de 5,7071 ms (escalar) a 6,1866 con un hilo, 7 de 8 pares | Fase 18 |
+| 42 | **`OMP_WAIT_POLICY` es una política process-global sin opt-in**, contra el punto 3 del ADR-0006. Declarada como enmienda con su medición y su riesgo: un anfitrión que cargue otro runtime de OpenMP *después* se lo encuentra en `PASSIVE`. **Si el motor se distribuye embebido, hay que revisitarla** | Fase 18 |
+| 43 | **U1, U0 y U4 publican cifras sin banco en el repositorio.** Tienen tests, que atan la conducta, pero no un reproductor que publique el número — que es lo que la regla 13 de esa misma fase exige. U2 y U8 sí lo dejaron (`m65_delta_retirado.py`, `m64_cadencia.py`) | Fase 18 |
+| 44 | **Quince constantes castellanas heredadas en once módulos** (Constitución §5b), que el trinquete de idioma no veía: su troceador desmenuzaba los identificadores TODO_EN_MAYÚSCULAS en letras sueltas, así que era **ciego a todas las constantes del motor**. El trinquete está arreglado y las quince declaradas; falta renombrarlas | Fase 18 |
+| 45 | **`needs_baseline` es inerte**: se declara `True`, nadie la escribe y nadie la lee. Con cadencia puesta, un cliente que entra a mitad de partida espera hasta `k−1` ticks por su primera foto sin que nada lo trate distinto | Fase 18 |
+| 46 | **La cadencia introduce latencia por cliente**: de 1 a `k` ticks, o sea de 50 a 100 ms a 20 Hz con `k=2`. Es decisión de producto y por eso el motor trae **cadencia 1** por omisión, pero el compromiso no está resuelto: quien la active la paga | Fase 18 |
 
 ---
 
