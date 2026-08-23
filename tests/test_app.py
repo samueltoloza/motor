@@ -82,22 +82,28 @@ class TestElEjecutable:
     """
 
     def test_arranca_FUERA_DEL_REPO_y_NO_degrada(self) -> None:
-        if not EXE.exists():
-            pytest.skip(
-                "no hay ejecutable; constrúyelo con `uv run python scripts/build_app.py colonia`"
-            )
-
-        # **El bundle tiene que ser el de ESTE árbol.** La primera versión de
-        # este test aprobaba un `dist/` construido hace tres commits: la revisión
-        # adversarial mutó la fuente sin reconstruir y el test pasó en verde
-        # mientras el intérprete sí veía el cambio. Un test que valida un
-        # artefacto que nadie garantiza fresco no valida nada.
+        # **El bundle tiene que ser el de ESTE árbol, y si no lo es SE CONSTRUYE.**
+        # Tres versiones de esta guarda, y las dos primeras eran malas:
+        #
+        # 1. `skip` si no existía. La revisión adversarial lo llamó por su nombre:
+        #    un skip que solo se apaga si alguien hizo el trabajo a mano no es una
+        #    puerta, y el CI quedaba verde **sin ejecutable**.
+        # 2. Fallar si el sello no cuadra. Cierra el agujero grave —aprobar un
+        #    `dist/` de hace tres commits, que la revisión demostró mutando la
+        #    fuente sin reconstruir— pero deja el CI dependiendo de que alguien se
+        #    acuerde, y el primer CI de cierre de la fase falló por eso.
+        # 3. **Construirlo.** ~40 s, y solo corre con `--hardware`. Con esto el
+        #    ejecutable que se prueba es siempre el del árbol de hoy, que es lo
+        #    único que hace verificable el criterio P1.
+        constructor = _build_app()
         sello = EXE.parent / ".motor-build"
-        assert sello.exists(), "el bundle no lleva sello: reconstrúyelo"
-        assert sello.read_text(encoding="utf-8").strip() == _build_app().huella("colonia"), (
-            "el ejecutable es de otro árbol: reconstrúyelo con "
-            "`uv run python scripts/build_app.py colonia`"
+        al_dia = (
+            EXE.exists()
+            and sello.exists()
+            and sello.read_text(encoding="utf-8").strip() == constructor.huella("colonia")
         )
+        if not al_dia:
+            assert constructor.construir("colonia") == 0, "no se pudo construir"
 
         # **Se corre desde FUERA del repositorio, con el PATH vacío.** Filtrar el
         # PATH era rigor decorativo y la revisión lo midió: un `--onedir` carga
