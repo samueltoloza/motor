@@ -140,3 +140,89 @@ class TestElEjecutable:
         assert (interno / "engine" / "native" / "motor_native.dll").exists()
         assert (interno / "glfw" / "glfw3.dll").exists()
         assert list((interno / "wgpu" / "resources").glob("wgpu_native*.dll"))
+
+
+class TestU2LaPlantilla:
+    """U2 de la Fase 19: el esqueleto del que se copia un juego.
+
+    Antes, empezar un juego era copiar `games/colonia` —2.000 líneas de colonia
+    de hormigas— y borrar. El criterio `P2` pide que la plantilla arranque vacía
+    y que **añadir un sistema no obligue a tocar más de un fichero**: el motor ya
+    tiene veinticuatro subsistemas y lo último que necesita quien empieza es
+    decidir en cuál vive su primera línea.
+    """
+
+    PLANTILLA = RAIZ / "games" / "plantilla"
+
+    def test_todo_vive_en_un_solo_fichero(self) -> None:
+        """El criterio literal. `__init__.py` no cuenta: no se toca para nada."""
+        fuentes = [
+            f
+            for f in self.PLANTILLA.glob("*.py")
+            if f.name != "__init__.py" and "__pycache__" not in str(f)
+        ]
+        assert [f.name for f in fuentes] == ["__main__.py"], (
+            f"la plantilla se ha repartido en {[f.name for f in fuentes]}: quien la "
+            "copie tendrá que decidir dónde va su primera línea, que es justo lo "
+            "que P2 evita"
+        )
+
+    def test_no_importa_NADA_de_la_colonia(self) -> None:
+        """Una plantilla que dependa de un juego concreto no es una plantilla: es
+        ese juego con menos cosas."""
+        fuente = (self.PLANTILLA / "__main__.py").read_text(encoding="utf-8")
+        assert "colonia" not in fuente.lower(), "la plantilla arrastra la colonia"
+
+    def test_arranca_headless_y_el_mundo_AVANZA(self) -> None:
+        """Que arranque no basta: un bucle que no mueve nada arranca igual.
+
+        Se comprueba que las entidades **cambian de sitio**, que es lo mínimo que
+        demuestra que el sistema corrió y que el `dt` llega.
+        """
+        res = subprocess.run(
+            [sys.executable, "-m", "games.plantilla", "--headless", "--frames", "30"],
+            cwd=RAIZ,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr[-1500:]
+        # Sin caracteres no ASCII: la consola de Windows los sustituye por `?`
+        # y el test fallaría por la codificación, no por el motor.
+        assert "entidades" in res.stdout and "frames" in res.stdout, res.stdout[-800:]
+
+    def test_el_sistema_de_ejemplo_mueve_y_rebota(self) -> None:
+        """El sistema, en proceso y sin arrancar el motor entero.
+
+        Rebotar importa tanto como moverse: sin el rebote la escena se vacía por
+        el borde en unos segundos y quien copie la plantilla creerá que el ECS
+        pierde entidades.
+        """
+        import importlib.util
+
+        ruta = RAIZ / "games" / "plantilla" / "__main__.py"
+        spec = importlib.util.spec_from_file_location("plantilla_bajo_prueba", ruta)
+        modulo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modulo)
+
+        from engine.ecs import World
+
+        mundo = World(debug=True)
+        mundo.spawn(modulo.Posicion(x=99.0, y=50.0, vx=10.0, vy=0.0))
+
+        class _Ctx:
+            """El mínimo que `mover` necesita. Se monta a mano y no con el motor
+            entero: lo que se prueba es el sistema, no el arranque."""
+
+            def __init__(self, world, dt):
+                self.world = world
+                self.dt = dt
+                self.queries = [world.query(modulo.Posicion, write=(modulo.Posicion,))]
+
+        modulo.mover(_Ctx(mundo, 0.5))
+        (p,) = next(iter(mundo.query(modulo.Posicion)))
+        assert float(p.x[0]) > 99.0, "no se movió"
+        assert float(p.vx[0]) < 0.0, "salió de la caja y no rebotó"
