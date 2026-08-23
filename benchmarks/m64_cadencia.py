@@ -51,6 +51,10 @@ C10_MB_S = 10.0
 #: decir que sea el mejor.
 CADENCIAS = (1, 2, 3, 4, 5)
 
+#: Clientes del puente al motor. Múltiplo de todas las cadencias barridas para
+#: que el reparto sea exacto y la comparación no necesite tolerancia.
+m64_CLIENTES_DEL_PUENTE = 60
+
 #: **La cadencia que el criterio aprueba.** Sale de esta misma medición: es la
 #: mayor que parte las llamadas sin comprar un solo fallback.
 CADENCIA_PROPUESTA = 2
@@ -61,6 +65,10 @@ CADENCIA_PROPUESTA = 2
 #: comparando otra — que es el mutante que existe para atrapar.
 UMBRAL_LLAMADAS = 1.0 / CADENCIA_PROPUESTA
 UMBRAL_FALLBACKS = 0
+
+#: Filas cuya contabilidad no cuadra, y sesiones que el motor reparte distinto
+#: del arnés. Cero las dos: son identidades, no medidas.
+UMBRAL_FILAS_INCOHERENTES = 0
 
 ESTADO_APROBADO = "SUPERADO"
 ESTADO_SUSPENDIDO = "NO SUPERADO"
@@ -77,6 +85,31 @@ PUERTAS = {
         "denominador": "ninguno: es un entero",
         "umbral": UMBRAL_FALLBACKS,
         "constante": "UMBRAL_FALLBACKS",
+    },
+    #: **Tercera puerta, y no estaba.** La coherencia del acuse se calculaba, se
+    #: imprimía y se publicaba en el JSON, pero `estado` no la miraba. La revisión
+    #: adversarial metió el mutante del acuse global —el defecto que el docstring
+    #: de `corrida` describe— y el banco firmó **SUPERADO con rc 0 y cuatro de
+    #: cinco filas rotas**, con números que además parecían mejores: cero
+    #: fallbacks en todas las cadencias y la frontera de k=3 evaporada, mientras
+    #: los bytes de k=2 subían un 7,3 %. Un banco que comprueba y no exige firma
+    #: la corrida en la que no midió lo que dice medir.
+    "el_acuse_cuadra": {
+        "magnitud": "identidad",
+        "denominador": "ninguno: deltas + fallbacks + fotos = encodes",
+        "umbral": UMBRAL_FILAS_INCOHERENTES,
+        "constante": "UMBRAL_FILAS_INCOHERENTES",
+    },
+    #: **Cuarta puerta: que el MOTOR haga lo que este arnés simula.** El banco
+    #: reimplementaba la cadencia (`(tick + i) % k`) y no tocaba `Server` en
+    #: absoluto: la revisión lo corrió con `DEFAULT_CADENCE = 999` y con
+    #: `step_once` reventando, y salió **SUPERADO, rc 0**. Un criterio que aprueba
+    #: con el motor saboteado no mide el motor.
+    "el_motor_reparte_igual": {
+        "magnitud": "identidad",
+        "denominador": "ninguno: llamadas del motor contra las del arnés",
+        "umbral": UMBRAL_FILAS_INCOHERENTES,
+        "constante": "UMBRAL_FILAS_INCOHERENTES",
     },
 }
 
@@ -174,6 +207,51 @@ def _cuadra(f: dict) -> bool:
     return f["deltas"] + f["fallbacks"] + f["fotos_iniciales"] == f["encodes_totales"]
 
 
+def _el_motor_reparte_igual(ticks: int) -> int:
+    """**Ejerce `Server(cadence=k)`** y compara con lo que este arnés simula.
+
+    Devuelve cuántas cadencias reparten distinto. El arnés usa `(tick + i) % k`
+    con `i` el índice del cliente y el motor usa `(tick + slot) % cadence` con la
+    ranura asignada al confirmar: son la misma función solo si el reparto de
+    ranuras es el que se espera, y eso solo se comprueba montando el motor.
+
+    Se carga `entrar_en_sesion` de `tests/conftest.py` en vez de copiarlo: es la
+    secuencia del protocolo, y una copia aquí sería un cuarto sitio donde el
+    saludo del 58 puede divergir sin que nadie lo note.
+    """
+    ruta = RAIZ / "tests" / "conftest.py"
+    spec = importlib.util.spec_from_file_location("conftest_del_banco", ruta)
+    conftest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conftest)
+
+    from engine.ecs import World
+    from engine.net import LocalLink, Server
+    from engine.net.protocol import Connection
+
+    discrepan = 0
+    for k in CADENCIAS:
+        link = LocalLink()
+        srv = Server(
+            World(),
+            step=lambda _dt: None,
+            link=link,
+            entities=list,
+            cadence=k,
+            state_for=lambda _s, _t: b"x" * 8,
+        )
+        for i in range(m64_CLIENTES_DEL_PUENTE):
+            link.bind(f"p{i}", lambda _src, _d: None)
+            conftest.entrar_en_sesion(link, srv, Connection(), f"p{i}", tick=srv.tick)
+
+        atendidos = sum(srv.step_once().served for _ in range(ticks))
+        esperados = m64_CLIENTES_DEL_PUENTE * ticks // k
+        if atendidos != esperados:
+            print(f"  el motor con cadencia {k}: {atendidos} llamadas, "
+                  f"esperadas {esperados}")
+            discrepan += 1
+    return discrepan
+
+
 def main(ticks: int = 40) -> int:
     m61 = _m61()
     filas = [corrida(m61, k, ticks) for k in CADENCIAS]
@@ -181,11 +259,26 @@ def main(ticks: int = 40) -> int:
     propuesta = next(f for f in filas if f["k"] == CADENCIA_PROPUESTA)
 
     cociente = propuesta["llamadas_por_tick"] / max(base["llamadas_por_tick"], 1e-9)
-    # `<=` con una holgura de un 1 %: el reparto por cadencia es exacto, pero el
-    # número de clientes no siempre es múltiplo de `k`.
-    parte = cociente <= UMBRAL_LLAMADAS * 1.01
+    # **Sin holgura.** La primera versión comparaba contra `UMBRAL_LLAMADAS *
+    # 1.01`, o sea una tolerancia metida dentro de una conjunción y un umbral
+    # redondeado hacia arriba — las dos cosas que la regla 10 de esta misma fase
+    # prohíbe, y que la revisión adversarial señaló. El reparto por cadencia es
+    # exacto y sale 0,500 clavado con 49, 50 y 51 clientes: la holgura no
+    # protegía de nada y aflojaba la puerta.
+    parte = cociente <= UMBRAL_LLAMADAS
     sin_fallbacks = propuesta["fallbacks"] == UMBRAL_FALLBACKS
-    estado = ESTADO_APROBADO if (parte and sin_fallbacks) else ESTADO_SUSPENDIDO
+    incoherentes = sum(not _cuadra(f) for f in filas)
+    discrepan = _el_motor_reparte_igual(ticks)
+    estado = (
+        ESTADO_APROBADO
+        if (
+            parte
+            and sin_fallbacks
+            and incoherentes == UMBRAL_FILAS_INCOHERENTES
+            and discrepan == UMBRAL_FILAS_INCOHERENTES
+        )
+        else ESTADO_SUSPENDIDO
+    )
 
     print(f"\n  {m61.CLIENTES} clientes · {ticks} ticks · base fresca por cliente\n")
     print(f"  {'k':>3} {'llam/tick':>10} {'ms/tick':>9} {'B/tick':>12} {'MB/s':>7} "
@@ -201,6 +294,8 @@ def main(ticks: int = 40) -> int:
         f"\n  cadencia {CADENCIA_PROPUESTA}: llamadas ×{cociente:.3f} "
         f"(umbral ≤ {UMBRAL_LLAMADAS:.3f}) · "
         f"{propuesta['fallbacks']} fallbacks (umbral {UMBRAL_FALLBACKS})\n"
+        f"  filas con el acuse incoherente: {incoherentes} · cadencias que el "
+        f"motor reparte distinto: {discrepan}\n"
         f"  la frontera: a k=3 aparecen {filas[2]['fallbacks']} fallbacks y a k=4, "
         f"{filas[3]['fallbacks']} — la base envejece entre envíos y el delta deja\n"
         f"  de emparejar, o sea que se ahorran llamadas COMPRANDO BYTES.\n"
@@ -217,6 +312,7 @@ def main(ticks: int = 40) -> int:
         "cociente_llamadas": round(cociente, 4),
         "fallbacks_en_la_propuesta": propuesta["fallbacks"],
         "acuse_coherente": all(_cuadra(f) for f in filas),
+        "cadencias_que_el_motor_reparte_distinto": discrepan,
         "puertas": PUERTAS,
         "filas": filas,
     }))

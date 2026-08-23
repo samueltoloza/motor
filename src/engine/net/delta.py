@@ -58,19 +58,37 @@ from engine.net.wire import WireSchema
 #: desconecte hace crecer esto sin fin.
 MAX_PENDING = 80
 
-#: **Techo del tramo de la tabla inversa, en veces el número de filas de la base.**
+#: **Techo de la tabla inversa, en OCTETOS.** Por encima se cae al
+#: emparejamiento por ordenación, que es el **oráculo declarado** de este camino:
+#: mismos bytes, `n log n`, memoria del tamaño de la base.
 #:
-#: La tabla densa `NetId → fila` solo compensa si los `NetId` de la base están
-#: juntos. Cuando no lo están —una partida larga en la que casi todo lo visto ya
-#: murió— la tabla paga memoria por el hueco: medido, **8,00 MB por codificador**
-#: con 600 entidades vivas y un millón vistas, o sea **13.340 B por entidad viva**.
+#: Lo que acota es memoria, así que el techo va en memoria. La primera versión de
+#: este arreglo lo puso como un **cociente** —«el tramo no puede pasar de 8 veces
+#: las filas»— con la justificación de que «en el producto el tramo es ~1,0× las
+#: filas porque las entidades de un cliente se emiten juntas». **Las dos cosas
+#: eran falsas y la revisión adversarial las midió:**
 #:
-#: Por encima de este factor se cae al emparejamiento por ordenación, que es el
-#: **oráculo declarado** de este camino: mismos bytes, `n log n`, memoria del
-#: tamaño de la base. `8` deja la tabla acotada en ~38 KB con la base normativa
-#: de 600 filas y no toca el régimen del producto, donde el tramo es ~1,0× las
-#: filas porque las entidades de un cliente se emiten juntas.
-MAX_TRAMO_POR_FILA = 8
+#: - El tramo real de un cliente de la colonia es **32,6× las filas** (p05 30,4,
+#:   p95 55,4 sobre 1.500 bases). Nada correlaciona el `NetId` con la posición:
+#:   un cliente ve ~610 de 20.000 entidades **repartidas por todo el mundo**, así
+#:   que su tramo es prácticamente el rango entero de `NetId`.
+#: - Con el techo por cociente, el **100 %** de las bases del producto caía al
+#:   oráculo —confirmado desde dentro del codificador en `m53` (500 de 500) y
+#:   `m57` (3.160 de 3.160)—, o sea que aquel arreglo **apagaba la tabla densa de
+#:   la Fase 16 para todos los clientes** sin decirlo.
+#: - Y el cociente no predice el intercambio: medido de factor 1 a 32, el coste
+#:   relativo se queda plano en **1,02–1,03**. Lo que manda es `n`.
+#:
+#: El número, derivado y no inventado: a escala normativa la tabla mide
+#: **159.568–159.960 B** (el rango de `NetId` del mundo, 20.000 × 8 B), y el caso
+#: patológico que motivó el frente —600 vivas de un millón vistas— pide
+#: **8.000.000 B**. `524.288` deja **3,28× de margen** sobre el producto y acota
+#: un servidor de 50 clientes en 25 MB en vez de los 400 MB que el defecto
+#: permitía. Con el techo puesto, **0 % de las bases del producto cae al oráculo**.
+MAX_TABLE_BYTES = 524_288
+
+#: Octetos por entrada de la tabla. `int64` porque guarda índices de fila y −1.
+TABLE_ENTRY_BYTES = 8
 
 
 def removed_by_marking(base_net_ids: np.ndarray, base_row: np.ndarray) -> np.ndarray:
@@ -327,8 +345,8 @@ class DeltaEncoder:
         # serían 80 KB × 40 fotos × 50 clientes = 160 MB de tabla para consultar
         # cada entrada una vez.
         lo = int(base_ids.min())
-        tramo = int(base_ids.max()) - lo + 1
-        if tramo > MAX_TRAMO_POR_FILA * base_ids.size:
+        span = int(base_ids.max()) - lo + 1
+        if span * TABLE_ENTRY_BYTES > MAX_TABLE_BYTES:
             # **La base está desperdigada: la tabla no compensa.** Es el caso que
             # producía el defecto —tres entidades vivas repartidas por un millón
             # de `NetId`— y ahí una tabla densa es peor que ordenar en todo:
@@ -339,7 +357,7 @@ class DeltaEncoder:
             # que se comprueba la tabla. Caer en él cuesta `n log n` y no cambia
             # ni un octeto de la salida.
             return self._diff_ordenando(base, ids, columns, modified, base_tick)
-        table = self._inverse_table(tramo)
+        table = self._inverse_table(span)
         table[base_ids - lo] = np.arange(base_ids.size, dtype=np.int64)
         # **El extremo de abajo no lo guarda esta línea: lo guarda el tipo.**
         # `encode` fuerza `uint32`, así que `ids - lo` de un `NetId` menor que
@@ -352,9 +370,9 @@ class DeltaEncoder:
         # distinguirlo hoy**: se intentó, y el mutante que quita el guardia
         # explícito sobrevive a los tres criterios de U4. Lo que sí se ata es el
         # tipo, en `test_los_NetId_entran_como_uint32_y_eso_es_lo_que_protege`.
-        dentro = ids - lo < tramo
+        inside = ids - lo < span
         row = np.full(ids.size, -1, dtype=np.int64)
-        row[dentro] = table[ids[dentro] - lo]
+        row[inside] = table[ids[inside] - lo]
         # **Se limpia lo que se tocó, no la tabla entera.** Un `fill(-1)` sobre
         # el mayor NetId visto haría el coste proporcional a la historia de la
         # partida en vez de al tamaño de la base.
@@ -409,9 +427,9 @@ class DeltaEncoder:
         """El scratch de `NetId − min → fila`, a −1 y del tamaño que haga falta.
 
         Crece y no encoge, pero ahora **con techo**: el llamante solo pide un
-        tamaño cuando el tramo de la base cabe en `MAX_TRAMO_POR_FILA` veces su
-        número de filas, así que la tabla queda acotada por el tamaño del
-        conjunto vivo y no por la historia de la sesión. Preasignar en el
+        tamaño cuando la tabla cabe en `MAX_TABLE_BYTES`, así que queda acotada
+        por un presupuesto de memoria y no por la historia de la sesión. La cota
+        es dura —no «crece despacio»—: por encima se ordena. Preasignar en el
         constructor no vale —el codificador no sabe cuántas entidades habrá— y
         asignar por tick sería el patrón que la Constitución §5 prohíbe.
         """

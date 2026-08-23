@@ -40,3 +40,37 @@ Sin resolver esto, la promesa del nicho y el plan de rendimiento son incompatibl
 - **Divergencia dev/perf** (bugs que solo aparecen en un modo) → suite en ambos modos en CI; invariante de paridad semántica.
 - **El modo perf nunca se usa durante el desarrollo diario y sus regresiones pasan inadvertidas** → los benchmarks de presupuesto (Constitución §4) corren siempre en modo perf en CI.
 - **Slots opcionales en gameplay** complican la metaclase/decorador de componentes → los componentes ECS son datos columnares (no instancias), así que el problema queda confinado a los pocos objetos de orquestación de gameplay.
+
+## Enmienda 1 (Fase 18) — `OMP_WAIT_POLICY` es una excepción declarada al punto 3
+
+La Fase 18 fija `OMP_WAIT_POLICY=PASSIVE` en el entorno del proceso antes de
+cargar la biblioteca nativa (`engine/native/__init__.py`). **Eso es una política
+process-global y el punto 3 de esta decisión exige que toda política
+process-global sea opt-in.** La revisión adversarial lo señaló, y aquí se declara
+en vez de dejarlo en un comentario del módulo.
+
+**Por qué se acepta la excepción.** El runtime de OpenMP lee la variable *al
+inicializarse*, y se inicializa al cargar la `.dll` — mucho antes de que exista
+ningún `Engine(...)`. Un opt-in que llegue después no puede aplicarla: la
+alternativa real no es «opt-in contra por omisión», es «esta política o ninguna».
+Y lo que cuesta ninguna está medido: el frame de la colonia va **×1,2897
+[1,2497..1,3888]** más lento con la espera activa, 4 de 4 pares, contra un control
+nulo de ×1,0421.
+
+**Lo que la excepción conserva del espíritu del punto 3:**
+
+- Se usa `setdefault`: **una política puesta por el anfitrión manda**. El motor no
+  pisa lo que el proceso ya decidió.
+- Solo se toca cuando el motor **carga su propia biblioteca nativa**. Un anfitrión
+  que nunca construye física nativa no ve la variable cambiada.
+- El valor está en `WAIT_POLICY`, público y legible, y `reason()` lo publica.
+
+**Lo que la excepción NO cubre, y queda como riesgo declarado:** un anfitrión que
+no fijó la variable y que cargue *después* otro runtime de OpenMP —scipy,
+scikit-learn, un plugin nativo— se lo encontrará en `PASSIVE` porque el motor se
+lo cambió. Verificado que en el entorno de este proyecto numpy **no** carga
+runtime de OpenMP por su cuenta, así que hoy no hay colisión; pero eso es una
+propiedad del entorno, no del diseño. **Si el motor se distribuye como biblioteca
+embebida, esta excepción hay que revisitarla**, y la revisión adversarial de la
+Fase 18 dejó escrita la alternativa: atarla a `Engine(owns_process=True)` y, en
+modo huésped, leerla y publicarla sin tocarla.

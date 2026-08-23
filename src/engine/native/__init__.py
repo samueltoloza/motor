@@ -64,10 +64,10 @@ def expected_path() -> Path:
 #:
 #: Se respeta un valor puesto desde fuera: los bancos necesitan medir el brazo
 #: contrario, y un motor que pisa la variable del que mide no se puede medir.
-POLITICA_DE_ESPERA = "PASSIVE"
+WAIT_POLICY = "PASSIVE"
 
 
-def _politica_de_espera() -> None:
+def _set_wait_policy() -> None:
     """Fija `OMP_WAIT_POLICY` **antes** de que se cargue la biblioteca.
 
     El runtime de OpenMP lee la variable **al inicializarse**, y se inicializa
@@ -75,7 +75,7 @@ def _politica_de_espera() -> None:
     alternar, que es también la razón por la que este frente se mide entre
     procesos y no pareado intra-proceso (excepción declarada a la §4.2).
     """
-    os.environ.setdefault("OMP_WAIT_POLICY", POLITICA_DE_ESPERA)
+    os.environ.setdefault("OMP_WAIT_POLICY", WAIT_POLICY)
 
 
 def _cargar() -> None:
@@ -95,7 +95,7 @@ def _cargar() -> None:
             ),
         )
         return
-    _politica_de_espera()
+    _set_wait_policy()
     try:
         lib = ctypes.CDLL(str(path))
     except OSError as exc:

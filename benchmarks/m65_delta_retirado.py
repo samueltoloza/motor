@@ -95,8 +95,9 @@ def main(rondas: int = RONDAS_MINIMAS) -> int:
     m61 = _m61()
     if rondas % 2:
         rondas += 1
+    # El mundo se pasa entero a `_escena`; aquí no se desempaqueta porque
+    # ninguna de sus seis piezas se usa por separado en este banco.
     mundo = m61._mundo(13)
-    rng, xz, grid, clientes, columnas, modified = mundo
     desactivado = [DeltaEncoder(m61.ESQUEMA) for _ in range(m61.CLIENTES)]
     esquema = m61.ESQUEMA
 

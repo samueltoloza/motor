@@ -6,6 +6,8 @@ de recuperación, el plazo de desconexión, el orden de las fases— y que el
 informe separe las partidas que C4 va a juzgar.
 """
 
+import itertools
+
 import numpy as np
 import pytest
 
@@ -292,7 +294,7 @@ class TestCadencia:
     disjuntos. Reducirlas no se había probado.
     """
 
-    def _clientes(self, link, srv, cuantos: int):
+    def _clientes(self, link, srv, cuantos: int, prefijo: str = "c"):
         conns = []
         for i in range(cuantos):
             recibidos: list[bytes] = []
@@ -304,7 +306,7 @@ class TestCadencia:
                 if cabecera.connection_id and not c.connection_id:
                     c.connection_id = cabecera.connection_id
 
-            nombre = f"c{i}"
+            nombre = f"{prefijo}{i}"
             link.bind(nombre, entra)
             entrar_en_sesion(link, srv, conn, nombre, tick=srv.tick)
             conns.append((nombre, conn, recibidos))
@@ -339,7 +341,7 @@ class TestCadencia:
         # cero atenciones y otros con veinte, y el total seguiría cuadrando.
         assert len(served) == 8, f"atendidos {len(served)} de 8"
         for nombre, ticks in served.items():
-            huecos = [b - a for a, b in zip(ticks, ticks[1:], strict=False)]
+            huecos = [b - a for a, b in itertools.pairwise(ticks)]
             assert all(h <= 2 for h in huecos), f"{nombre}: huecos {huecos}"
 
     def test_las_ranuras_se_reparten_y_no_se_apelotonan(self) -> None:
@@ -379,6 +381,93 @@ class TestCadencia:
         self._clientes(link, srv, 4)
         rep = srv.step_once()
         assert rep.served == 4 and rep.deferred == 0
+
+    def test_los_saludos_SIN_CONFIRMAR_no_consumen_ranura(self) -> None:
+        """El defecto con filo que la revision adversarial midio.
+
+        La ranura se asignaba al **abrir** la sesion, antes de que probase
+        retorno de ruta. La puerta que separa 13.485,6x de amplificacion de 1x no
+        protegia el contador: un saludo de 26 B con direccion falsificada no saca
+        estado, pero **movia la fase de todo el que entrase despues**.
+
+        Medido antes del arreglo: con `k-1` saludos fantasma por alta legitima,
+        los 20 clientes confirmados caian en la **misma** ranura --pico 20 contra
+        un ideal de 5-- y la cadencia pasaba de repartir a multiplicar el pico.
+        """
+        _, link, srv = _servidor(cadence=2, state_for=lambda s, t: b"x" * 8)
+        for i in range(8):
+            # Un fantasma por cada alta legitima: saluda y nunca vuelve.
+            fantasma = Connection()
+            for d in fantasma.send(b"hola"):
+                link.send(f"z{i}", srv.address, d, tick=srv.tick)
+            link.pump(srv.tick)
+            self._clientes(link, srv, 1, prefijo=f"c{i}_")
+
+        confirmados = [s for s in srv._by_id.values() if s.confirmed]
+        assert len(confirmados) == 8
+        reparto = sorted(s.slot for s in confirmados)
+        assert reparto == [0, 0, 0, 0, 1, 1, 1, 1], f"ranuras {reparto}"
+
+    def test_el_reparto_no_deriva_con_altas_y_bajas(self) -> None:
+        """Un contador que solo sube es un paseo aleatorio sin fuerza restauradora.
+
+        Medido antes del arreglo: 50 clientes y 500 bajas/altas dejaban el
+        reparto en 34/16 --pico 1,36x el ideal-- y empeora con la duracion de la
+        partida. La ranura menos poblada lo devuelve al equilibrio en cada alta.
+        """
+        _, link, srv = _servidor(cadence=4, state_for=lambda s, t: b"x" * 8)
+        self._clientes(link, srv, 12)
+        for vuelta in range(20):
+            # Se va uno y entra otro, cien veces: el caso del servidor real.
+            victima = next(iter(srv._by_id.values()))
+            srv._forget_session(victima)
+            self._clientes(link, srv, 1, prefijo=f"v{vuelta}_")
+
+        censo = [0, 0, 0, 0]
+        for s in srv._by_id.values():
+            if s.confirmed:
+                censo[s.slot] += 1
+        assert max(censo) - min(censo) <= 1, f"reparto derivado: {censo}"
+
+    def test_la_cadencia_ahorra_LLAMADAS_y_no_solo_envios(self) -> None:
+        """El frente entero, y lo que su contador dice vigilar.
+
+        `served` esta documentado como «llamadas a `_state_for` en este tick» y el
+        salto va **antes** de producir porque el 69,6 % del coste de la red es la
+        llamada. La revision midio que el mutante que mueve el salto detras de
+        `_state_for` **sobrevivia a los cinco tests**: `served` seguia diciendo 40
+        mientras el motor hacia 80 llamadas y no ahorraba ni una.
+
+        Por eso aqui se cuentan las invocaciones **reales** del `state_for` del
+        arnes, no lo que el informe declara.
+        """
+        llamadas = []
+
+        def state_for(sesion, tick):
+            llamadas.append(tick)
+            return b"x" * 8
+
+        _, link, srv = _servidor(cadence=2, state_for=state_for)
+        self._clientes(link, srv, 8)
+        llamadas.clear()
+
+        servidos = sum(srv.step_once().served for _ in range(10))
+        assert servidos == 40
+        assert len(llamadas) == servidos, (
+            f"el informe dice {servidos} llamadas y el motor hizo "
+            f"{len(llamadas)}: la cadencia no esta ahorrando la LLAMADA"
+        )
+
+    def test_una_cadencia_que_pasa_del_plazo_de_silencio_lanza(self) -> None:
+        """`cadence >= timeout_ticks` desconecta al cliente antes de su primera foto.
+
+        Medido: con `timeout_ticks = 100`, k=150 mata la sesion en el tick 102 --el
+        cliente nunca recibe nada que acusar, asi que calla, y el servidor lo lee
+        como silencio--. Es una configuracion que no puede funcionar, y el sitio
+        de decirlo es el constructor.
+        """
+        with pytest.raises(ValueError, match="cadence"):
+            _servidor(cadence=100, timeout_ticks=100)
 
     @pytest.mark.parametrize("mala", [0, -1, -7])
     def test_una_cadencia_imposible_lanza_y_no_se_recorta(self, mala: int) -> None:

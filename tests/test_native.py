@@ -370,52 +370,90 @@ class TestDeterminismo:
         Se pregunta el número a la biblioteca en vez de copiarlo: dos fuentes
         para la misma constante es un sitio donde el pool se queda corto.
         """
-        from engine.native.colision import NativeCollision, carriles
+        from engine.native.colision import NativeCollision, lanes
 
-        c = carriles()
+        c = lanes()
         assert c >= 1
         for hilos in (1, 2, 4, 8):
             k = NativeCollision(capacity=100, cells_x=8, cells_z=8, hilos=hilos)
-            assert k.carriles == c
+            assert k.lanes == c
             assert k._acc_pool.size == 100 * c * 2, (
                 f"con {hilos} hilos el pool mide {k._acc_pool.size}, "
                 f"no {100 * c * 2}: ha vuelto a seguir al reparto"
             )
 
-    def test_la_politica_de_espera_se_fija_antes_de_cargar(self) -> None:
+    def test_la_politica_de_espera_se_fija_ANTES_de_cargar(self) -> None:
         """U0: `OMP_WAIT_POLICY=PASSIVE`, y **antes** de cargar la biblioteca.
 
         El runtime de OpenMP lee la variable al inicializarse, y se inicializa
-        con la `.dll`: ponerla después no hace nada, y no hacer nada aquí es
+        con la `.dll`: ponerla despues no hace nada, y no hacer nada aqui es
         silencioso. Con la espera activa los hilos que llegan pronto a la barrera
         queman CPU girando; medido en la Fase 18, el frame de la colonia va
-        **×1,2897 [1,2497..1,3888]** más lento, 4 de 4 pares, contra un control
-        nulo de **×1,0421**.
+        **x1,2897 [1,2497..1,3888]** mas lento, 4 de 4 pares, contra un control
+        nulo de **x1,0421**.
+
+        **Este test comprueba el ORDEN, no el valor**, y la diferencia no es
+        academica: la revision adversarial movio `_politica_de_espera()` detras
+        de `ctypes.CDLL` --lo que tira el 33 % del frame-- y la version anterior
+        de este test, que solo miraba el valor final, **pasaba en verde**. Se
+        espia la carga: cuando `CDLL` es invocada, la variable ya tiene que
+        estar puesta.
+
+        Y no lee el entorno ambiente: lo fija el. La version anterior afirmaba
+        `os.environ[...] == "PASSIVE"` a secas, asi que **fallaba cuando alguien
+        medía el brazo contrario** --que es lo que el test de al lado declara
+        legitimo--. Dos tests del mismo fichero con contratos incompatibles.
         """
+        import ctypes as _ctypes
         import os
 
-        from engine.native import POLITICA_DE_ESPERA, library
+        import engine.native as nativo
 
-        assert POLITICA_DE_ESPERA == "PASSIVE"
-        assert library() is not None, "sin biblioteca no hay nada que medir"
-        assert os.environ.get("OMP_WAIT_POLICY") == POLITICA_DE_ESPERA
+        previo = os.environ.pop("OMP_WAIT_POLICY", None)
+        original = _ctypes.CDLL
+        visto = []
+
+        def espia(*args, **kwargs):
+            visto.append(os.environ.get("OMP_WAIT_POLICY"))
+            return original(*args, **kwargs)
+
+        try:
+            nativo.reset_native()
+            _ctypes.CDLL = espia
+            lib = nativo.library()
+        finally:
+            _ctypes.CDLL = original
+            nativo.reset_native()
+            if previo is None:
+                os.environ.pop("OMP_WAIT_POLICY", None)
+            else:
+                os.environ["OMP_WAIT_POLICY"] = previo
+            nativo.library()  # deja el estado como estaba para el resto
+
+        assert nativo.WAIT_POLICY == "PASSIVE"
+        if lib is None:
+            pytest.skip("sin biblioteca nativa: no hay carga que espiar")
+        assert visto == [nativo.WAIT_POLICY], (
+            f"al cargar la .dll la politica valia {visto}: se fija DESPUES, y "
+            "entonces el runtime de OpenMP ya no la lee"
+        )
 
     def test_la_politica_puesta_desde_fuera_manda(self) -> None:
         """Un motor que pisa la variable del que mide no se puede medir.
 
-        El banco de U0 necesita correr el brazo contrario —espera activa— para
-        que el número tenga un denominador. Si el motor la sobrescribiera, ese
-        brazo mediría lo mismo que el otro y el cociente saldría 1,00 sin que
-        nadie supiera por qué.
+        El banco de U0 necesita correr el brazo contrario --espera activa-- para
+        que el numero tenga un denominador. Si el motor la sobrescribiera, ese
+        brazo mediria lo mismo que el otro y el cociente saldria 1,00 sin que
+        nadie supiera por que.
         """
         import os
 
-        from engine.native import _politica_de_espera
+        from engine.native import _set_wait_policy
 
         previo = os.environ.get("OMP_WAIT_POLICY")
         os.environ["OMP_WAIT_POLICY"] = "ACTIVE"
         try:
-            _politica_de_espera()
+            _set_wait_policy()
             assert os.environ["OMP_WAIT_POLICY"] == "ACTIVE"
         finally:
             if previo is None:
@@ -423,21 +461,91 @@ class TestDeterminismo:
             else:
                 os.environ["OMP_WAIT_POLICY"] = previo
 
-    def test_el_kernel_escalar_sigue_vivo(self) -> None:
-        """`colision_resolver` **dejó de estar en el camino del motor**: antes lo
-        elegía `hilos=1` y ahora todo pasa por el multihilo, porque desviar un
-        hilo al escalar era tener dos matemáticas distintas para el mismo juego.
+    def test_el_kernel_escalar_SE_EJECUTA_y_da_la_misma_fisica(self) -> None:
+        """`colision_resolver` dejo de estar en el camino del motor: antes lo
+        elegia `hilos=1` y ahora todo pasa por el multihilo, porque desviar un
+        hilo al escalar era tener **dos matematicas distintas para el mismo
+        juego**.
 
-        Sigue exportado y sigue siendo la implementación de referencia de C3, que
-        se compara con tolerancia y no bit a bit. Este test existe para que no se
-        convierta en código muerto sin que nadie lo diga.
+        Sigue exportado porque `benchmarks/s19_techo_nativo.py` lo usa con su
+        propio binding, y sigue siendo una implementacion independiente contra la
+        que contrastar el kernel paralelo.
+
+        **La version anterior de este test era `hasattr(lib, "colision_resolver")`
+        y no valia nada**: la revision adversarial le puso un `return;` como
+        primer statement del kernel escalar y el test paso en verde, junto con la
+        bateria entera. Un simbolo exportado que nadie ejecuta es codigo muerto
+        con un test de coartada. Este lo **ejecuta** y compara.
+
+        La comparacion es con tolerancia y no bit a bit, y eso es correcto por
+        construccion: el escalar suma todas las contribuciones en un acumulador
+        en orden de fila, y el paralelo las reparte en `LANES` carriles. Son dos
+        agrupaciones distintas de la misma suma en float32, que no es asociativa.
+        Lo que tiene que coincidir son los CONTADORES --que son enteros-- y las
+        posiciones dentro de la tolerancia de C3.
         """
+        import ctypes
+
         from engine.native import library
+        from engine.native.colision import NativeCollision, _Stats
 
         lib = library()
         assert lib is not None
-        assert hasattr(lib, "colision_resolver")
-        assert hasattr(lib, "colision_carriles")
+
+        n = 2_000
+        celda = 2 * RADIO
+        lado_celdas = max(int((2 * (LADO + 10)) / celda), 1)
+        mundo = _mundo(n, nativo=True)
+        origen = mundo._grid.origin
+
+        # Brazo paralelo: el camino del motor, tal cual.
+        pos_mt = _escena(n)
+        paralelo = NativeCollision(capacity=n, cells_x=lado_celdas, cells_z=lado_celdas)
+        st_mt = paralelo.resolver(
+            pos_mt, origin=origen, cell_size=celda, diametro=2 * RADIO, pasadas=PASADAS
+        )
+
+        # Brazo escalar: se llama al simbolo a mano, porque el envoltorio ya no
+        # lo usa. Es la unica forma de comprobar que sigue calculando algo.
+        pos_esc = _escena(n)
+        aparato = NativeCollision(capacity=n, cells_x=lado_celdas, cells_z=lado_celdas)
+        acc = np.zeros(2 * n, dtype=np.float32)
+        st = _Stats()
+        ptr = aparato._ptr
+        lib.colision_resolver(
+            ptr(pos_esc[:, 0]),
+            ptr(pos_esc[:, 2]),
+            ctypes.c_int32(pos_esc.strides[0] // pos_esc.itemsize),
+            ctypes.c_int32(n),
+            ctypes.c_float(origen[0]),
+            ctypes.c_float(origen[1]),
+            ctypes.c_float(celda),
+            ctypes.c_int32(lado_celdas),
+            ctypes.c_int32(lado_celdas),
+            ctypes.c_float(2 * RADIO),
+            ctypes.c_int32(PASADAS),
+            ptr(aparato._cursor, ctypes.c_int32),
+            ptr(aparato._start, ctypes.c_int32),
+            ptr(aparato._order, ctypes.c_int32),
+            ptr(aparato._cell_of, ctypes.c_int32),
+            ptr(acc),
+            ptr(acc[n:]),
+            ctypes.byref(st),
+        )
+
+        # Que HIZO algo: un kernel neutralizado deja los contadores a cero y las
+        # posiciones intactas, y eso es justo lo que el mutante producia.
+        assert int(st.candidatos) > 0, "el kernel escalar no miro ni un par"
+        assert int(st.resueltos) > 0, "el kernel escalar no resolvio nada"
+        assert not np.array_equal(pos_esc, _escena(n)), "no movio una sola entidad"
+
+        # Y que hizo LO MISMO: los contadores son enteros y tienen que coincidir.
+        assert int(st.candidatos) == int(st_mt["candidatos"])
+        assert int(st.resueltos) == int(st_mt["resueltos"])
+        desv = np.linalg.norm(pos_esc[:, ::2] - pos_mt[:, ::2], axis=1)
+        assert float(np.percentile(desv, 99)) <= 0.01 * RADIO, (
+            f"escalar contra paralelo: p99 {float(np.percentile(desv, 99)):.3e}"
+        )
 
 
 # --- C5: el fallback vive ----------------------------------------------------
@@ -746,11 +854,70 @@ class TestNearestNativo:
 
 
 @requiere_nativo
-class TestN3:
-    """**N3.** `hilos` sin cota y dos arrays de 64 en la pila.
+class TestRecorteDeHilos:
+    """El envoltorio recorta a los carriles, y lo dice.
 
-    `colision_resolver_mt` reserva `Stats por_hilo[64]` y `int32_t
-    hubo_hilo[64]` en la pila y `hilos` solo se validaba con `hilos < 1`.
+    El kernel paraleliza sobre `LANES` iteraciones, así que los hilos por encima
+    no reciben trabajo — y no son gratis: medido en la revisión adversarial,
+    pedir 32 hilos es **×1,60 más lento** que pedir 8 en escena densa (3,6004
+    contra 2,2498 ms) con la misma física. Antes se guardaba `hilos=32` tal cual
+    y el llamante se quedaba creyendo que los usaba.
+    """
+
+    def test_pedir_mas_hilos_que_carriles_se_recorta_y_queda_registrado(self) -> None:
+        from engine.native.colision import NativeCollision, lanes
+
+        carriles = lanes()
+        k = NativeCollision(capacity=100, cells_x=8, cells_z=8, hilos=carriles * 4)
+        assert k.hilos == carriles, "no recortó: el llamante cree que usa más"
+        assert k.hilos_pedidos == carriles * 4, (
+            "recortó en silencio: sin `hilos_pedidos` un informe no puede "
+            "publicar la diferencia entre lo pedido y lo usado"
+        )
+
+    def test_por_debajo_de_los_carriles_se_respeta_lo_pedido(self) -> None:
+        from engine.native.colision import NativeCollision, lanes
+
+        k = NativeCollision(capacity=100, cells_x=8, cells_z=8, hilos=2)
+        assert (k.hilos, k.hilos_pedidos) == (2, 2)
+        assert lanes() >= 2
+
+    def test_el_pool_se_dimensiona_a_los_CARRILES_y_no_a_los_hilos(self) -> None:
+        """El pool corto no revienta: **escribe fuera del montón**.
+
+        Si volviera a seguir al número de hilos, con `hilos=1` serían `n · 1 · 2`
+        floats y el kernel indexaría hasta `n · LANES · 2`. Es el mismo tipo de
+        defecto que N3, movido de la pila al montón.
+        """
+        from engine.native.colision import NativeCollision, lanes
+
+        n = 100
+        for hilos in (1, 2, lanes()):
+            k = NativeCollision(capacity=n, cells_x=8, cells_z=8, hilos=hilos)
+            assert k._acc_pool.size == n * lanes() * 2, (
+                f"con hilos={hilos} el pool tiene {k._acc_pool.size} floats y el "
+                f"kernel indexa hasta {n * lanes() * 2}"
+            )
+
+
+@requiere_nativo
+class TestN3:
+    """**N3.** `hilos` sin cota, y lo que queda de aquel defecto.
+
+    **El desbordamiento de pila que motivó N3 ya no existe.** Lo mató la Fase 18
+    sin proponérselo: los dos arrays pasaron de `[MAX_HILOS]` a `[LANES]`, así
+    que `hilos` no dimensiona nada en la pila. La revisión adversarial lo midió —
+    quitó el recorte del kernel y los dos tests de esta clase siguieron en verde:
+    **un guardián que no puede fallar**.
+
+    Lo que se conserva y sí puede fallar: el recorte protege ahora de pedirle al
+    sistema **mil hilos** para ocho carriles de trabajo, que es coste de recursos
+    y no corrupción; y el contrato del pool sigue siendo del llamante. El test de
+    abajo se reescribió contra eso.
+
+    El histórico, que explica por qué el recorte está en el kernel y no solo en
+    el envoltorio: `colision_resolver_mt` reservaba `Stats por_hilo[64]` y
+    `int32_t hubo_hilo[64]` en la pila y `hilos` solo se validaba con `hilos < 1`.
     Medido con n=400 sobre una máquina de 8 núcleos: de 1 a 64 los contadores
     salen constantes (candidatos=463, resueltos=392, pen=0,908195); con **65**
     `resueltos = −4545820873877094008`; con 80, `458384229924211`; con 128,
@@ -792,11 +959,10 @@ class TestN3:
 
         pos = self._escena()
         salidas = {}
-        # El pool se dimensiona para el MÁXIMO que se va a pedir. Ese contrato
-        # —`acc_pool` tiene `n · hilos · 2` floats— es del llamante y el kernel
-        # no puede comprobarlo; lo que sí es suyo, y era el defecto, son los dos
-        # arrays de pila de tamaño fijo. Montarlo al revés desborda el montón en
-        # vez de la pila, que es otro fallo y no el que este test persigue.
+        # El contrato del pool es del llamante: **`acc_pool` tiene `n · LANES ·
+        # 2` floats**, y ya no depende del número de hilos — ese fue el cambio de
+        # la Fase 18 y es lo que hace que el resultado no siga al reparto. Aquí se
+        # sobredimensiona para que el pool nunca sea la variable bajo prueba.
         pool = np.zeros(len(pos) * 200 * 2, dtype=np.float32)
         for hilos in (64, 200):
             k = NativeCollision(capacity=len(pos), cells_x=20, cells_z=20, hilos=4)
@@ -829,13 +995,17 @@ class TestN3:
                 ctypes.byref(st),
             )
             salidas[hilos] = (int(st.resueltos), int(st.candidatos), p)
-        # Se compara contra **64** y no contra 4: el recorte lleva los 200 a 64,
-        # y entre 4 y 64 hilos la reducción de Jacobi suma en distinto orden, así
-        # que las posiciones difieren por redondeo aunque los contadores no. Esa
-        # diferencia es legítima y compararla habría sido medir la partición de
-        # OpenMP en vez del defecto.
+        # Se compara contra **64** porque el recorte lleva los 200 a 64. Y desde
+        # la Fase 18 **también las posiciones tienen que coincidir**: la afirmación
+        # que había aquí —«entre 4 y 64 hilos la reducción suma en distinto orden,
+        # así que las posiciones difieren por redondeo»— era cierta antes y es
+        # falsa ahora. Medido en la revisión: `max|Δ| = 0` entre 1 y 64 hilos, en
+        # las 12 configuraciones probadas.
+        # `[:2]` y no la tupla entera: el tercer elemento es un array y `==`
+        # sobre él da un array, no un bool. Las posiciones se comparan abajo con
+        # `array_equal`, que es lo correcto.
         assert salidas[200][:2] == salidas[64][:2], (
-            f"con 200 hilos los contadores son {salidas[200][:2]} y con 64 {salidas[64][:2]}"
+            f"con 200 hilos sale {salidas[200][:2]} y con 64 {salidas[64][:2]}"
         )
         assert int(salidas[200][0]) >= 0, "un contador negativo es basura de pila"
         assert np.array_equal(salidas[200][2], salidas[64][2])

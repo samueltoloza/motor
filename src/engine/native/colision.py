@@ -44,8 +44,12 @@ from engine.native import library
 #: memoria y el hyperthreading no aporta ancho de banda.
 HILOS_POR_OMISION = 4
 
-#: Cota dura de hilos. **N3.** Es el tamaño de los dos arrays de estadísticas
-#: por hilo que `colision_resolver_mt` reserva en la PILA, y `hilos` solo se
+#: Cota dura de hilos. **N3.** *Era* el tamaño de los dos arrays de estadísticas
+#: por hilo que `colision_resolver_mt` reservaba en la PILA. Desde la Fase 18 esos
+#: arrays son de `LANES` y **ese desbordamiento ya no existe**; la cota que hoy
+#: significa algo es `lanes()`, contra la que el constructor recorta. Esto se
+#: conserva como validación de entrada del símbolo exportado, que sigue siendo
+#: llamable por ctypes desde fuera del motor. El histórico: `hilos` solo se
 #: validaba con `hilos < 1`. Medido con n=400: hasta 64 los contadores son
 #: constantes (candidatos=463, resueltos=392); con **65** salía
 #: `resueltos=-4545820873877094008`, con 80 `458384229924211`, y con 256 una
@@ -58,7 +62,7 @@ HILOS_POR_OMISION = 4
 MAX_THREADS = 64
 
 
-def carriles() -> int:
+def lanes() -> int:
     """Carriles de acumulación del kernel, **leídos de la biblioteca**.
 
     No es una copia de la constante de `colision.c`: la constante se pregunta.
@@ -72,7 +76,7 @@ def carriles() -> int:
     lib = library()
     if lib is None:  # pragma: no cover - lo cubre la guarda del llamante
         raise RuntimeError("no hay biblioteca nativa; usa el camino de numpy")
-    fn = lib.colision_carriles
+    fn = lib.collision_lanes
     fn.restype = ctypes.c_int32
     fn.argtypes = []
     return int(fn())
@@ -122,10 +126,11 @@ class NativeCollision:
         "_order",
         "_start",
         "capacity",
-        "carriles",
         "cells_x",
         "cells_z",
         "hilos",
+        "hilos_pedidos",
+        "lanes",
     )
 
     def __init__(
@@ -171,7 +176,21 @@ class NativeCollision:
         self.capacity = int(capacity)
         self.cells_x = int(cells_x)
         self.cells_z = int(cells_z)
-        self.hilos = int(hilos)
+        # **Recortado a los carriles, y dicho en vez de aceptado en silencio.**
+        # El kernel paraleliza sobre `LANES` iteraciones, así que los hilos por
+        # encima de ese número no reciben trabajo — y no salen gratis: medido en
+        # la revisión adversarial de la Fase 18, pedir 32 hilos es **×1,60 más
+        # lento** que pedir 8 en escena densa (3,6004 contra 2,2498 ms) con la
+        # misma física. Antes se guardaba `hilos=32` sin más y el llamante se
+        # quedaba creyendo que los usaba.
+        #
+        # Se recorta y no se rechaza porque `hilos` es una sugerencia de
+        # rendimiento, igual que hace el kernel con `MAX_HILOS`. Lo que se pidió
+        # queda en `hilos_pedidos` para que un informe pueda publicar la
+        # diferencia en vez de esconderla.
+        self.lanes = lanes()
+        self.hilos_pedidos = int(hilos)
+        self.hilos = min(int(hilos), self.lanes)
         n_celdas = self.cells_x * self.cells_z
         self._cursor = np.zeros(n_celdas, dtype=np.int32)
         self._start = np.zeros(n_celdas + 1, dtype=np.int32)
@@ -180,9 +199,10 @@ class NativeCollision:
         # n × CARRILES × 2 floats: el precio de no usar candados ni atómicos.
         # **Ya no sigue al número de hilos**, y por eso el resultado tampoco: con
         # 20.000 agentes son 1,28 MB con cualquier reparto, contra los 640 KB que
-        # costaba con cuatro hilos. El sobrecoste está medido en el informe.
-        self.carriles = carriles()
-        self._acc_pool = np.zeros(self.capacity * self.carriles * 2, dtype=np.float32)
+        # costaba con cuatro hilos. En tiempo, a escala
+        # normativa el sobrecoste **no se distingue del control nulo** (0,9784
+        # contra 1,0460); a n=100.000 sí, ×1,2153.
+        self._acc_pool = np.zeros(self.capacity * self.lanes * 2, dtype=np.float32)
 
     @staticmethod
     def _ptr(a, tipo=ctypes.c_float):
@@ -288,4 +308,4 @@ class NativeCollision:
         }
 
 
-__all__ = ["HILOS_POR_OMISION", "MAX_THREADS", "NativeCollision", "carriles"]
+__all__ = ["HILOS_POR_OMISION", "MAX_THREADS", "NativeCollision", "lanes"]

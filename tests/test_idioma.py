@@ -172,7 +172,23 @@ RAICES = {
 
 #: La deuda declarada, por fichero. **Puede encoger, nunca crecer.**
 DEUDA: dict[str, list[str]] = {
-    "src/engine/ai/slicing.py": ["vivos"],
+    # --- Lo que el arreglo del troceador destapó (Fase 18) -------------------
+    #
+    # `_palabras` desmenuzaba los identificadores TODO_EN_MAYÚSCULAS en letras
+    # sueltas, así que el trinquete era **ciego a todas las constantes del
+    # motor**. Lo destapó la propia Fase 18 metiendo `CARRILES` y
+    # `POLITICA_DE_ESPERA` sin que saltara nada; al arreglarlo aparecieron
+    # estas quince, que llevaban fases ahí.
+    #
+    # **No se renombran en esta fase**: son de otras, y tocar once módulos
+    # ajenos al frente para renombrar constantes sería el recorte al revés.
+    # Quedan declaradas como deuda, que es para lo que esta lista existe.
+
+                        "src/engine/native/__init__.py": ["_NOMBRES"],
+    "src/engine/render/__init__.py": ["VERTICES_PANTALLA_COMPLETA"],
+    "src/engine/render/fullscreen.py": ["VERTICES_PANTALLA_COMPLETA"],
+    "src/engine/render/raymarch/__init__.py": ["DISTANCIA_CAMARA"],
+            "src/engine/ai/slicing.py": ["vivos"],
     "src/engine/ai/utility.py": ["columna", "salida"],
     "src/engine/assets/formats.py": ["indices", "n_indices"],
     "src/engine/assets/gltf.py": ["crudo", "filas", "indices"],
@@ -193,15 +209,26 @@ DEUDA: dict[str, list[str]] = {
         "tabla",
     ],
     "src/engine/assets/reload.py": ["nombre"],
-    "src/engine/assets/server.py": ["_descartar_cocinado", "cambios", "firma", "ruta", "vivos"],
+    "src/engine/assets/server.py": [
+        "_SUFIJO_COCINADO",
+        "_descartar_cocinado",
+        "cambios",
+        "firma",
+        "ruta",
+        "vivos",
+    ],
     "src/engine/assets/skeleton.py": ["malla", "nodos"],
     "src/engine/audio/__init__.py": [
+        "AZIMUT_MAX",
+        "AZIMUT_MIN",
+        "BLOQUE",
         "azimut_de_bloque",
         "azimut_de_ganancias",
         "ganancias",
         "ganancias_lineales",
     ],
     "src/engine/audio/device.py": [
+        "BLOQUE",
         "_anillo",
         "_bloque",
         "anillo",
@@ -210,6 +237,7 @@ DEUDA: dict[str, list[str]] = {
         "salida",
     ],
     "src/engine/audio/mixer.py": [
+        "BLOQUE",
         "_bloque",
         "_bloques",
         "_ley",
@@ -232,6 +260,8 @@ DEUDA: dict[str, list[str]] = {
         "voz",
     ],
     "src/engine/audio/panning.py": [
+        "AZIMUT_MAX",
+        "AZIMUT_MIN",
         "azimut_de_bloque",
         "azimut_de_ganancias",
         "azimut_grados",
@@ -338,6 +368,8 @@ DEUDA: dict[str, list[str]] = {
     "src/engine/render/post.py": ["salida"],
     "src/engine/render/raymarch/acumulador.py": ["indice", "muestras"],
     "src/engine/render/raymarch/schwarzschild.py": [
+        "DISTANCIA_CAMARA",
+        "FOV_ESCALA",
         "alto_px",
         "ancho_px",
         "arriba_mundo",
@@ -401,7 +433,12 @@ DEUDA: dict[str, list[str]] = {
     ],
     "src/engine/text/__init__.py": ["Fuente", "fuente"],
     "src/engine/text/fuente.py": [
+        "ALTO_CAJA",
+        "ANCHO_CAJA",
+        "CELDA_Y0",
         "Fuente",
+        "_INDICE",
+        "_ORDEN",
         "_distancia_a_segmentos",
         "alto",
         "ancho",
@@ -430,11 +467,19 @@ DEUDA: dict[str, list[str]] = {
 
 
 def _palabras(identificador: str):
-    """Parte por `_` y por camelCase. `worldPos` → `world`, `pos`."""
+    """Parte por `_` y por camelCase. `worldPos` → `world`, `pos`.
+
+    **Un identificador TODO_EN_MAYUSCULAS no lleva camelCase**, y aplicarle la
+    regla lo desmenuza en letras sueltas: `PASADAS` salía `['p','a','s',…]` y no
+    casaba con ninguna raíz. Con eso el trinquete era **ciego a todas las
+    constantes del motor**, que son la mitad de los identificadores que la §5b
+    vigila. Lo destapó la Fase 18 metiendo `CARRILES` y `POLITICA_DE_ESPERA` en
+    `src/engine` sin que saltara nada.
+    """
+    if identificador.isupper():
+        return [t.lower() for t in re.split(r"[^A-Za-z]+", identificador) if t]
     con_guiones = re.sub(r"(?<!^)(?=[A-Z])", "_", identificador)
-    for trozo in re.split(r"[^A-Za-z]+", con_guiones):
-        if trozo:
-            yield trozo.lower()
+    return [t.lower() for t in re.split(r"[^A-Za-z]+", con_guiones) if t]
 
 
 def _castellanos(fuente: pathlib.Path) -> set[str]:

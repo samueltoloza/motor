@@ -229,6 +229,16 @@ class TickReport:
     #: Sesiones que este tick no tocaban por cadencia. **Se publica**: sin él no
     #: hay forma de distinguir «los aplacé» de «los perdí».
     deferred: int = 0
+    #: **La identidad que cuadra**, y no es la obvia:
+    #:
+    #:     served + deferred + unconfirmed == clients + dropped
+    #:
+    #: `clients` se toma **después** de `_drop_silent`, así que un tick con bajas
+    #: tiene sesiones contabilizadas en las tres primeras casillas que ya no están
+    #: en la cuarta. No hay ningún camino en que una sesión no sume en una de las
+    #: tres —comprobado con `_state_for` lanzando, con carga vacía y con sesión
+    #: recién abierta sin confirmar—, pero la suma solo cierra con `dropped`.
+    #:
     #: **Llamadas a `_state_for` en este tick.** No es `clients`, que son las
     #: sesiones vivas: es el número que el frente U8 ataca, porque el 69,6 % del
     #: coste de la red va por llamada y no por par cliente-entidad. Sin este
@@ -265,14 +275,14 @@ class Server:
         "_last_report",
         "_link",
         "_sessions",
+        "_slot_census",
         "_state_for",
         "_step",
         "ack_horizon",
         "address",
+        "cadence",
         "max_catchup",
         "max_send_failures",
-        "_next_slot",
-        "cadence",
         "max_sessions",
         "netids",
         "rejected_sessions",
@@ -322,12 +332,25 @@ class Server:
                 f"cadencia={cadence}: al menos 1. Es «1 de cada k ticks por "
                 "cliente», así que 1 es «a todos, todos los ticks»"
             )
+        # **Y no puede pasar del plazo de silencio.** Con `cadence >=
+        # timeout_ticks` el cliente no recibe nada que acusar antes de que el
+        # servidor lo lea como mudo: medido con `timeout_ticks = 100`, k=150 mata
+        # la sesión en el tick 102. Es una configuración que no puede funcionar,
+        # y el sitio de decirlo es aquí.
+        if int(cadence) >= self.timeout_ticks:
+            raise ValueError(
+                f"cadence={cadence} con timeout_ticks={self.timeout_ticks}: el "
+                "cliente se quedaría mudo antes de recibir su primera foto y el "
+                "servidor lo desconectaría por silencio"
+            )
         self.cadence = int(cadence)
         #: Ranura del próximo cliente. Reparte las fases para que los clientes no
         #: caigan todos en el mismo tick: con todos a fase 0 la cadencia no
         #: ahorraría trabajo, lo APELOTONARÍA en uno de cada `k` ticks y dejaría
         #: los otros vacíos. El pico es lo que mata un frame, no la media.
-        self._next_slot = 0
+        #: Cuántas sesiones **confirmadas** hay en cada ranura. La ranura nueva
+        #: es la menos poblada, y no un contador que avanza.
+        self._slot_census = [0] * self.cadence
         #: Total de fallos de producción o envío desde que arrancó.
         self.send_errors = 0
         #: Saludos que no consiguieron sesión, o desalojaron a una sin confirmar,
@@ -418,6 +441,8 @@ class Server:
         else:
             # **Retorno de ruta probado**: este datagrama trae el `connection_id`
             # que solo se mandó a la dirección de la sesión. Ver `_abrir`.
+            if not session.confirmed:
+                self._assign_slot(session)
             session.confirmed = True
         session.address = source  # puede cambiar de puerto; la sesión no
         session.last_seen = self.tick
@@ -625,8 +650,6 @@ class Server:
             self._forget_session(newest)
             self.rejected_sessions += 1
         session = Session(address=source, connection_id=secrets.randbits(64))
-        session.slot = self._next_slot % self.cadence
-        self._next_slot += 1
         session.connection.connection_id = session.connection_id
         self._sessions[source] = session
         self._by_id[session.connection_id] = session
@@ -783,8 +806,40 @@ class Server:
             self._forget_session(s)
         return len(gone)
 
+    def _assign_slot(self, session: Session) -> None:
+        """La ranura **menos poblada**, y solo al confirmar el retorno de ruta.
+
+        Las dos mitades son correcciones de la revisión adversarial, y las dos
+        tenían filo:
+
+        1. **Al confirmar, no al abrir.** La primera versión asignaba en
+           `_open_session`, antes de que la sesión probase retorno de ruta, así
+           que la puerta que para los 13.485,6× de amplificación **no protegía el
+           contador**. Medido: con `k−1` saludos de 26 B con dirección
+           falsificada por cada alta legítima, los 20 clientes caían en la misma
+           ranura —pico 20 contra un ideal de 5— y la cadencia dejaba de repartir
+           para pasar a **multiplicar el pico**, que es justo lo que el frente
+           quiere evitar. Y de paso el atacante fijaba la latencia de entrada de
+           quien se conectara.
+        2. **La menos poblada, no un contador monótono.** Con altas y bajas
+           normales, un contador que solo sube es un paseo aleatorio sin fuerza
+           restauradora: medido con 50 clientes y 500 bajas/altas, el reparto
+           derivaba a 34/16 —pico 1,36× el ideal— y empeora con la duración de la
+           partida.
+
+        Empatar por la ranura más baja es deliberado: mantiene el reparto
+        determinista, que es lo que hace reproducible una partida grabada.
+        """
+        session.slot = self._slot_census.index(min(self._slot_census))
+        self._slot_census[session.slot] += 1
+
     def _forget_session(self, session: Session) -> None:
         """Saca una sesión de los dos índices."""
+        # El censo de ranuras **se decrementa aquí**: sin esto, la ranura de un
+        # cliente que se fue seguiría contando como ocupada y el reparto se
+        # desequilibraría solo con el paso de la partida.
+        if session.confirmed and self._by_id.get(session.connection_id) is session:
+            self._slot_census[session.slot] -= 1
         self._by_id.pop(session.connection_id, None)
         # Solo si el índice por dirección sigue apuntando a ESTA sesión: otra
         # puede haberlo tomado, y borrarlo dejaría a la viva sin buscar.
