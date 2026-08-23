@@ -611,7 +611,40 @@ de defecto nuevas quedan en el informe, y la peor no es de código: **el trinque
 del idioma era ciego a todas las constantes del motor**, y lo destapó una falta
 mía.
 
-## Fase 19+ — Sin abrir
+## Fase 19 — Que el motor se pueda usar ✅ (cerrada 2026-08-23 · [informe](fase19-informe.md) · [diseño](design/fase19-v1.md))
+
+**La fase de acabado, y la primera sin panel de jueces**, con el motivo escrito en
+el diseño: el panel protege de riesgos de **diseño**, y aquí tres frentes eran
+mecánicos, uno era una decisión ya tomada, y el único con incertidumbre real
+—empaquetar wgpu y glfw— es un riesgo **empírico** que no reduce un panel de
+lectores, lo reduce intentarlo.
+
+**Lo que entrega es lo que separaba «biblioteca» de «aplicación»:** un `.exe` de
+**67,1 MB** que arranca en una máquina sin Python, con GPU, verificado **desde
+fuera del repositorio y con `PATH=""`**; y `games/plantilla`, el esqueleto del que
+copiar, **en un solo fichero**. Además, la UI deja de compilar en cuadrático
+(1.000 widgets, de **252,287 ms a 0,546** — ×462) y un `modified` desalineado deja
+de corromper al cliente en silencio (**del 25,7 % permanente a cero**).
+
+**Y la quinta pieza salió mal, que es el resultado que manda.** U5 cerró 24
+entradas de deuda por declaración para cortar un bucle real —tres fases seguidas de
+instrumento, con la lista creciendo más rápido de lo que se cerraba—. Su propia
+revisión adversarial demostró que **la entrada 13 escondía dos corruptores de
+estado**: `WireSchema.pack` no valida rango antes de `astype(int16)` —400 m pasan a
+−255,36 con el esquema exacto de la colonia— y `Server.advance` no guarda contra
+NaN, así que un solo `advance(nan)` congela el servidor para siempre. Cerrar sin
+medir era defendible mientras el riesgo fuera desconocido; **dejó de serlo en
+cuanto alguien miró, y nadie había mirado en seis fases.** Las dos están hoy con su
+número y su entrada propia.
+
+**La lección de método, nueva en esta forma:** los tres bloqueantes de código eran
+**correcciones mías que introducían un defecto nuevo** — no descuidos, sino arreglos
+que atacan el defecto real y fallan por el otro lado. El más caro: mi detector del
+marcado era simétrico y confundía *marcar de más* —que es legal y es lo que la
+colonia hace— con *marcado roto*, así que habría apagado el subsistema 56 en
+producción con **cero entidades mal en el cliente**.
+
+## Fase 20+ — Sin abrir
 
 Lo que la deuda acumulada pide, por orden de peso. **La Fase 18 cerró tres de los
 puntos de la lista anterior y dejó dos a medias**, así que el orden cambia otra

@@ -1,13 +1,13 @@
 # Estado del motor — informe transversal
 
-**Fecha:** 2026-08-23 · **Fases 0–18 cerradas** · **1.646 tests** con `--hardware`
+**Fecha:** 2026-08-23 · **Fases 0–19 cerradas** · **1.668 tests** con `--hardware`
 
 Este documento reúne, en un solo sitio, **qué hay implementado y qué mide cada
 pieza**. No sustituye a los informes de fase: cada número de aquí sale de uno de
 ellos y enlaza a él. Lo que añade es la vista de conjunto — qué se optimizó, con
 qué factor, y qué sigue sin cerrarse.
 
-**Máquina de referencia, la misma en las diecinueve fases:** Intel Core i7-1065G7 (Ice
+**Máquina de referencia, la misma en las veinte fases:** Intel Core i7-1065G7 (Ice
 Lake, 4c/8t) · 16 GB · Intel Iris Plus (iGPU) · Windows 10 · CPython 3.14.6
 (MSVC, GIL) · numpy 2.5.1 · wgpu-py 0.31.1 · glfw 2.10.2.
 
