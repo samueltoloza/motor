@@ -246,8 +246,7 @@ def _el_motor_reparte_igual(ticks: int) -> int:
         atendidos = sum(srv.step_once().served for _ in range(ticks))
         esperados = m64_CLIENTES_DEL_PUENTE * ticks // k
         if atendidos != esperados:
-            print(f"  el motor con cadencia {k}: {atendidos} llamadas, "
-                  f"esperadas {esperados}")
+            print(f"  el motor con cadencia {k}: {atendidos} llamadas, esperadas {esperados}")
             discrepan += 1
     return discrepan
 
@@ -281,14 +280,18 @@ def main(ticks: int = 40) -> int:
     )
 
     print(f"\n  {m61.CLIENTES} clientes · {ticks} ticks · base fresca por cliente\n")
-    print(f"  {'k':>3} {'llam/tick':>10} {'ms/tick':>9} {'B/tick':>12} {'MB/s':>7} "
-          f"{'C10':>6} {'deltas':>8} {'fallb':>7}")
+    print(
+        f"  {'k':>3} {'llam/tick':>10} {'ms/tick':>9} {'B/tick':>12} {'MB/s':>7} "
+        f"{'C10':>6} {'deltas':>8} {'fallb':>7}"
+    )
     for f in filas:
         casan = _cuadra(f)
-        print(f"  {f['k']:>3} {f['llamadas_por_tick']:>10.1f} {f['ms_por_tick']:>9.3f} "
-              f"{f['bytes_por_tick']:>12,} {f['mb_s']:>7.2f} "
-              f"{'CABE' if f['cabe_en_c10'] else 'NO':>6} {f['deltas']:>8,} "
-              f"{f['fallbacks']:>7,}{'' if casan else '  <- ACUSE ROTO'}")
+        print(
+            f"  {f['k']:>3} {f['llamadas_por_tick']:>10.1f} {f['ms_por_tick']:>9.3f} "
+            f"{f['bytes_por_tick']:>12,} {f['mb_s']:>7.2f} "
+            f"{'CABE' if f['cabe_en_c10'] else 'NO':>6} {f['deltas']:>8,} "
+            f"{f['fallbacks']:>7,}{'' if casan else '  <- ACUSE ROTO'}"
+        )
 
     print(
         f"\n  cadencia {CADENCIA_PROPUESTA}: llamadas ×{cociente:.3f} "
@@ -305,17 +308,21 @@ def main(ticks: int = 40) -> int:
         f"producto, y por eso el motor\n  trae cadencia 1 por omisión.\n"
         f"\n  {estado}\n"
     )
-    print(json.dumps({
-        "banco": "m64_cadencia",
-        "estado": estado,
-        "cadencia_propuesta": CADENCIA_PROPUESTA,
-        "cociente_llamadas": round(cociente, 4),
-        "fallbacks_en_la_propuesta": propuesta["fallbacks"],
-        "acuse_coherente": all(_cuadra(f) for f in filas),
-        "cadencias_que_el_motor_reparte_distinto": discrepan,
-        "puertas": PUERTAS,
-        "filas": filas,
-    }))
+    print(
+        json.dumps(
+            {
+                "banco": "m64_cadencia",
+                "estado": estado,
+                "cadencia_propuesta": CADENCIA_PROPUESTA,
+                "cociente_llamadas": round(cociente, 4),
+                "fallbacks_en_la_propuesta": propuesta["fallbacks"],
+                "acuse_coherente": all(_cuadra(f) for f in filas),
+                "cadencias_que_el_motor_reparte_distinto": discrepan,
+                "puertas": PUERTAS,
+                "filas": filas,
+            }
+        )
+    )
     return 0 if estado == ESTADO_APROBADO else 1
 
 

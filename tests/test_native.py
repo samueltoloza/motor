@@ -358,8 +358,7 @@ class TestDeterminismo:
         for hilos in (2, 4, 8):
             otro = self._denso(semilla, hilos)
             assert np.array_equal(otro, ref), (
-                f"semilla {semilla}, {hilos} hilos: máx "
-                f"{float(np.abs(otro - ref).max()):.3e}"
+                f"semilla {semilla}, {hilos} hilos: máx {float(np.abs(otro - ref).max()):.3e}"
             )
 
     def test_el_pool_lo_dimensionan_los_CARRILES_y_no_los_hilos(self) -> None:

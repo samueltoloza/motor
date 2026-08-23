@@ -594,9 +594,9 @@ class TestU4TablaInversa:
         """
         rng = np.random.default_rng(19)
         vivas = 600
-        ids = np.sort(
-            rng.choice(np.arange(1, 1_000_000), size=vivas, replace=False)
-        ).astype(np.uint32)
+        ids = np.sort(rng.choice(np.arange(1, 1_000_000), size=vivas, replace=False)).astype(
+            np.uint32
+        )
         cols_a = _columnas(vivas, rng)
         cols_b = _columnas(vivas, rng)
 
@@ -641,9 +641,7 @@ class TestU4TablaInversa:
         # suelo de 1.024 entradas.
         rng = np.random.default_rng(23)
         vivas = 610
-        ids = np.sort(
-            rng.choice(np.arange(1, mundo), size=vivas, replace=False)
-        ).astype(np.uint32)
+        ids = np.sort(rng.choice(np.arange(1, mundo), size=vivas, replace=False)).astype(np.uint32)
         enc = DeltaEncoder(ESQUEMA)
         enc.encode(ids, _columnas(vivas, rng), tick=0)
         enc.encode(ids, _columnas(vivas, rng), tick=1, acked_tick=0)
@@ -659,9 +657,7 @@ class TestU4TablaInversa:
         """
         rng = np.random.default_rng(11)
         n = 200
-        ids = np.sort(
-            rng.choice(np.arange(1, 100_000), size=n, replace=False)
-        ).astype(np.uint32)
+        ids = np.sort(rng.choice(np.arange(1, 100_000), size=n, replace=False)).astype(np.uint32)
         cols = _columnas(n, rng)
         cols2 = dict(cols)
         cols2["fatiga"] = cols["fatiga"] + np.float16(0.5)
@@ -700,17 +696,13 @@ class TestU4TablaInversa:
         base = np.arange(10_000, 12_000, dtype=np.uint32)
         cols_base = _columnas(base.size, rng)
         con_intruso = np.concatenate([np.array([9_999], dtype=np.uint32), base])
-        cols_dos = {
-            nombre: np.concatenate([col[-1:], col]) for nombre, col in cols_base.items()
-        }
+        cols_dos = {nombre: np.concatenate([col[-1:], col]) for nombre, col in cols_base.items()}
 
         salidas = []
         for modo in ("table", "sort"):
             enc = DeltaEncoder(ESQUEMA, pairing=modo)
             enc.encode(base, cols_base, tick=0)
-            salidas.append(
-                bytes(enc.encode(con_intruso, cols_dos, tick=1, acked_tick=0))
-            )
+            salidas.append(bytes(enc.encode(con_intruso, cols_dos, tick=1, acked_tick=0)))
         assert salidas[0] == salidas[1], (
             "la tabla y el oraculo discrepan con un `NetId` bajo el tramo: el "
             "indice negativo ha emparejado contra otra fila"

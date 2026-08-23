@@ -188,16 +188,20 @@ def main(rondas: int = RONDAS_MINIMAS) -> int:
             f"llamada y por cliente.\n"
         )
     print(f"  {estado}\n")
-    print(json.dumps({
-        "banco": "m65_delta_retirado",
-        "estado": estado,
-        "clientes_con_bytes_distintos": distintos,
-        "cociente_p50": round(p50, 4),
-        "ic90": [round(ic[0], 4), round(ic[1], 4)],
-        "control_nulo_p50": round(p50_nulo, 4),
-        "rondas": rondas,
-        "puertas": PUERTAS,
-    }))
+    print(
+        json.dumps(
+            {
+                "banco": "m65_delta_retirado",
+                "estado": estado,
+                "clientes_con_bytes_distintos": distintos,
+                "cociente_p50": round(p50, 4),
+                "ic90": [round(ic[0], 4), round(ic[1], 4)],
+                "control_nulo_p50": round(p50_nulo, 4),
+                "rondas": rondas,
+                "puertas": PUERTAS,
+            }
+        )
+    )
     return 0 if estado == ESTADO_APROBADO else 1
 
 

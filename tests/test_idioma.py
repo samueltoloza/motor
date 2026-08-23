@@ -183,12 +183,11 @@ DEUDA: dict[str, list[str]] = {
     # **No se renombran en esta fase**: son de otras, y tocar once módulos
     # ajenos al frente para renombrar constantes sería el recorte al revés.
     # Quedan declaradas como deuda, que es para lo que esta lista existe.
-
-                        "src/engine/native/__init__.py": ["_NOMBRES"],
+    "src/engine/native/__init__.py": ["_NOMBRES"],
     "src/engine/render/__init__.py": ["VERTICES_PANTALLA_COMPLETA"],
     "src/engine/render/fullscreen.py": ["VERTICES_PANTALLA_COMPLETA"],
     "src/engine/render/raymarch/__init__.py": ["DISTANCIA_CAMARA"],
-            "src/engine/ai/slicing.py": ["vivos"],
+    "src/engine/ai/slicing.py": ["vivos"],
     "src/engine/ai/utility.py": ["columna", "salida"],
     "src/engine/assets/formats.py": ["indices", "n_indices"],
     "src/engine/assets/gltf.py": ["crudo", "filas", "indices"],
