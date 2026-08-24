@@ -41,6 +41,7 @@ publica** en vez de acumularse en silencio.
 
 from __future__ import annotations
 
+import math
 import secrets
 import time
 from collections.abc import Callable, Iterable
@@ -488,6 +489,23 @@ class Server:
         **se cuentan en `skipped_ticks`**, no se acumulan: ver la espiral de la
         muerte en la cabecera del módulo.
         """
+        # **NaN e inf, antes que el signo.** `nan < 0.0` es `False`, así que la
+        # guarda de abajo los dejaba pasar y **envenenaban el acumulador**: a
+        # partir de ahí `int(nan / dt)` lanza en TODOS los `advance` siguientes y
+        # el servidor no vuelve a tickear jamás. Medido en la Fase 19: tras un
+        # solo `advance(nan)`, 5 de 5 llamadas normales lanzan y `tick` queda
+        # congelado. Un estado terminal permanente a partir de un valor que un
+        # reloj puede producir —una resta de dos lecturas iguales dividida por
+        # cero, un `perf_counter` de un proceso suspendido—.
+        #
+        # Se lanza en vez de ignorar el frame: el acumulador queda **intacto**,
+        # así que el error es del llamante y el servidor sigue vivo, que es la
+        # diferencia entre un fallo y un estado terminal.
+        if not math.isfinite(elapsed):
+            raise ValueError(
+                f"elapsed={elapsed}: no es finito. El acumulador queda intacto y "
+                "el servidor sigue vivo; revisa el reloj del llamante"
+            )
         if elapsed < 0.0:
             raise ValueError(f"elapsed={elapsed}: el reloj no va hacia atrás")
         self._accumulator += elapsed

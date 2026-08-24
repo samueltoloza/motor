@@ -148,6 +148,47 @@ class WirePacket:
     removed: np.ndarray | None = None
 
 
+def _check_range(f: FieldSpec, col: np.ndarray) -> None:
+    """Lanza si un valor **no cabe** en el tipo del cable. CABLE-6.
+
+    `astype` a un entero **envuelve en silencio**: no lanza, no avisa, no cuenta.
+    Con el esquema de la colonia —`int16` con `scale=100`, o sea ±327,67 m— eso
+    da, medido:
+
+        400,00 m  →  −255,36 m      −400,00  →  +255,36      5.000  →  −242,88
+
+    El cliente recibe una posición perfectamente formada que está a 655 metros de
+    donde debería, y **nada en el sistema lo dice**. Es latente en la colonia solo
+    porque su mundo es ±110 m; cualquier juego con un mundo mayor que el rango del
+    campo corrompe posiciones desde el primer frame.
+
+    Lo encontró la revisión adversarial de la Fase 19 dentro de un lote de
+    hallazgos que la propia fase había cerrado sin mirar.
+
+    **Se lanza, no se recorta.** Un valor fuera de rango es un defecto del juego
+    —o un esquema mal dimensionado— y recortarlo a los límites lo haría igual de
+    silencioso, solo que con otro número equivocado.
+    """
+    if col.dtype.kind == "f" and np.dtype(f.dtype).kind == "f":
+        return  # de flotante a flotante: satura a inf, no envuelve
+    info = np.iinfo(f.dtype) if np.dtype(f.dtype).kind in "iu" else None
+    if info is None:
+        return
+    if col.size == 0:
+        return
+    lo = float(np.min(col))
+    hi = float(np.max(col))
+    if lo < info.min or hi > info.max:
+        scale_note = f" (con scale={f.scale:g})" if f.scale != 1.0 else ""
+        raise WireError(
+            f"{f.name}: valores fuera del rango de {np.dtype(f.dtype).name}"
+            f"{scale_note}: [{lo:.6g}..{hi:.6g}] contra [{info.min}..{info.max}]. "
+            f"`astype` los envolvería EN SILENCIO — con int16 y scale=100, "
+            f"400 m sale como −255,36 m. Amplía el tipo, baja la escala, o "
+            f"recorta el mundo antes de serializar"
+        )
+
+
 class WireSchema:
     """Los campos que se replican, en orden, y su versión.
 
@@ -225,6 +266,7 @@ class WireSchema:
                 )
             if f.scale != 1.0:
                 col = col * f.scale
+            _check_range(f, col)
             parts.append(np.ascontiguousarray(col.astype(f.dtype, copy=False)).tobytes())
         if flags & FLAG_REMOVED:
             parts.append(_REMOVED.pack(int(bajas.size)))

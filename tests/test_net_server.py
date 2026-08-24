@@ -475,3 +475,42 @@ class TestCadencia:
         es lo contrario de lo que espera quien escribe un 0."""
         with pytest.raises(ValueError, match="cadencia"):
             _servidor(cadence=mala)
+
+
+class TestLazo6RelojNoFinito:
+    """LAZO-6: un `elapsed` no finito dejaba el servidor **muerto para siempre**.
+
+    Estaba en el mismo lote de la Fase 13 que CABLE-6, cerrado sin mirar y sacado
+    por la revisión adversarial de la Fase 19.
+
+    `nan < 0.0` es `False`, así que la guarda del signo lo dejaba pasar y
+    envenenaba el acumulador: a partir de ahí `int(nan / dt)` lanza en **todos**
+    los `advance` siguientes. Medido: tras un solo `advance(nan)`, 5 de 5 llamadas
+    normales lanzan y el tick queda congelado en 0.
+
+    No es un valor exótico: lo produce una resta de dos lecturas de reloj dividida
+    por cero, o un `perf_counter` de un proceso que estuvo suspendido.
+    """
+
+    @pytest.mark.parametrize("malo", [float("nan"), float("inf"), float("-inf")])
+    def test_un_reloj_no_finito_LANZA(self, malo: float) -> None:
+        _, _, srv = _servidor()
+        with pytest.raises(ValueError, match="no es finito"):
+            srv.advance(malo)
+
+    @pytest.mark.parametrize("malo", [float("nan"), float("inf")])
+    def test_y_el_servidor_SIGUE_VIVO(self, malo: float) -> None:
+        """Lanzar no basta: lo que convertía esto en corruptor es que el
+        acumulador quedaba envenenado. La guarda va **antes** de tocarlo."""
+        _, _, srv = _servidor()
+        with pytest.raises(ValueError):
+            srv.advance(malo)
+        corridos = sum(srv.advance(0.20) for _ in range(5))
+        assert corridos > 0, "el servidor no volvió a tickear: estado terminal"
+        assert srv.tick > 0
+
+    def test_el_reloj_hacia_atras_sigue_lanzando(self) -> None:
+        """La guarda que ya existía no se pierde con la nueva."""
+        _, _, srv = _servidor()
+        with pytest.raises(ValueError, match="hacia atrás"):
+            srv.advance(-0.1)

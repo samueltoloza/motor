@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from engine.ecs import World, component, f32, u32
-from engine.net import FieldSpec, WireError, WireSchema
+from engine.net import FieldSpec, WireError, WireSchema, apply_packet
 from engine.net.wire import WIRE_HEADER, WIRE_VERSION
 
 #: El esquema de la colonia, que es la escena que existe. Los tamaños de C2 se
@@ -405,3 +405,47 @@ class TestC2:
             "el scratch de la colonia tiene que ser lo que dispara el tamaño: si "
             "no, la explicación de por qué el criterio era inestable no se sostiene"
         )
+
+
+class TestCable6RangoDelCable:
+    """CABLE-6: un valor que no cabe en el tipo **envolvía en silencio**.
+
+    Estaba dentro de un lote de 19 hallazgos que la Fase 19 cerró «aceptando el
+    riesgo» sin mirar dentro; su propia revisión adversarial lo sacó y lo midió.
+
+    `astype` a un entero no lanza, no avisa y no cuenta: envuelve. Con el esquema
+    **exacto** de la colonia —`int16` con `scale=100`, o sea ±327,67 m— eso daba
+    **400,00 m → −255,36 m** y **5.000 → −242,88**. El cliente recibía una
+    posición perfectamente formada a 655 metros de donde debía estar.
+
+    Latente solo porque el mundo de la colonia es ±110 m. Cualquier juego con un
+    mundo mayor que el rango del campo corrompía posiciones desde el primer frame.
+    """
+
+    ESQ = WireSchema([FieldSpec("pos", "int16", width=3, scale=100.0)])
+
+    def _pack(self, x: float):
+        pos = np.array([[x, 0.0, 0.0]], dtype=np.float32)
+        return self.ESQ.pack(np.array([1], dtype=np.uint32), {"pos": pos}, tick=0, baseline=True)
+
+    @pytest.mark.parametrize("x", [400.0, -400.0, 5000.0, 32768.0])
+    def test_un_valor_que_no_cabe_LANZA_en_vez_de_envolver(self, x: float) -> None:
+        with pytest.raises(WireError, match="fuera del rango"):
+            self._pack(x)
+
+    @pytest.mark.parametrize("x", [0.0, 100.0, 327.0, -327.0])
+    def test_lo_que_SI_cabe_sigue_pasando(self, x: float) -> None:
+        """El otro lado, y el que más daño haría si fallara: una guarda demasiado
+        estrecha rompería a todos los juegos que hoy funcionan."""
+        datos = self._pack(x)
+        estado = apply_packet({}, self.ESQ.unpack(datos), self.ESQ)
+        assert abs(float(np.asarray(estado[1]["pos"])[0]) - x) <= 0.01
+
+    def test_el_mensaje_dice_QUE_HACER(self) -> None:
+        """Un error que solo dice «fuera de rango» deja al llamante adivinando
+        entre ampliar el tipo, bajar la escala o recortar el mundo."""
+        with pytest.raises(WireError) as exc:
+            self._pack(400.0)
+        mensaje = str(exc.value)
+        assert "int16" in mensaje and "scale=100" in mensaje
+        assert "EN SILENCIO" in mensaje
