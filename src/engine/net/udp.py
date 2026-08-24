@@ -33,6 +33,7 @@ módulo se use desde el IOThread sin `asyncio` cuando no hace falta.
 
 from __future__ import annotations
 
+import errno
 import socket
 from collections.abc import Callable
 
@@ -41,6 +42,11 @@ from collections.abc import Callable
 #: plataformas, que es el peor fallo posible — un paquete que se decodifica sin
 #: error y no significa lo que decía.
 RECV_BUFFER = 2048
+
+#: `WSAEMSGSIZE`. Windows no lo mapea a `errno.EMSGSIZE` en `errno`, así que hay
+#: que mirar `winerror` además: un datagrama que no cabe llega aquí y no por la
+#: vía POSIX.
+_WSAEMSGSIZE = 10040
 
 
 class UdpLink:
@@ -51,11 +57,19 @@ class UdpLink:
     el enlace de laboratorio sin que el código de producción cambie.
     """
 
-    __slots__ = ("_handlers", "_socket", "address")
+    __slots__ = ("_handlers", "_socket", "address", "cortes", "sobredimensionados")
 
     def __init__(self, address: tuple[str, int] = ("127.0.0.1", 0)) -> None:
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._socket.setblocking(False)
+        #: Datagramas descartados por no caber en `RECV_BUFFER`. **Se cuentan
+        #: porque se pierden**: sin este contador, un cliente que manda de más
+        #: —o un tercero que lo hace a propósito— desaparece del tráfico sin
+        #: dejar rastro.
+        self.sobredimensionados = 0
+        #: Veces que el drenaje se cortó por un error del socket que no es
+        #: «no hay nada». Casi siempre es el ICMP de un extremo que se fue.
+        self.cortes = 0
         self._socket.bind(address)
         self.address = self._socket.getsockname()
         self._handlers: list[Callable[[object, bytes], None]] = []
@@ -89,10 +103,25 @@ class UdpLink:
                 datagram, sender = self._socket.recvfrom(RECV_BUFFER)
             except BlockingIOError:
                 return delivered
-            except OSError:
+            except OSError as exc:
+                # **Un datagrama que no cabe NO corta el drenaje.** En Windows,
+                # `recvfrom` con un buffer más pequeño que el datagrama lanza
+                # `WSAEMSGSIZE` en vez de truncar. La primera versión lo trataba
+                # como «el otro extremo no está» y **salía del bucle**: medido con
+                # sockets reales, cinco datagramas —uno grande en medio— se
+                # entregaban 2 + 2 + 0 en tres bombas, y el grande desaparecía sin
+                # contador. Un solo datagrama gordo, legítimo o no, partía el
+                # drenaje en dos.
+                #
+                # Se cuenta y se sigue: el grande está perdido —el kernel ya lo
+                # descartó— pero los que hay detrás no tienen por qué esperar.
+                if getattr(exc, "winerror", None) == _WSAEMSGSIZE or exc.errno == errno.EMSGSIZE:
+                    self.sobredimensionados += 1
+                    continue
                 # En Windows, un ICMP «puerto inalcanzable» de un envío anterior
                 # hace fallar el `recvfrom` siguiente con WSAECONNRESET. No es
                 # un error del socket local: es el otro extremo que no está.
+                self.cortes += 1
                 return delivered
             for handler in self._handlers:
                 handler(sender, datagram)

@@ -701,3 +701,52 @@ def _menciona_socket(nodo: ast.Call) -> bool:
             base = base.value
         return isinstance(base, ast.Name) and "socket" in base.id.lower()
     return isinstance(f, ast.Name) and "socket" in f.id.lower()
+
+
+class TestNet6DatagramaQueNoCabe:
+    """NET-6 de la Fase 13, sin arbitrar hasta el lote de la Fase 19.
+
+    En Windows, `recvfrom` con un buffer más pequeño que el datagrama **lanza**
+    `WSAEMSGSIZE` en vez de truncar. El bucle lo trataba como «el otro extremo no
+    está» y **salía**, así que un solo datagrama gordo —legítimo o no— partía el
+    drenaje y desaparecía sin dejar contador.
+
+    Medido con sockets reales, cinco datagramas con uno grande en medio: se
+    entregaban **2 + 2 + 0** en tres bombas. Hoy, **4 + 0 + 0**.
+    """
+
+    def test_un_datagrama_grande_no_corta_el_drenaje(self) -> None:
+        import socket as _socket
+        import time
+
+        from engine.net.udp import RECV_BUFFER, UdpLink
+
+        recibidos: list[int] = []
+        link = UdpLink(("127.0.0.1", 0))
+        link.bind("yo", lambda _src, d: recibidos.append(len(d)))
+        puerto = link._socket.getsockname()[1]
+        emisor = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        try:
+            for carga in (
+                b"a" * 100,
+                b"b" * 100,
+                b"X" * (RECV_BUFFER + 500),
+                b"c" * 100,
+                b"d" * 100,
+            ):
+                emisor.sendto(carga, ("127.0.0.1", puerto))
+            time.sleep(0.2)
+
+            entregados = link.pump(tick=1)
+            assert entregados == 4, (
+                f"la primera bomba entregó {entregados} de 4: el datagrama grande "
+                "cortó el drenaje y los de detrás esperan al frame siguiente"
+            )
+            assert recibidos == [100, 100, 100, 100]
+            assert link.sobredimensionados == 1, (
+                "el datagrama grande se perdió sin contador: un cliente que manda "
+                "de más desaparece del tráfico sin dejar rastro"
+            )
+        finally:
+            link.close()
+            emisor.close()

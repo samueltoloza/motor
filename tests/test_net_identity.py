@@ -395,3 +395,39 @@ class TestC1CruceDeProceso:
             "el cliente tiene que poder decir que ese NetId existió y ya no está, "
             "aunque nunca lo haya visto vivo"
         )
+
+
+class TestId3UnaEntidadUnNetId:
+    """ID-3 de la Fase 13, sin arbitrar hasta que se abrió el lote de la Fase 19.
+
+    La guarda existía **en un solo sentido**: `adopt` rechazaba reasignar un
+    `NetId` vivo a otra entidad, pero aceptaba dos `NetId` sobre la **misma**
+    entidad. Con eso el registro quedaba incoherente sin que nada fallara —la ida
+    con dos entradas, la vuelta con una— y soltar uno de los dos mataba la entidad
+    que el otro seguía denotando.
+    """
+
+    def test_dos_NetId_sobre_la_misma_entidad_LANZAN(self) -> None:
+        r = NetIdRegistry()
+        r.adopt(100, 7)
+        with pytest.raises(ValueError, match="ya denota el NetId"):
+            r.adopt(200, 7)
+        assert r.live_net_ids().tolist() == [100]
+        assert r.entity_of(200) is None
+
+    def test_readoptar_el_MISMO_par_sigue_siendo_legal(self) -> None:
+        """El otro lado: una guarda demasiado estrecha rompería el reenvío de una
+        foto completa, donde el cliente vuelve a ver los mismos pares."""
+        r = NetIdRegistry()
+        r.adopt(100, 7)
+        r.adopt(100, 7)
+        assert r.entity_of(100) == 7
+
+    def test_tras_soltar_la_entidad_se_puede_reusar(self) -> None:
+        """Y el otro: el juego recicla entidades, así que una entidad libre tiene
+        que poder adoptar un `NetId` nuevo."""
+        r = NetIdRegistry()
+        r.adopt(100, 7)
+        r.release(np.array([100], dtype=np.uint32))
+        r.adopt(200, 7)
+        assert r.entity_of(200) == 7 and r.entity_of(100) is None

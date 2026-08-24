@@ -307,6 +307,22 @@ class NetIdRegistry:
         index = int(entity) & _INDEX_MASK
         if index >= self._capacity:
             self._grow(index + 1)
+        # **Y la guarda simétrica: una entidad no puede denotar dos `NetId`.**
+        # La había en un solo sentido, y con eso el registro quedaba incoherente
+        # sin que nada fallara: medido, `adopt(100, 7)` seguido de `adopt(200, 7)`
+        # dejaba la ida con **dos** entradas —`entity_of(100) == entity_of(200) == 7`
+        # y `live_net_ids() == [100, 200]`— y la vuelta con una sola. Soltar uno
+        # de los dos mataba la entidad que el otro seguía denotando, y a partir de
+        # ahí las escrituras iban a una entidad muerta.
+        #
+        # Hallazgo ID-3 de la Fase 13, sin arbitrar hasta que se abrió el lote.
+        previo = int(self._net_by_index[index]) if index < self._capacity else 0
+        if previo and previo != net_id and self._entity_by_net.get(previo) == int(entity):
+            raise ValueError(
+                f"la entidad {entity} ya denota el NetId {previo}; adoptar "
+                f"{net_id} sobre ella dejaría el registro incoherente —dos NetId "
+                f"vivos y una sola vuelta— y soltar uno mataría al otro"
+            )
         self._net_by_index[index] = net_id
         self._gen_by_index[index] = int(entity) >> _INDEX_BITS
         self._entity_by_net[net_id] = int(entity)
