@@ -146,6 +146,33 @@ _CHECK_AUDIO = (
 )
 
 
+# `engine.collision` es **L2** (subsistemas 63–66 de la Fase 20): triángulos,
+# un índice y aritmética. Su lista de prohibidos incluye `engine.physics` y
+# `engine.render` además de L0, y las dos por su motivo:
+#
+# - `engine.physics` es **L3** y es *dinámica de agentes* — círculos en XZ,
+#   solver Jacobi. Si `engine.collision` tirase de él, dos capas quedarían
+#   invertidas y la colisión de superficies dejaría de poder usarse desde L2.
+#   La tentación es real y tiene nombre: `penetracion_residual` y
+#   `_dilatar_estaticos` viven allí y hacen cosas parecidas sobre círculos.
+# - `engine.render` mete `engine.rhi` en `sys.modules` al importarse, así que
+#   traerlo convertiría los criterios `S2`–`S7` en tests de hardware que el CI
+#   por omisión se salta. Es también la razón de que la cámara de seguimiento
+#   (subsistema 67) no pueda vivir en el paquete de render.
+#
+# **Existe porque el panel de la Fase 20 lo levantó**: `test_layering` nombra los
+# paquetes uno a uno, así que un paquete nuevo sin su comprobación no dispara
+# ningún test — su capa sería una afirmación de la documentación y nadie se
+# enteraría hasta romperla.
+_CHECK_COLLISION = (
+    "import sys; import engine.collision; import engine.collision.queries; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform', "
+    "'engine.ai', 'engine.physics', 'engine.render', 'engine.runtime') "
+    "if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
 def _run(code: str) -> int:
     return subprocess.run([sys.executable, "-c", code], check=False).returncode
 
@@ -207,6 +234,21 @@ class TestLayering:
         assert _run(_CHECK_NET) == 0, (
             "engine.net (L2) importó L0 o L3: los criterios de red dejarían de "
             "poder medirse headless y el CI por omisión se los saltaría"
+        )
+
+    def test_collision_no_importa_l0_ni_l3(self) -> None:
+        """`engine.collision` (L2) no puede tirar de la física ni del render.
+
+        Las dos direcciones importan. Hacia L3, porque `engine.physics` hace
+        cosas de nombre parecido sobre círculos y sería la dependencia invertida
+        más fácil de escribir sin darse cuenta. Hacia L0, porque los criterios
+        de superficies se miden **headless** y con la iGPU dibujando la
+        contención de bus multiplica la simulación por ~4: se mediría la
+        plataforma, no el motor.
+        """
+        assert _run(_CHECK_COLLISION) == 0, (
+            "engine.collision (L2) importó L0 o L3: las consultas de superficie "
+            "dejarían de poder medirse headless, o la capa quedaría invertida"
         )
 
     def test_serial_no_importa_l0_ni_l3(self) -> None:

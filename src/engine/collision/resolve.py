@@ -1,0 +1,521 @@
+"""Movimiento resuelto contra la malla (L2) — subsistema 65, criterios `S4` y `S5`.
+
+Integrar y resolver, en subpasos acotados. Es el módulo que decide si un cuerpo
+atraviesa una pared, y el panel de la Fase 20 midió que **el riesgo no está donde
+el diseño v1 lo puso**.
+
+## Los subpasos no son el problema; el núcleo sí
+
+Los subpasos escalan lineal y limpio —×1,94 al doblar k, medido— y `k = 2` basta
+para las constantes de un plataformas. Lo que cuesta es que **una ronda de
+`move_and_slide` vale 5,63× una ronda de `find_floor`**: el núcleo de penetración
+son ~40 operaciones de numpy en 3D contra las ~15 en 2D del test de arista de una
+consulta. El multiplicador k viene *después* de ese 5,63.
+
+Por eso `M_MOVE` está declarado en 16 en el diseño: a 1.000 cuerpos con k=2 el
+movimiento cuesta 7,93 ms, que es 1,3× el presupuesto de Python **entero** por
+frame. Un plataformas mueve al jugador y un puñado de cuerpos contra malla; el
+resto de agentes siguen sobre el plano con `engine.physics`, cerrado en la Fase 11.
+
+## ρ, el número que gobierna la fuga
+
+No es «cuántos subpasos»: es un adimensional.
+
+    ρ = k · radius / (v_limit · dt)
+
+Medido sobre 320.000 pruebas cuerpo-frame: **ρ = 0,50 → hasta 16.295 fugas**;
+ρ = 0,86 → 2.715; ρ = 1,00 → **1**; **ρ ≥ 1,20 → 0**. De ahí sale
+`substeps_for`, y de ahí que `S4` publique ρ y no el número de subpasos, que
+suelto no dice nada.
+
+**`V_MAX_FALL` es obligatoria y no una comodidad.** Sin cota de caída la
+velocidad no está acotada y **ningún k fijo basta**: un pozo de 200 m alcanza
+62,5 m/s y fuga con k=1; uno de 400 m alcanza 88,5 m/s y fuga con k=1 **y con
+k=2**.
+
+## Camino doble, y no es una excepción a la norma
+
+A M=1 un subpaso lanza **433 llamadas a numpy para 8 candidatos útiles** — 54
+lanzamientos por candidato, todo coste de arranque. El camino de Python puro gana
+**×21,7**, con el cruce en M ≈ 64.
+
+La Constitución §2 Nivel B prohíbe el **acceso elemento-a-elemento a arrays
+numpy** en hot paths, y lo justifica diciendo que Python puro es más rápido. El
+diseño v1 usó esa frase para prohibir justo lo que la frase recomienda. Por eso
+`ScalarCollider` **no indexa arrays de numpy elemento a elemento**: copia lo que
+necesita a listas de Python una vez, y el coste de esa copia se declara en
+`nbytes_estimate`.
+
+## Tres pasadas, unificadas, y con el desempate escrito
+
+La penetración residual contra el número de pasadas, medida: 3,455e-01 →
+1,582e-01 → **4,470e-07** → 3,576e-07 para 1, 2, **3**, 4 pasadas. Tres resuelven
+las esquinas hasta el épsilon de float32 y la cuarta no compra nada.
+
+La resolución es **unificada sobre la unión de todos los contactos**, nunca
+secuencial por fuente: resolver contra una plataforma y luego contra otra deja
+**12,6 cm de dependencia del orden con penetración residual exactamente cero** —
+un defecto que ningún criterio de penetración puede ver.
+
+Y el desempate está declarado: cuando dos contactos empatan en profundidad, gana
+**el de índice de triángulo menor**. Sin fijarlo, los dos caminos de este módulo
+divergen —el panel midió 2,4e-02 m entre dos `argmax` que elegían distinto— y su
+equivalencia deja de ser comprobable.
+"""
+
+import math
+
+import numpy as np
+
+from engine.collision.brute import closest_point_triangle
+from engine.collision.grid import TriangleGrid
+
+#: Paso fijo del motor.
+DT = 1.0 / 60.0
+
+#: Radio del cuerpo. La fuga arranca en v ≈ radius/dt: medido 15–20 m/s con
+#: 0,25, 30–35 con 0,5 y 60–65 con 1,0.
+BODY_RADIUS = 0.5
+
+#: Módulo máximo de la velocidad. A 30 m/s con radio 0,5, k=1 dio **1 fuga en
+#: 320.000**; a 35 m/s dio 2.715.
+V_MAX = 30.0
+
+#: Cota de la caída. **Obligatoria**: sin ella ningún k fijo basta.
+V_MAX_FALL = 30.0
+
+#: Margen sobre ρ = 1. La frontera exacta deja 1 fuga por cada 320.000 pruebas;
+#: 1,2 deja cero.
+RHO_SAFETY = 1.2
+
+#: Pasadas de resolución por subpaso. La cuarta no compra nada.
+RESOLVE_PASSES = 3
+
+#: M por encima de la cual el camino de numpy gana al de Python puro.
+M_CROSSOVER = 64
+
+
+def substeps_for(
+    *,
+    v_limit: float = V_MAX,
+    radius: float = BODY_RADIUS,
+    dt: float = DT,
+    safety: float = RHO_SAFETY,
+) -> int:
+    """El k que hace ρ ≥ `safety`. Con los valores por omisión, **2**."""
+    return max(1, math.ceil(safety * v_limit * dt / radius))
+
+
+def rho(
+    substeps: int,
+    *,
+    v_limit: float = V_MAX,
+    radius: float = BODY_RADIUS,
+    dt: float = DT,
+) -> float:
+    """El adimensional que `S4` publica. Por debajo de 1 se atraviesan paredes."""
+    return substeps * radius / (v_limit * dt)
+
+
+def clamp_velocity(
+    velocities: np.ndarray, *, v_limit: float = V_MAX, v_max_fall: float = V_MAX_FALL
+) -> np.ndarray:
+    """Acota la caída primero y el módulo después. **En ese orden.**
+
+    La caída es la única componente que crece sin cota, así que se recorta antes
+    de mirar el módulo; si se hiciera al revés, un cuerpo en caída libre larga
+    llegaría al clamp global con casi toda su velocidad en Y y el recorte le
+    robaría la horizontal.
+    """
+    v = np.array(velocities, dtype=np.float32, copy=True)
+    np.maximum(v[:, 1], np.float32(-v_max_fall), out=v[:, 1])
+    speed = np.linalg.norm(v, axis=1)
+    fast = speed > v_limit
+    if np.any(fast):
+        v[fast] *= (np.float32(v_limit) / speed[fast])[:, None]
+    return v
+
+
+def _deepest_contact(grid: TriangleGrid, p: np.ndarray, radius: float):
+    """El contacto más profundo por cuerpo, con el desempate declarado.
+
+    Devuelve `(rows, tri, q)`: qué cuerpos penetran, contra qué triángulo, y en
+    qué punto. Vacío si no penetra ninguno.
+    """
+    mesh = grid.mesh
+    pairs, tri = grid.candidates_in_box(p[:, 0], p[:, 2], radius)
+    if len(tri) == 0:
+        return None
+
+    # La caja es XZ, así que un triángulo veinte metros más arriba entra en la
+    # recolección. Descartar por el rango Y del triángulo es exacto —si está
+    # entero fuera del alcance vertical del cuerpo, no puede tocarlo— y quita la
+    # mayor parte de los candidatos de un nivel con varias plantas.
+    y = p[pairs, 1]
+    lo = mesh.y_range[tri, 0]
+    hi = mesh.y_range[tri, 1]
+    near = (lo - radius <= y) & (hi + radius >= y)
+    pairs, tri = pairs[near], tri[near]
+    if len(tri) == 0:
+        return None
+
+    q = closest_point_triangle(p[pairs], mesh.v0[tri], mesh.v1[tri], mesh.v2[tri])
+    delta = p[pairs] - q
+    dist2 = np.einsum("ij,ij->i", delta, delta)
+    hit = dist2 < np.float32(radius) ** 2
+    if not np.any(hit):
+        return None
+
+    pairs, tri, q, dist2 = pairs[hit], tri[hit], q[hit], dist2[hit]
+    order = np.lexsort((tri, dist2, pairs))
+    p_sorted = pairs[order]
+    first = np.empty(len(p_sorted), dtype=bool)
+    first[0] = True
+    np.not_equal(p_sorted[1:], p_sorted[:-1], out=first[1:])
+    sel = order[first]
+    return pairs[sel], tri[sel], q[sel]
+
+
+def resolve_penetration(
+    grid: TriangleGrid,
+    positions: np.ndarray,
+    *,
+    radius: float = BODY_RADIUS,
+    passes: int = RESOLVE_PASSES,
+) -> np.ndarray:
+    """Empuja los cuerpos fuera de la geometría. In-place sobre `positions`.
+
+    Cada pasada resuelve el contacto más profundo de cada cuerpo; las siguientes
+    ven el estado ya movido, que es lo que hace converger las esquinas — un
+    cuerpo encajado en un vértice de la caja toca tres triángulos y ninguna
+    pasada suelta lo saca.
+    """
+    mesh = grid.mesh
+    for _ in range(passes):
+        found = _deepest_contact(grid, positions, radius)
+        if found is None:
+            break
+        rows, tri, q = found
+        delta = positions[rows] - q
+        dist = np.linalg.norm(delta, axis=1)
+
+        # Centro exactamente sobre la superficie: la dirección de salida es
+        # indefinida y se toma la normal del triángulo. Sin esta rama, el
+        # cuerpo se queda dentro con un 0/0 y la resolución no converge.
+        degenerate = dist <= 0.0
+        direction = np.empty_like(delta)
+        safe = ~degenerate
+        direction[safe] = delta[safe] / dist[safe, None]
+        direction[degenerate] = mesh.normal[tri[degenerate]]
+
+        positions[rows] += direction * (np.float32(radius) - dist)[:, None]
+    return positions
+
+
+def residual_penetration(
+    grid: TriangleGrid, positions: np.ndarray, *, radius: float = BODY_RADIUS
+) -> tuple[float, int]:
+    """Cuánto queda dentro y cuántos cuerpos. El número que `S5` publica.
+
+    Se mide **después** de resolver y contra la geometría, no contra el estado
+    intermedio del resolvedor: lo que interesa no es si el algoritmo cree haber
+    terminado, sino si queda alguien dentro.
+    """
+    found = _deepest_contact(grid, positions, radius)
+    if found is None:
+        return 0.0, 0
+    rows, _, q = found
+    dist = np.linalg.norm(positions[rows] - q, axis=1)
+    return float(np.max(radius - dist)), len(rows)
+
+
+def move_and_slide(
+    grid: TriangleGrid,
+    positions: np.ndarray,
+    velocities: np.ndarray,
+    *,
+    dt: float = DT,
+    radius: float = BODY_RADIUS,
+    substeps: int | None = None,
+    passes: int = RESOLVE_PASSES,
+    v_limit: float = V_MAX,
+    v_max_fall: float = V_MAX_FALL,
+    gravity: float = 0.0,
+    stats: dict | None = None,
+):
+    """Mueve los cuerpos y los saca de la geometría. Camino de numpy, `M ≥ 64`.
+
+    Devuelve `(positions, velocities)` nuevos. La velocidad pierde su componente
+    contra la superficie en cada contacto —eso es el deslizamiento— y por eso un
+    cuerpo que llega a una pared en diagonal la recorre en vez de pararse.
+    """
+    p = np.array(positions, dtype=np.float32, copy=True)
+    v = clamp_velocity(velocities, v_limit=v_limit, v_max_fall=v_max_fall)
+    k = substeps if substeps is not None else substeps_for(v_limit=v_limit, radius=radius, dt=dt)
+    sub_dt = np.float32(dt / k)
+    mesh = grid.mesh
+
+    if stats is not None:
+        stats["substeps"] = k
+        stats["rho"] = rho(k, v_limit=v_limit, radius=radius, dt=dt)
+        stats["contacts"] = 0
+
+    for _ in range(k):
+        if gravity:
+            v[:, 1] += np.float32(gravity) * sub_dt
+            np.maximum(v[:, 1], np.float32(-v_max_fall), out=v[:, 1])
+        p += v * sub_dt
+
+        for _ in range(passes):
+            found = _deepest_contact(grid, p, radius)
+            if found is None:
+                break
+            rows, tri, q = found
+            delta = p[rows] - q
+            dist = np.linalg.norm(delta, axis=1)
+            degenerate = dist <= 0.0
+            direction = np.empty_like(delta)
+            safe = ~degenerate
+            direction[safe] = delta[safe] / dist[safe, None]
+            direction[degenerate] = mesh.normal[tri[degenerate]]
+
+            p[rows] += direction * (np.float32(radius) - dist)[:, None]
+
+            # El deslizamiento: solo se retira la componente que **entra** en la
+            # superficie. Retirarla siempre frenaría a un cuerpo que ya se está
+            # separando, que es como se pierde el impulso al saltar pegado a una
+            # pared.
+            into = np.einsum("ij,ij->i", v[rows], direction)
+            incoming = into < 0
+            if np.any(incoming):
+                idx = rows[incoming]
+                v[idx] -= direction[incoming] * into[incoming, None]
+            if stats is not None:
+                stats["contacts"] += len(rows)
+    return p, v
+
+
+class ScalarCollider:
+    """El camino de Python puro, para `M < M_CROSSOVER`.
+
+    **No indexa arrays de numpy elemento a elemento** — eso es lo que la
+    Constitución §2 Nivel B prohíbe en hot paths, y sería más lento que Python
+    puro. Copia la malla y el índice a listas de Python una vez, y a partir de
+    ahí no hay numpy en el camino caliente.
+
+    Esa copia es el precio, y se declara: `nbytes_estimate` lo publica. A cambio,
+    a M=1 el movimiento cuesta ~0,05 ms en vez de 1,23 — la diferencia entre el
+    3,4 % del presupuesto de gameplay y el 82 %.
+    """
+
+    __slots__ = (
+        "_cell_size",
+        "_cells_x",
+        "_cells_z",
+        "_counts",
+        "_min_x",
+        "_min_z",
+        "_normal",
+        "_order",
+        "_start",
+        "_v0",
+        "_v1",
+        "_v2",
+        "_y_hi",
+        "_y_lo",
+    )
+
+    def __init__(self, grid: TriangleGrid) -> None:
+        mesh = grid.mesh
+        self._v0 = mesh.v0.tolist()
+        self._v1 = mesh.v1.tolist()
+        self._v2 = mesh.v2.tolist()
+        self._normal = mesh.normal.tolist()
+        self._y_lo = mesh.y_range[:, 0].tolist()
+        self._y_hi = mesh.y_range[:, 1].tolist()
+        self._order = grid.order.tolist()
+        self._start = grid.start.tolist()
+        self._counts = grid.counts.tolist()
+        self._cells_x, self._cells_z = grid.shape
+        self._cell_size = grid.cell_size
+        self._min_x, self._min_z = grid.origin
+
+    @property
+    def nbytes_estimate(self) -> int:
+        """Memoria aproximada de las listas de Python. El precio del camino.
+
+        Una lista de floats de Python cuesta del orden de 8 bytes de puntero más
+        24 del objeto por elemento, frente a los 4 de un `float32` en numpy: unas
+        ocho veces más. Con la malla de un nivel es asumible; con un mundo
+        entero, no, y por eso el camino escalar tiene su M de cruce y no es el
+        único camino.
+        """
+        floats = len(self._v0) * 9 + len(self._normal) * 3 + len(self._y_lo) * 2
+        return floats * 32 + (len(self._order) + len(self._start)) * 8
+
+    def _candidates(self, x: float, z: float, y: float, radius: float) -> list[int]:
+        """Triángulos al alcance del cuerpo. Caja dilatada, como el camino de numpy."""
+        cs = self._cell_size
+        cx0 = int((x - radius - self._min_x) // cs)
+        cx1 = int((x + radius - self._min_x) // cs)
+        cz0 = int((z - radius - self._min_z) // cs)
+        cz1 = int((z + radius - self._min_z) // cs)
+        cx0 = 0 if cx0 < 0 else (self._cells_x - 1 if cx0 >= self._cells_x else cx0)
+        cx1 = 0 if cx1 < 0 else (self._cells_x - 1 if cx1 >= self._cells_x else cx1)
+        cz0 = 0 if cz0 < 0 else (self._cells_z - 1 if cz0 >= self._cells_z else cz0)
+        cz1 = 0 if cz1 < 0 else (self._cells_z - 1 if cz1 >= self._cells_z else cz1)
+
+        out: list[int] = []
+        seen: set[int] = set()
+        for cz in range(cz0, cz1 + 1):
+            base = cz * self._cells_x
+            for cx in range(cx0, cx1 + 1):
+                cell = base + cx
+                lo = self._start[cell]
+                for t in self._order[lo : lo + self._counts[cell]]:
+                    if t in seen:
+                        continue
+                    if self._y_lo[t] - radius <= y <= self._y_hi[t] + radius:
+                        seen.add(t)
+                        out.append(t)
+        return out
+
+    def _closest(self, p, t):
+        """Punto más cercano del triángulo `t` a `p`, en Python puro.
+
+        Es la misma cascada de regiones de Voronoi que
+        `engine.collision.brute.closest_point_triangle`, y esa equivalencia la
+        ata un test: si los dos caminos dejaran de coincidir, la M de cruce
+        pasaría a ser una frontera entre dos motores distintos.
+        """
+        a, b, c = self._v0[t], self._v1[t], self._v2[t]
+        abx, aby, abz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        acx, acy, acz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        apx, apy, apz = p[0] - a[0], p[1] - a[1], p[2] - a[2]
+        d1 = abx * apx + aby * apy + abz * apz
+        d2 = acx * apx + acy * apy + acz * apz
+        if d1 <= 0.0 and d2 <= 0.0:
+            return a
+
+        bpx, bpy, bpz = p[0] - b[0], p[1] - b[1], p[2] - b[2]
+        d3 = abx * bpx + aby * bpy + abz * bpz
+        d4 = acx * bpx + acy * bpy + acz * bpz
+        if d3 >= 0.0 and d4 <= d3:
+            return b
+
+        cpx, cpy, cpz = p[0] - c[0], p[1] - c[1], p[2] - c[2]
+        d5 = abx * cpx + aby * cpy + abz * cpz
+        d6 = acx * cpx + acy * cpy + acz * cpz
+        if d6 >= 0.0 and d5 <= d6:
+            return c
+
+        vc = d1 * d4 - d3 * d2
+        if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+            t_ab = d1 / (d1 - d3) if (d1 - d3) != 0.0 else 0.0
+            return (a[0] + abx * t_ab, a[1] + aby * t_ab, a[2] + abz * t_ab)
+
+        vb = d5 * d2 - d1 * d6
+        if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+            t_ac = d2 / (d2 - d6) if (d2 - d6) != 0.0 else 0.0
+            return (a[0] + acx * t_ac, a[1] + acy * t_ac, a[2] + acz * t_ac)
+
+        va = d3 * d6 - d5 * d4
+        num = d4 - d3
+        den = num + (d5 - d6)
+        if va <= 0.0 and num >= 0.0 and (d5 - d6) >= 0.0:
+            t_bc = num / den if den != 0.0 else 0.0
+            return (
+                b[0] + (c[0] - b[0]) * t_bc,
+                b[1] + (c[1] - b[1]) * t_bc,
+                b[2] + (c[2] - b[2]) * t_bc,
+            )
+
+        denom = va + vb + vc
+        inv = 1.0 / denom if denom != 0.0 else 0.0
+        v = vb * inv
+        w = vc * inv
+        return (a[0] + abx * v + acx * w, a[1] + aby * v + acy * w, a[2] + abz * v + acz * w)
+
+    def move_and_slide(
+        self,
+        positions,
+        velocities,
+        *,
+        dt: float = DT,
+        radius: float = BODY_RADIUS,
+        substeps: int | None = None,
+        passes: int = RESOLVE_PASSES,
+        v_limit: float = V_MAX,
+        v_max_fall: float = V_MAX_FALL,
+        gravity: float = 0.0,
+    ):
+        """Mismo contrato que `move_and_slide`, con listas de Python.
+
+        Acepta y devuelve listas de tuplas `(x, y, z)`. Convertir a numpy en la
+        frontera anularía la ventaja: el impuesto que este camino evita es
+        justamente el de crear arrays diminutos.
+        """
+        if substeps is None:
+            substeps = substeps_for(v_limit=v_limit, radius=radius, dt=dt)
+        k = substeps
+        sub_dt = dt / k
+        r2 = radius * radius
+
+        out_p = []
+        out_v = []
+        for p0, v0 in zip(positions, velocities, strict=True):
+            px, py, pz = float(p0[0]), float(p0[1]), float(p0[2])
+            vx, vy, vz = float(v0[0]), float(v0[1]), float(v0[2])
+
+            if vy < -v_max_fall:
+                vy = -v_max_fall
+            speed = math.sqrt(vx * vx + vy * vy + vz * vz)
+            if speed > v_limit:
+                scale = v_limit / speed
+                vx, vy, vz = vx * scale, vy * scale, vz * scale
+
+            for _ in range(k):
+                if gravity:
+                    vy += gravity * sub_dt
+                    if vy < -v_max_fall:
+                        vy = -v_max_fall
+                px += vx * sub_dt
+                py += vy * sub_dt
+                pz += vz * sub_dt
+
+                for _ in range(passes):
+                    best_d2 = r2
+                    best_t = -1
+                    best_q = None
+                    for t in self._candidates(px, pz, py, radius):
+                        q = self._closest((px, py, pz), t)
+                        dx, dy, dz = px - q[0], py - q[1], pz - q[2]
+                        d2 = dx * dx + dy * dy + dz * dz
+                        # `<` y no `<=`: con el empate se queda el de índice
+                        # menor, que es el desempate declarado del módulo y lo
+                        # que hace comparable este camino con el de numpy.
+                        if d2 < best_d2:
+                            best_d2, best_t, best_q = d2, t, q
+                    if best_t < 0:
+                        break
+
+                    dist = math.sqrt(best_d2)
+                    if dist > 0.0:
+                        nx = (px - best_q[0]) / dist
+                        ny = (py - best_q[1]) / dist
+                        nz = (pz - best_q[2]) / dist
+                    else:
+                        nx, ny, nz = self._normal[best_t]
+                    push = radius - dist
+                    px += nx * push
+                    py += ny * push
+                    pz += nz * push
+
+                    into = vx * nx + vy * ny + vz * nz
+                    if into < 0.0:
+                        vx -= nx * into
+                        vy -= ny * into
+                        vz -= nz * into
+            out_p.append((px, py, pz))
+            out_v.append((vx, vy, vz))
+        return out_p, out_v

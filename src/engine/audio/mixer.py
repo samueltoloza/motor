@@ -77,7 +77,25 @@ class Voice:
         bucle: bool = True,
         world_pos: tuple[float, float, float] | None = None,
     ) -> None:
-        self.onda = np.ascontiguousarray(onda, dtype=np.float32).reshape(-1)
+        onda = np.ascontiguousarray(onda, dtype=np.float32)
+        if onda.ndim == 2 and onda.shape[1] == 1:
+            onda = onda.reshape(-1)
+        # Una voz es **mono por definición**: el mezclador panoramiza él contra
+        # el oyente, así que dos canales aquí serían panoramizar dos veces.
+        # Hasta la Fase 20 esto era un `.reshape(-1)` incondicional, y un
+        # estéreo `(n, 2)` entraba **aplanado e intercalado** —al doble de
+        # frecuencia y con los canales alternados— sin excepción y sin contador:
+        # el módulo validaba NaN en azimut y ganancia, pero no la forma de la
+        # onda. Lo levantó el panel de la Fase 20 leyendo este constructor.
+        # Quien tenga varios canales los mezcla antes, con
+        # `engine.audio.decode.to_mono`, que declara cómo.
+        if onda.ndim != 1:
+            raise ValueError(
+                f"una voz es mono y esta onda tiene forma {onda.shape}: aplanarla "
+                f"sonaría a canales alternados al doble de frecuencia. Pasa por "
+                f"engine.audio.decode.to_mono, que declara la mezcla de canales"
+            )
+        self.onda = onda
         if self.onda.size == 0:
             raise ValueError("una voz sin muestras no es una voz")
         # Finitud comprobada en la puerta: `np.clip` **no acota NaN**, así que

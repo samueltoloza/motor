@@ -644,7 +644,57 @@ marcado era simétrico y confundía *marcar de más* —que es legal y es lo que
 colonia hace— con *marcado roto*, así que habría apagado el subsistema 56 en
 producción con **cero entidades mal en el cliente**.
 
-## Fase 20+ — Sin abrir
+## Fase 20 — Superficies 🔨 (abierta 2026-08-24 · [diseño v2](design/fase20-v2.md) · [panel](design/fase20-v1-panel.md) · [diseño v1](design/fase20-v1.md))
+
+**La primera fase de capacidad después de cinco de instrumento, red y acabado, y
+la eligió el director.** Diecinueve fases construyeron un motor de simulación:
+miles de agentes vectorizados sobre un plano, colisión de círculos en XZ, terreno
+de altura por columna. Nada de eso sabe qué es una pared — un heightmap **no
+puede** representar un voladizo, una pared vertical ni un techo, por construcción.
+
+**Seis subsistemas y un producto que los ejercita:** la malla de colisión
+triangular con su rejilla (63), las tres consultas por lotes —suelo, techo,
+paredes— (64), movimiento resuelto por subpasos (65), geometría dinámica y
+plataformas móviles (66), cámara de seguimiento con colisión (67), audio desde
+fichero WAV (68), y `games/plataformas` como slice (69).
+
+**Fuera con nombre:** el controlador de personaje completo (es código de juego),
+OGG/Vorbis (exige enmienda al §2, la lista blanca del Nivel A es cerrada), y el
+kernel nativo de colisión (el §2 lo condiciona a un banco que todavía no puede
+existir).
+
+**El panel de jueces se hizo, y el diseño v1 no pasó.** Cuatro jueces, tres rondas
+en serie —porque medir tres a la vez en esta máquina, con su ×3,09 de sensibilidad
+a contención, habría dado números inservibles—, **cero líneas de producción
+escritas**. De los diez criterios del v1, **ninguno sobrevivió intacto**: cuatro no
+podían suspender, dos dependían de constantes que el documento no declaraba, dos
+tenían el sabotaje roto, uno medía el objeto equivocado y uno cazaba el fallo
+equivocado.
+
+**Las tres preguntas se respondieron con números, y las tres confirman la dirección
+propuesta corrigiendo el argumento con que se defendía.** Rejilla, sí — pero porque
+es **3,2–4,2× más rápida a M=1** y su construcción cuesta **14,9× menos**, no
+porque `SpatialGrid` se reutilice (no se reutiliza: indexa un elemento en una celda
+y un triángulo necesita entre 2,5 y 186 entradas). Subpasos, sí — pero el riesgo no
+son los subpasos, que escalan lineal, sino que **una ronda de `move_and_slide`
+cuesta 5,63× una consulta**, y a 1.000 cuerpos con k=2 son **7,93 ms**, 1,3× el
+presupuesto de Python entero. Transformada al espacio local para las plataformas,
+sí — pero el caso de dos no es de consulta sino de **transporte**, y sin política
+declarada acumular los deltas manda al cuerpo **402 metros en 10 segundos**.
+
+**De ahí sale la decisión de alcance del v2: `M_MOVE = 16`.** El v1 escribía «1.000
+cuerpos» por inercia del resto del motor, que mueve 32.000 agentes vectorizados
+sobre un plano; un plataformas 3D mueve al jugador y un puñado de cuerpos contra
+malla, y el resto sigue sobre el plano con la física cerrada en la Fase 11.
+
+**Tres hallazgos que ningún criterio del v1 podía ver**: resolver contra dos
+plataformas en secuencia deja **12,6 cm de dependencia del orden con penetración
+residual exactamente cero**; el sabotaje de transporte **no separa** cuando el
+cuerpo se apoya sobre el eje de giro (0,0000 contra 0,0000); y a M=1 el camino de
+Python puro gana a numpy **×21,7**, que es lo que hace que el slice quepa — con la
+Constitución §2 Nivel B diciendo exactamente eso y el v1 citándola al revés.
+
+## Fase 21+ — Sin abrir
 
 Lo que la deuda acumulada pide, por orden de peso. **La Fase 18 cerró tres de los
 puntos de la lista anterior y dejó dos a medias**, así que el orden cambia otra

@@ -12,6 +12,14 @@ Importar este paquete **no importa `sounddevice`**: el backend entra al abrir el
 flujo. Es lo que permite medir el audio en una máquina sin tarjeta.
 """
 
+from engine.audio.decode import (
+    INT16_SCALE,
+    SampleRateMismatch,
+    UnsupportedAudioFormat,
+    load_wav,
+    save_wav,
+    to_mono,
+)
 from engine.audio.device import AudioDevice, NullDevice, SounddeviceDevice
 from engine.audio.listener import (
     D0,
@@ -36,13 +44,16 @@ __all__ = [
     "BLOQUE",
     "D0",
     "FRECUENCIA",
+    "INT16_SCALE",
     "PROFUNDIDAD",
     "AudioDevice",
     "AudioRing",
     "Listener",
     "Mixer",
     "NullDevice",
+    "SampleRateMismatch",
     "SounddeviceDevice",
+    "UnsupportedAudioFormat",
     "Voice",
     "azimut_de_bloque",
     "azimut_de_ganancias",
@@ -50,6 +61,9 @@ __all__ = [
     "gains_by_distance",
     "ganancias",
     "ganancias_lineales",
+    "load_wav",
     "potencia_db",
+    "save_wav",
+    "to_mono",
     "tono",
 ]
