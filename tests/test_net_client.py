@@ -862,3 +862,70 @@ class TestP6:
             f"es real hay que medirlo con dispersion ENTRE corridas, que es la que "
             f"decide, y no con el bootstrap de una sola"
         )
+
+
+class TestDeuda12AltasQueNoSeQuedan:
+    """Deuda 12: `_apply` dejaba el mundo local a medias si el juego lanzaba.
+
+    `_write` es código del juego y puede lanzar. Cuando lo hacía, las altas ya
+    estaban hechas y los `NetId` adoptados, pero `applied` seguía en 0 y
+    `last_applied_tick` en `None`: **60 entidades y 60 `NetId` comprometidos de un
+    paquete que el cliente declara no aplicado**, medido en la Fase 13 y vivo
+    desde entonces.
+
+    Hoy se deshacen. **No es atomicidad y no se llama así**: las bajas ya
+    aplicadas no se pueden resucitar y las columnas escritas sobre entidades
+    preexistentes se quedan. Lo que se arregla es lo que el motor sí posee.
+    """
+
+    ESQ = WireSchema([FieldSpec("v", "uint32")])
+    N = 60
+
+    def _cliente(self, *, revienta: bool):
+        creadas: list[int] = []
+
+        def spawn(n: int) -> np.ndarray:
+            ents = np.arange(len(creadas), len(creadas) + n, dtype=np.int64)
+            creadas.extend(ents.tolist())
+            return ents
+
+        def despawn(ents: np.ndarray) -> None:
+            for e in np.asarray(ents).tolist():
+                if e in creadas:
+                    creadas.remove(e)
+
+        def write(_ents, _cols):
+            if revienta:
+                raise RuntimeError("el juego revienta al escribir")
+
+        cli = Client(
+            None, link=LocalLink(), schema=self.ESQ, spawn=spawn, despawn=despawn, write=write
+        )
+        return cli, creadas
+
+    def _paquete(self):
+        ids = np.arange(1, self.N + 1, dtype=np.uint32)
+        datos = self.ESQ.pack(ids, {"v": np.zeros(self.N, np.uint32)}, tick=1, baseline=True)
+        return self.ESQ.unpack(datos)
+
+    def test_si_el_juego_lanza_no_quedan_altas_ni_NetId(self) -> None:
+        cli, creadas = self._cliente(revienta=True)
+        with pytest.raises(RuntimeError):
+            cli._apply(self._paquete())
+
+        assert creadas == [], f"{len(creadas)} entidades huérfanas"
+        assert cli.netids.live_net_ids().size == 0, "NetId adoptados de un paquete no aplicado"
+        assert cli.stats.rolled_back == self.N
+        assert cli.stats.spawned == 0, "el contador de altas cuenta las que se deshicieron"
+        # Y el cliente sigue declarando que NO lo aplicó, que es lo correcto.
+        assert cli.stats.applied == 0 and cli.last_applied_tick is None
+
+    def test_el_camino_sano_no_cambia(self) -> None:
+        """El otro lado. Una vuelta atrás demasiado ansiosa borraría las altas
+        buenas, y eso es peor que el defecto que arregla."""
+        cli, creadas = self._cliente(revienta=False)
+        cli._apply(self._paquete())
+        assert len(creadas) == self.N
+        assert cli.netids.live_net_ids().size == self.N
+        assert cli.stats.spawned == self.N and cli.stats.rolled_back == 0
+        assert cli.stats.applied == 1 and cli.last_applied_tick == 1

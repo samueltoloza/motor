@@ -55,6 +55,10 @@ class ClientStats:
     baselines: int = 0
     spawned: int = 0
     despawned: int = 0
+    #: Altas deshechas porque `_write` del juego lanzó a mitad del paquete. Si no
+    #: es cero, el juego tiene un defecto en su escritura **y el mundo local
+    #: quedó sin las entidades que ese paquete traía**, no a medias.
+    rolled_back: int = 0
     bytes_received: int = 0
     #: Paquetes que llegaron y **no** se pudieron aplicar. Si esto crece, el
     #: cliente está mirando en vez de siguiendo.
@@ -276,14 +280,37 @@ class Client:
         if ids.size:
             resolved = self.netids.net_ids_to_entities(ids)
             missing = resolved < 0
+            nacidas = np.zeros(0, dtype=np.int64)
+            adoptados = np.zeros(0, dtype=np.uint32)
             if missing.any():
                 fresh = self._spawn(int(missing.sum()))
                 fresh = np.asarray(fresh, dtype=np.int64).reshape(-1)
                 for net, ent in zip(ids[missing].tolist(), fresh.tolist(), strict=True):
                     self.netids.adopt(int(net), int(ent))
                 resolved[missing] = fresh
+                nacidas, adoptados = fresh, ids[missing]
                 self.stats.spawned += int(fresh.size)
-            self._write(resolved, packet.columns)
+            try:
+                self._write(resolved, packet.columns)
+            except Exception:
+                # **Se deshace lo que este paquete creó.** `_write` es código del
+                # juego y puede lanzar; antes, cuando lo hacía, quedaban las altas
+                # hechas y los `NetId` adoptados con `applied = 0` y
+                # `last_applied_tick` en `None`. Medido: **60 entidades y 60
+                # `NetId` comprometidos** de un paquete que el cliente declara no
+                # aplicado, y el contador que debía delatarlo marcando cero.
+                #
+                # **Lo que NO se deshace, y por eso esto no se llama atomicidad:**
+                # las bajas ya aplicadas —no se puede resucitar una entidad que el
+                # juego borró— y las columnas que `_write` alcanzara a escribir
+                # sobre entidades **preexistentes**. Eso lo corrige la foto
+                # completa siguiente, no este bloque.
+                if nacidas.size:
+                    self._despawn(nacidas)
+                    self.netids.release(adoptados)
+                    self.stats.spawned -= int(nacidas.size)
+                    self.stats.rolled_back += int(nacidas.size)
+                raise
 
         if packet.scratch and self._arena is not None:
             self._arena.apply(self.world, packet.scratch)
