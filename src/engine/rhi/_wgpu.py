@@ -188,6 +188,7 @@ class WgpuTexture(Texture):
         "_height",
         "_layers",
         "_mips",
+        "_usage",
         "_views",
         "_width",
         "native",
@@ -195,7 +196,14 @@ class WgpuTexture(Texture):
     )
 
     def __init__(
-        self, native, width: int, height: int, fmt: TextureFormat, mips: int = 1, layers: int = 1
+        self,
+        native,
+        width: int,
+        height: int,
+        fmt: TextureFormat,
+        mips: int = 1,
+        layers: int = 1,
+        usage: TextureUsage | None = None,
     ) -> None:
         self.native = native
         self._width = width
@@ -204,6 +212,10 @@ class WgpuTexture(Texture):
         self._mips = mips
         self._layers = layers
         self._destroyed = False
+        # El `usage` con el que se creo. Lo guarda para que `read_texture` pueda
+        # decir «falta COPY_SRC» en vez de dejar que el driver saque un
+        # `GPUValidationError` sin nombre de textura ni de flag.
+        self._usage = usage
         self._views: dict[TextureViewDesc, object] = {}
         # `view` sigue siendo la vista completa por compatibilidad, pero NO es
         # renderizable si hay varios mips: el attachment la rechaza. Para eso
@@ -1058,7 +1070,7 @@ class WgpuGraphicsContext(GraphicsContext):
             mip_level_count=mip_levels,
         )
         self._count_creation()
-        return WgpuTexture(native, width, height, format, mip_levels, array_layers)
+        return WgpuTexture(native, width, height, format, mip_levels, array_layers, usage)
 
     def create_sampler(self, desc: SamplerDesc | None = None) -> WgpuSampler:
         self._check_open()
@@ -1483,11 +1495,28 @@ class WgpuGraphicsContext(GraphicsContext):
     def read_texture(self, texture: WgpuTexture) -> memoryview:
         """Readback bloqueante. SOLO tests/debug (Constitución §5)."""
         self._check_open()
+        aspect_kwargs = {}
         if texture.format.is_depth:
-            raise RhiValidationError(
-                "read_texture no soporta formatos de profundidad en v1 "
-                "(wgpu-py 0.31 no expone el aspecto depth-only)"
-            )
+            # **Segunda enmienda a L0 de la Fase 21, y con medida.** Esto lo
+            # rechazaba diciendo que «wgpu-py 0.31 no expone el aspecto
+            # depth-only». Comprobado en 0.31.1 y **sí lo expone**: dibujando un
+            # quad a z = 0,25 sobre un `clear_value` de 1,0, la lectura devuelve
+            # **0,250000 exacto** donde se dibujó y **1,000000** donde no, con
+            # una cobertura de 50,0000 % sobre media pantalla.
+            #
+            # Hace falta para `R3`, que lee la profundidad y no el color a
+            # propósito: con `clear_value` de alfa 1,0 —todos los del
+            # repositorio— «píxeles no nulos» vale 100 % dibuje lo que dibuje.
+            # La alternativa era escribir la profundidad a un target de color
+            # desde un shader, o sea medir una copia en vez del buffer que la
+            # escena uso de verdad.
+            if texture.format is not TextureFormat.DEPTH32_FLOAT:
+                raise RhiValidationError(
+                    f"read_texture solo lee profundidad en DEPTH32_FLOAT, no en "
+                    f"{texture.format.name}: los formatos con stencil necesitan elegir "
+                    f"aspecto y ninguno se usa hoy"
+                )
+            aspect_kwargs = {"aspect": "depth-only"}
         if texture.format.is_block_compressed:
             # Medido por el panel: wgpu-py devuelve 4× los bytes reales
             # (`_api.py` cuenta `size[1]` en filas de píxel, no de bloque) y
@@ -1498,8 +1527,21 @@ class WgpuGraphicsContext(GraphicsContext):
                 f"read_texture no soporta formatos de bloque ({texture.format.name}): "
                 "wgpu-py devuelve 4× los bytes. Verifica por píxeles sobre el render target."
             )
+        # **La misma guarda que `read_buffer` ya tenía**, y aquí no estaba: el
+        # rechazo general de la profundidad la tapaba, así que al levantarlo una
+        # textura sin `COPY_SRC` dejó de dar un mensaje del motor y pasó a dar un
+        # `GPUValidationError` del driver, que no dice ni qué textura ni qué flag.
+        #
+        # Va **después** de los rechazos por formato a propósito. Aquellos dicen
+        # «esto no se puede leer nunca» y éste dice «a esta textura le falta un
+        # flag»: cuando las dos cosas son ciertas, la primera es la útil.
+        if texture._usage is not None and not (texture._usage & TextureUsage.COPY_SRC):
+            raise RhiValidationError(
+                f"read_texture exige que la textura se creara con TextureUsage.COPY_SRC; "
+                f"esta ({texture.format.name}, {texture.width}×{texture.height}) no lo tiene"
+            )
         data = self._queue.read_texture(
-            {"texture": texture.native},
+            {"texture": texture.native, **aspect_kwargs},
             {"offset": 0, "bytes_per_row": texture.format.row_bytes(texture.width)},
             (texture.width, texture.height, 1),
         )

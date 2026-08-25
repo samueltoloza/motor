@@ -10,6 +10,7 @@ from engine.rhi import (
     BufferUsage,
     ColorAttachment,
     CullMode,
+    DepthAttachment,
     DepthState,
     FeatureBit,
     FilterMode,
@@ -379,15 +380,54 @@ class TestRenderOffscreen:
         finally:
             tex.destroy()
 
-    def test_read_texture_depth_rechazado(self, gfx) -> None:
+    def test_read_texture_sin_copy_src_lo_dice_el_motor(self, gfx) -> None:
+        """La guarda que `read_buffer` ya tenía y `read_texture` no.
+
+        **Este test decía lo contrario hasta la Fase 21.** Afirmaba que la
+        profundidad se rechazaba siempre, porque `wgpu-py 0.31 no expone el
+        aspecto depth-only». Comprobado en 0.31.1: **sí lo expone**, así que el
+        rechazo se levantó y `R3` puede leer la profundidad en vez de una copia
+        escrita a un target de color.
+
+        Al levantarlo apareció lo que el rechazo tapaba: sin `COPY_SRC` la
+        llamada dejaba de dar un mensaje del motor y pasaba a dar un
+        `GPUValidationError` del driver, que no dice ni qué textura ni qué flag.
+        """
         depth = gfx.create_texture(
             width=8,
             height=8,
             format=TextureFormat.DEPTH32_FLOAT,
             usage=TextureUsage.RENDER_TARGET,
         )
-        with pytest.raises(RhiValidationError, match="profundidad"):
+        with pytest.raises(RhiValidationError, match="COPY_SRC"):
             gfx.read_texture(depth)
+
+    def test_read_texture_lee_la_profundidad(self, gfx) -> None:
+        """Y con `COPY_SRC`, la lee. Contra un `clear_value` conocido.
+
+        Se comprueba el **valor**, no que la llamada no lance: una lectura que
+        devolviera un buffer de staging a ceros tampoco lanzaría, y sobre una
+        textura recién creada los ceros se leerían como un resultado plausible.
+        """
+        depth = gfx.create_texture(
+            width=8,
+            height=8,
+            format=TextureFormat.DEPTH32_FLOAT,
+            usage=TextureUsage.RENDER_TARGET | TextureUsage.COPY_SRC,
+        )
+        frame = gfx.begin_frame()
+        assert frame is not None
+        rp = frame.render_pass(
+            colors=(),
+            depth=DepthAttachment(texture=depth, clear_value=0.75),
+            label="solo-profundidad",
+        )
+        rp.end()
+        frame.finish()
+
+        z = np.frombuffer(gfx.read_texture(depth), dtype=np.float32)
+        assert len(z) == 64, f"salieron {len(z)} valores y la textura son 8x8"
+        assert np.allclose(z, 0.75), f"el clear era 0,75 y se leyó [{z.min()}..{z.max()}]"
 
     def test_bind_group_con_tipo_incorrecto(self, gfx) -> None:
         layout = BindGroupLayoutDesc(bindings=(Binding(slot=0, type=BindingType.SAMPLER),))
