@@ -5,7 +5,15 @@ dependencias descendentes son legales. Es aquí donde el `gfx` entra en
 escena, nunca en el `SystemContext` de L2.
 """
 
-from engine.render.camera import FlyCamera, look_at, look_to, orthographic, perspective
+from engine.render.camera import (
+    FOLLOW_FOV_Y,
+    FlyCamera,
+    follow_view_proj,
+    look_at,
+    look_to,
+    orthographic,
+    perspective,
+)
 from engine.render.feature import RenderFeature
 from engine.render.fullscreen import (
     VERTICES_PANTALLA_COMPLETA,
@@ -101,6 +109,7 @@ __all__ = [
     "DEFAULT_SCALE",
     "DEFAULT_SHADOW_SIZE",
     "DEFAULT_WHITE",
+    "FOLLOW_FOV_Y",
     "GEOMETRY_LAYOUTS",
     "HDR_FORMATS",
     "IDENTITY",
@@ -145,6 +154,7 @@ __all__ = [
     "aces_reference",
     "compose_sequence",
     "cube_mesh",
+    "follow_view_proj",
     "light_view_proj",
     "load_gltf_textures",
     "look_at",

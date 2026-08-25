@@ -95,6 +95,7 @@ class FollowCamera:
         "_skin",
         "_tau",
         "eye",
+        "forward",
         "target",
         "up",
     )
@@ -127,6 +128,14 @@ class FollowCamera:
         self.eye = np.zeros(3, dtype=np.float32)
         self.target = np.zeros(3, dtype=np.float32)
         self.up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        #: La direccion de vista **exacta y ya normalizada**, del ojo al foco.
+        #: Se publica para que quien componga la matriz no tenga que sacarla
+        #: restando `target - eye`, que es la cancelacion que `look_to`
+        #: documenta. Medido: a escala de nivel (1e3-1e4 unidades) reconstruirla
+        #: cuesta **0,02 grados**, o sea nada; a 1e6 son 0,86 y a 1e7 son 9,52.
+        #: Asi que esto no arregla un fallo del regimen de juego -- evita una
+        #: resta que no hace falta hacer, igual que `FlyCamera` ya hace.
+        self.forward = np.array([0.0, 0.0, -1.0], dtype=np.float32)
 
     @property
     def nominal_distance(self) -> float:
@@ -232,3 +241,7 @@ class FollowCamera:
 
         self.target = np.ascontiguousarray(self._focus, dtype=np.float32)
         self.eye = np.ascontiguousarray(self._focus + offset * length, dtype=np.float32)
+        # `-offset` porque `offset` va del foco al ojo y la vista va al reves.
+        # Ya esta normalizado arriba, asi que aqui no se vuelve a normalizar:
+        # normalizar dos veces no mejora nada y esconde de donde sale el vector.
+        self.forward = np.ascontiguousarray(-offset, dtype=np.float32)

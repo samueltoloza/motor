@@ -211,3 +211,38 @@ class FlyCamera:
         # `look_to` con la dirección exacta que ya tenemos: pasarla por un
         # punto de mira la destruía por cancelación en float32 (ver `look_to`).
         return look_to(self._eye, self._fwd, self._up) @ perspective(self.fov_y, aspect, near, far)
+
+
+#: Campo de visión vertical del compositor de la cámara de seguimiento. El mismo
+#: que `FlyCamera` usa por omisión: dos cámaras del mismo motor con encuadres
+#: distintos por defecto se lee como un fallo de una de las dos.
+FOLLOW_FOV_Y = math.radians(60.0)
+
+
+def follow_view_proj(
+    camera, aspect: float, *, fov_y: float = FOLLOW_FOV_Y, near: float = 0.1, far: float = 500.0
+) -> np.ndarray:
+    """`view · proj` de una `FollowCamera`. Subsistema 73 de la Fase 21.
+
+    Vive **aquí y no en `engine.camera`** por capas: `engine.camera` es L3 y no
+    puede importar `engine.render` sin arrastrarse la RHI detrás, y eso lo ata
+    `test_layering` desde la Fase 20. Por eso `FollowCamera` devuelve puntos y la
+    matriz la compone quien ya tiene derecho a conocer la proyección.
+
+    Usa `camera.forward` —la dirección exacta que la cámara ya calculó— en vez de
+    `look_at(eye, target, up)`. No es por un fallo del régimen de juego: medido,
+    reconstruir la dirección restando `target - eye` en float32 cuesta **0,02°**
+    a escala de nivel (1e3–1e4 unidades), que es nada. Se degrada a 0,86° a 1e6 y
+    a 9,52° a 1e7. Se hace así porque la resta **no hace falta** y `FlyCamera` ya
+    compone igual: dos formas de armar la misma matriz en el mismo módulo es lo
+    que acaba divergiendo.
+
+    Lanza si la cámara mira a lo largo del «arriba» del mundo —`look_to` lo
+    detecta— en vez de emitir NaN. Un NaN aquí viaja hasta el buffer de uniforms
+    y deja la pantalla negra con el motor creyendo que dibujó.
+    """
+    if aspect <= 0.0:
+        raise ValueError(
+            f"aspect={aspect}: una relación de aspecto no positiva da una matriz sin inversa"
+        )
+    return look_to(camera.eye, camera.forward, camera.up) @ perspective(fov_y, aspect, near, far)

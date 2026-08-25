@@ -331,3 +331,222 @@ class TestS8Camara:
 
         with pytest.raises(ValueError, match="min_distance"):
             FollowCamera(distance=1.0, min_distance=2.0)
+
+
+# --- `R4` de la Fase 21: la cámara apunta a donde dice ----------------------
+
+#: Resolución del encuadre del criterio. Los píxeles son la unidad honesta: una
+#: desviación en NDC no dice nada a quien mira la pantalla, y el mismo error
+#: angular se ve distinto según el campo de visión.
+ANCHO_R4, ALTO_R4 = 1280, 720
+
+
+def _proyectar(camara, punto) -> tuple[float, float] | None:
+    """El punto en píxeles, o `None` si cae **detrás** de la cámara.
+
+    Devolver `None` en vez de un número es la mitad del criterio. Con la vista
+    invertida, `w` sale negativa y la división da coordenadas perfectamente
+    finitas **al otro lado de la pantalla**; peor aún, si además saliera NaN, la
+    comparación `NaN > umbral` es `False` y el sabotaje **pasaría en verde**. Así
+    que el estado se distingue antes de comparar, no después.
+    """
+    from engine.render import follow_view_proj
+
+    m = follow_view_proj(camara, ANCHO_R4 / ALTO_R4)
+    p = np.array([*np.asarray(punto, dtype=np.float32), 1.0], dtype=np.float32) @ m
+    if not np.all(np.isfinite(p)) or float(p[3]) <= 0.0:
+        return None
+    ndc = p[:3] / p[3]
+    return (
+        float((ndc[0] * 0.5 + 0.5) * ANCHO_R4),
+        float((0.5 - ndc[1] * 0.5) * ALTO_R4),
+    )
+
+
+def _correr_r4(*, con_colision: bool = True, yaw_congelado: bool = False):
+    """Un recorrido del slice, proyectando **el cuerpo** frame a frame.
+
+    El cuerpo, y no `camara.target`: proyectar el objetivo de la cámara es una
+    identidad —sale (0,0) exacto, comprobado— así que un criterio montado sobre
+    él pasa con la cámara desconectada.
+    """
+    grid = _nivel_del_slice()
+    camara = FollowCamera()
+    objetivo, yaw, pitch = _recorrido(0)
+    camara.reset(objetivo)
+
+    desviaciones: list[float] = []
+    fuera_de_pantalla = 0
+    detras = 0
+    bloqueados = 0
+    for frame in range(1, FRAMES + 1):
+        objetivo, yaw, pitch = _recorrido(frame)
+        camara.update(
+            objetivo,
+            0.0 if yaw_congelado else yaw,
+            pitch,
+            dt=DT,
+            grid=grid if con_colision else None,
+        )
+        px = _proyectar(camara, objetivo)
+        if px is None:
+            detras += 1
+            continue
+        d = math.hypot(px[0] - ANCHO_R4 / 2, px[1] - ALTO_R4 / 2)
+        desviaciones.append(d)
+        if not (0.0 <= px[0] <= ANCHO_R4 and 0.0 <= px[1] <= ALTO_R4):
+            fuera_de_pantalla += 1
+        if _segmento_bloqueado(grid, camara):
+            bloqueados += 1
+    return {
+        "camara": camara,
+        "desviaciones": desviaciones,
+        "peor": max(desviaciones) if desviaciones else float("inf"),
+        "mediana": float(np.median(desviaciones)) if desviaciones else float("inf"),
+        "fuera_de_pantalla": fuera_de_pantalla,
+        "detras": detras,
+        "bloqueados": bloqueados,
+    }
+
+
+#: Radio admitido del cuerpo alrededor del centro del encuadre, en píxeles.
+#:
+#: Sano mide **224,39 px de peor caso** y 168,34 de mediana sobre 1280×720 — el
+#: cuerpo NO está centrado, y no debe estarlo: la cámara amortigua el foco y
+#: orbita con un `yaw` que no depende de por dónde va el cuerpo. 320 deja ×1,43
+#: sobre el peor caso sano.
+#:
+#: **Este brazo no es el que arbitra, y conviene saberlo.** Medido: con
+#: `grid=None` el peor caso *baja* a 190,79 px y con el `yaw` congelado a 191,16
+#: — o sea que una caja alrededor del centro **no caza ninguno de los dos**. Lo
+#: que sí caza es el frame que cae **detrás de la cámara**, que es lo que produce
+#: la vista invertida: 600 de 600.
+RADIO_R4_PX = 320.0
+
+#: Error admitido entre el azimut del ojo alrededor del objetivo y el `yaw`
+#: pedido. Sano mide **0,0000°**; con el `yaw` congelado, **179,71°**. Este brazo
+#: existe porque sin él ese sabotaje no lo cazaba ninguno de los otros tres.
+AZIMUT_R4_GRADOS = 1.0
+
+
+def _azimut_maximo(*, yaw_congelado: bool) -> float:
+    """Peor desfase entre el azimut del ojo y el `yaw` pedido, en grados.
+
+    Se calcula desde `eye` y `target` —lo que la cámara **publica**— y no desde
+    su estado interno: un juez que leyera el `yaw` que la cámara guardó mediría
+    que la cámara recuerda lo que le dijeron, no que lo aplicó.
+    """
+    grid = _nivel_del_slice()
+    camara = FollowCamera()
+    objetivo, yaw, pitch = _recorrido(0)
+    camara.reset(objetivo)
+    peor = 0.0
+    for frame in range(1, FRAMES + 1):
+        objetivo, yaw, pitch = _recorrido(frame)
+        camara.update(objetivo, 0.0 if yaw_congelado else yaw, pitch, dt=DT, grid=grid)
+        d = camara.eye - camara.target
+        medido = math.atan2(float(d[0]), float(d[2]))
+        err = abs((medido - yaw + math.pi) % (2 * math.pi) - math.pi)
+        peor = max(peor, err)
+    return math.degrees(peor)
+
+
+class TestR4Camara:
+    """`R4` — la cámara apunta a donde dice.
+
+    Cuatro brazos, y **cada sabotaje lo caza uno distinto**. Está medido cuál, y
+    eso importa más que el veredicto: el brazo del encuadre —el que el diseño
+    escribió primero— no caza dos de los cuatro, y sin haberlo medido el criterio
+    habría pasado en verde con la cámara desconectada del `yaw`.
+    """
+
+    def test_el_cuerpo_se_ve_y_cae_dentro_del_encuadre(self) -> None:
+        r = _correr_r4()
+        print(
+            f"{chr(10)}R4 (a) · cuerpo proyectado: peor {r['peor']:.2f} px "
+            f"(puerta {RADIO_R4_PX:.0f}) · mediana {r['mediana']:.2f} · "
+            f"fuera de pantalla {r['fuera_de_pantalla']} · detrás {r['detras']}"
+        )
+        assert r["detras"] == 0, f"{r['detras']} frames con el cuerpo detrás de la cámara"
+        assert r["fuera_de_pantalla"] == 0
+        assert r["peor"] <= RADIO_R4_PX, f"peor desviación {r['peor']:.2f} px"
+        # Rango dinámico: si el cuerpo saliera clavado en el centro, este brazo
+        # estaría midiendo una identidad — que es lo que pasa proyectando
+        # `camara.target` en vez del cuerpo, y por eso no se proyecta el target.
+        assert r["mediana"] > 10.0, "el cuerpo sale centrado: el brazo mide una identidad"
+
+    def test_el_brazo_se_acorta_y_el_juez_independiente_no_encuentra_corte(self) -> None:
+        r = _correr_r4()
+        c = r["camara"]
+        print(
+            f"{chr(10)}R4 (b,c) · acortados {c.shortened_frames} de {c.frames} · "
+            f"bloqueados según el juez independiente {r['bloqueados']}"
+        )
+        assert c.shortened_frames > 0, "el recorrido no acorta ni un frame: no ejerce nada"
+        assert r["bloqueados"] == 0, f"{r['bloqueados']} frames con el segmento cortando"
+
+    def test_el_yaw_pedido_llega_al_ojo(self) -> None:
+        peor = _azimut_maximo(yaw_congelado=False)
+        print(
+            f"{chr(10)}R4 (d) · azimut del ojo vs yaw pedido: {peor:.4f}° "
+            f"(puerta {AZIMUT_R4_GRADOS}°)"
+        )
+        assert peor <= AZIMUT_R4_GRADOS
+
+    def test_sabotaje_sin_rejilla(self) -> None:
+        """`grid=None`. Lo cazan (b) y (c); **el encuadre NO**."""
+        sano = _correr_r4()
+        roto = _correr_r4(con_colision=False)
+        print(
+            f"{chr(10)}R4 sabotaje «grid=None»: acortados "
+            f"{sano['camara'].shortened_frames} -> {roto['camara'].shortened_frames} · "
+            f"bloqueados {sano['bloqueados']} -> {roto['bloqueados']} · "
+            f"peor px {sano['peor']:.2f} -> {roto['peor']:.2f} (el encuadre BAJA: no separa)"
+        )
+        assert roto["camara"].shortened_frames == 0
+        assert roto["bloqueados"] > 0
+        assert roto["peor"] <= RADIO_R4_PX, (
+            "el encuadre empezó a cazar este sabotaje: el comentario de RADIO_R4_PX ya no vale"
+        )
+
+    def test_sabotaje_yaw_congelado(self) -> None:
+        """Lo caza **solo** (d). Sin ese brazo, este sabotaje pasaba en verde."""
+        sano = _azimut_maximo(yaw_congelado=False)
+        roto = _azimut_maximo(yaw_congelado=True)
+        encuadre = _correr_r4(yaw_congelado=True)
+        print(
+            f"{chr(10)}R4 sabotaje «yaw congelado»: azimut {sano:.4f}° -> {roto:.2f}° · "
+            f"peor px {encuadre['peor']:.2f} (puerta {RADIO_R4_PX:.0f}: NO separa) · "
+            f"acortados {encuadre['camara'].shortened_frames}"
+        )
+        assert roto > AZIMUT_R4_GRADOS
+        assert encuadre["peor"] <= RADIO_R4_PX, "el encuadre lo caza ahora: revisa el comentario"
+
+    def test_sabotaje_vista_invertida(self) -> None:
+        """Lo caza (a), y **por `w <= 0`, no por NaN**.
+
+        El diseño avisaba de comprobar el NaN antes de comparar, porque
+        `NaN > umbral` es `False` y el sabotaje pasaría. Medido: aquí **no sale
+        NaN ninguno** — sale `w` negativa, que da coordenadas finitas al otro
+        lado de la pantalla. La guarda que arbitra es la de `w`, y las dos están.
+        """
+        grid = _nivel_del_slice()
+        camara = FollowCamera()
+        objetivo, yaw, pitch = _recorrido(0)
+        camara.reset(objetivo)
+        detras = proyectados = 0
+        for frame in range(1, FRAMES + 1):
+            objetivo, yaw, pitch = _recorrido(frame)
+            camara.update(objetivo, yaw, pitch, dt=DT, grid=grid)
+            camara.forward = -camara.forward
+            px = _proyectar(camara, objetivo)
+            camara.forward = -camara.forward
+            if px is None:
+                detras += 1
+            else:
+                proyectados += 1
+        print(
+            f"{chr(10)}R4 sabotaje «vista invertida»: detrás {detras} de {FRAMES} · "
+            f"proyectables {proyectados}"
+        )
+        assert detras == FRAMES, f"solo {detras} frames detrás: el sabotaje no separa"
