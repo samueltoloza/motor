@@ -62,11 +62,26 @@ UMBRALES = {
     "63_64_frames_con_suelo": 400,
     "64_pares_de_pared": 40,
     "64_frames_con_techo": 60,
-    "65_subpasos": 800,
-    "66_metros_transportados": 3.0,
+    "65_contactos_resueltos": 1000,
+    "66_metros_transportados": 1.0,
     "67_frames_camara_acortada": 20,
-    "68_bloques_con_voz": 100,
+    "68_bloques_con_audio": 100,
 }
+
+#: **Tres de estos siete observables se reescribieron tras la revisión**, porque
+#: medían lo que el guion escribía y no lo que el motor hacía. La demostración
+#: fue constructiva y no admite discusión:
+#:
+#: - `66` acumulaba `abs(offset - previo)`, o sea **la traslación que el guion le
+#:   da a la plataforma**. Con `transport()` sustituido por `return positions`
+#:   —transporte completamente muerto— el observable salía **idéntico bit a bit**
+#:   y `S10` pasaba en verde. Ahora lo publica el motor: metros que de verdad
+#:   desplazó el transporte, y valen cero si no desplaza.
+#: - `65` era `k × frames`, una constante. Con el bucle de subpasos reducido a
+#:   una sola iteración seguía dando 2.400. Ahora cuenta **contactos resueltos**.
+#: - `68` contaba empujes al anillo, o sea ocupación contra el reloj de pared: con
+#:   el decodificador devolviendo **silencio** daba 845 y pasaba. Ahora cuenta
+#:   bloques **con energía**, que es lo que el decodificador produce o no.
 
 #: Lo que el criterio N1 exige a todo lo que publica un veredicto: **declarar sus
 #: puertas**. Se derivan de `UMBRALES` a propósito y no se copian a mano —copiarlas
@@ -162,7 +177,6 @@ def correr(frames: int, *, verbose: bool = True) -> dict:
 
     obs = {k: 0 for k in UMBRALES}
     obs["66_metros_transportados"] = 0.0
-    transportado_previo = None
     stats_mov: dict = {}
     tramo = 0
     frames_en_tramo = 0
@@ -211,9 +225,9 @@ def correr(frames: int, *, verbose: bool = True) -> dict:
             offset = PLATAFORMA_RECORRIDO * float(np.sin(t * 0.7))
             plataforma.set_transform(rigid(None, PLATAFORMA_CENTRO + np.array([offset, 0.0, 0.0])))
 
-            antes = p.copy()
             p, v = mundo.step(p, v, dt=DT, gravity=GRAVEDAD, stats=stats_mov)
-            obs["65_subpasos"] += stats_mov.get("substeps", 0)
+            obs["65_contactos_resueltos"] += stats_mov.get("contacts_resolved", 0)
+            obs["66_metros_transportados"] += stats_mov.get("transported", 0.0)
 
             # --- consultas del cuerpo ------------------------------------
             altura, indice = find_floor(mundo_estatico, p, max_drop=4.0)
@@ -231,24 +245,20 @@ def correr(frames: int, *, verbose: bool = True) -> dict:
             pares, _ = find_walls(mundo_estatico, p, BODY_RADIUS)
             obs["64_pares_de_pared"] += len(pares)
 
-            # --- transporte de la plataforma -----------------------------
-            if mundo.support is not None and mundo.support[0] == plataforma.source_id:
-                if transportado_previo is not None:
-                    obs["66_metros_transportados"] += abs(offset - transportado_previo)
-                transportado_previo = offset
-            else:
-                transportado_previo = None
-
             # --- cámara ---------------------------------------------------
             camara.update(p[0], yaw=t * 0.35, pitch=0.3, dt=DT, grid=mundo_estatico)
 
             # --- audio ----------------------------------------------------
-            if anillo.push(mezclador.mezclar()) and voz.viva:
-                obs["68_bloques_con_voz"] += 1
+            # **Energía, no empujes.** Contar `push` con hueco medía ocupación
+            # del anillo contra el reloj de pared, y pasaba con el decodificador
+            # devolviendo silencio.
+            bloque = mezclador.mezclar()
+            if float(np.abs(bloque).sum()) > 0.0:
+                obs["68_bloques_con_audio"] += 1
+            anillo.push(bloque)
 
             if not np.all(np.isfinite(p)):
                 raise SystemExit(f"frame {frame}: la posición dejó de ser finita ({p})")
-            del antes
     finally:
         dispositivo.stop()
 

@@ -77,6 +77,17 @@ CELL_PERCENTILE = 20.0
 #: venir sin cronometrar nada.
 MAX_CELL_OCCUPANCY = 30
 
+#: Techo duro de celdas. `MAX_CELL_OCCUPANCY` guarda la dirección contraria
+#: —celda demasiado gruesa— y nada guardaba ésta: la revisión midió que una malla
+#: de **320 triángulos** con un 37 % de detalle fino (un remache, una junta) hacía
+#: que `suggest_cell_size` pidiera una celda de 5e-4 y la rejilla reclamara
+#: **23,9 GiB**. Falla ruidosamente por `MemoryError`, que es lo mejor de lo malo,
+#: pero el mensaje no dice qué hacer. Con el techo, sí.
+#:
+#: 4 millones de celdas son ~64 MB entre `counts` y `start`: holgado para un
+#: nivel y muy por debajo del punto en que la máquina se rinde.
+MAX_CELLS = 4_000_000
+
 
 def suggest_cell_size(mesh: CollisionMesh, *, percentile: float = CELL_PERCENTILE) -> float:
     """Tamaño de celda a partir de la geometría, por percentil bajo.
@@ -146,6 +157,18 @@ class TriangleGrid:
         max_z = float(bbox[:, 3].max())
         self._cells_x = max(1, int(np.floor((max_x - self._min_x) / self._cell_size)) + 1)
         self._cells_z = max(1, int(np.floor((max_z - self._min_z) / self._cell_size)) + 1)
+
+        if self._cells_x * self._cells_z > MAX_CELLS:
+            sugerido = np.sqrt(
+                (max_x - self._min_x + 1.0) * (max_z - self._min_z + 1.0) / MAX_CELLS
+            )
+            raise ValueError(
+                f"la celda {self._cell_size:.6g} pide "
+                f"{self._cells_x * self._cells_z:.3e} celdas sobre un mundo de "
+                f"{max_x - self._min_x:.1f}x{max_z - self._min_z:.1f}, por encima del "
+                f"techo de {MAX_CELLS:.0e}. Con esta malla haría falta cell_size >= "
+                f"{sugerido:.6g}, o un índice que no sea una rejilla uniforme"
+            )
 
         cx0, cz0, cx1, cz1 = self._cell_span(bbox)
         span_x = (cx1 - cx0 + 1).astype(np.int64)
@@ -304,6 +327,11 @@ class TriangleGrid:
         silencio. Es el modo de fallo que `engine.physics.collision` ya
         documentó a base de sufrirlo, y el ×1,68 no lo compra.
         """
+        # `radius` admite escalar **o un valor por punto**. Lo segundo existe
+        # porque `raycast` necesita la caja de *su* segmento y no la del más
+        # largo del lote: con un radio común, un rayo largo dilataba la caja de
+        # todos y multiplicaba los candidatos por 88.
+        radius = np.asarray(radius, dtype=np.float32)
         box = np.stack((x - radius, z - radius, x + radius, z + radius), axis=1)
         cx0, cz0, cx1, cz1 = self._cell_span(box)
         span_x = cx1 - cx0 + 1

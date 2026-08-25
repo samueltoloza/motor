@@ -73,10 +73,29 @@ SUELO_MUESTRA = 30_000
 SUELO_FLOPS = 5_760_000
 SUELO_DTYPE = np.float32
 
-#: Lo que el suelo mide en esta máquina, de la Fase 17 (subsistema 62). Se
-#: publica junto al medido de la corrida: si se separan, la máquina cambió y los
-#: umbrales derivados hay que rederivarlos, no ignorarlos.
-SUELO_DE_REFERENCIA_MS = 0.8817
+# **La identidad, a nivel de módulo.** Vivía en `main()`, así que importar el
+# banco y llamar `medir()`/`publicar()` no la disparaba: el mutante que la Fase 16
+# mató —mover los factores del bloque dejando el producto igual— estaba vivo otra
+# vez aquí. Subir el trabajo sin declararlo infla el denominador y con él el
+# presupuesto efectivo de las dos puertas.
+assert SUELO_ITERACIONES * 2 * SUELO_MUESTRA == SUELO_FLOPS, (
+    "la identidad del suelo no cuadra: subir el trabajo sin declararlo inflaría "
+    "el denominador y con él el presupuesto efectivo de las dos puertas"
+)
+
+#: **El de la colonia, no uno propio.** Este banco decía «no se reinventa la
+#: unidad» y luego escribía 0,8817 donde `games/colonia` fija **0,9882** para el
+#: mismo bloque declarado: 12,08 % de presupuesto regalado en las dos puertas.
+#: El 0,8817 era el número de la Fase 17 para la *independencia de escala*, que
+#: es otra medida — y el comentario de la colonia ya advierte que una referencia
+#: tomada en un solo estado térmico «no es la referencia de la máquina, es la de
+#: ese rato».
+SUELO_DE_REFERENCIA_MS = 0.9882
+
+#: Deriva máxima admitida entre el suelo medido y el de referencia. Por encima,
+#: la máquina no es la que caracterizó los umbrales y el banco no publica
+#: veredicto. Es la frontera que la colonia declara.
+DERIVA_MAXIMA = 1.10
 
 #: Por encima de esto, el suelo dispersa más de lo que dispersa solo y la máquina
 #: no estaba quieta. La Fase 17 midió 1,041 de dispersión intrínseca y ×3,09 de
@@ -190,6 +209,8 @@ def medir(rondas: int = 41) -> dict:
     p1_lista = [tuple(map(float, p1[0]))]
     v1_lista = [tuple(map(float, v1[0]))]
 
+    estado = {"p16": p16_lista, "v16": v16_lista}
+
     def ciclo_escalar(pl, vl):
         """El ciclo por el camino que el diseño manda para `M < M_CROSSOVER`.
 
@@ -199,9 +220,16 @@ def medir(rondas: int = 41) -> dict:
         es el defecto F14-N4 que el panel encontró en el `S6` del v1 — medir en
         el régimen donde la conclusión conviene.
         """
-        find_floor(grid, np.asarray(pl, dtype=np.float32), max_drop=4.0)
-        find_walls(grid, np.asarray(pl, dtype=np.float32), BODY_RADIUS)
-        escalar.move_and_slide(pl, vl, dt=DT, substeps=k, gravity=-18.0)
+        arr = np.asarray(pl, dtype=np.float32)
+        find_floor(grid, arr, max_drop=4.0)
+        find_walls(grid, arr, BODY_RADIUS)
+        # **El retorno se conserva.** Descartarlo dejaba el estado congelado, así
+        # que las 41 rondas medían cuarenta y una veces la misma configuración
+        # inicial: los cuerpos no se movían, no penetraban y el resolvedor no
+        # trabajaba. Un banco que mide un frame que nunca avanza no mide el frame.
+        estado["p16"], estado["v16"] = escalar.move_and_slide(
+            pl, vl, dt=DT, substeps=k, gravity=-18.0
+        )
 
     def ciclo_completo(p, v):
         """Lo que un cuerpo hace de verdad en un frame: moverse y preguntar.
@@ -215,7 +243,7 @@ def medir(rondas: int = 41) -> dict:
 
     variantes = {
         "suelo": lambda: _bloque_de_suelo(a, b),
-        "movimiento_16": lambda: _cronometrar(lambda: ciclo_escalar(p16_lista, v16_lista)),
+        "movimiento_16": lambda: _cronometrar(lambda: ciclo_escalar(estado["p16"], estado["v16"])),
         "movimiento_16_numpy": lambda: _cronometrar(lambda: ciclo_completo(p16, v16)),
         "movimiento_32": lambda: _cronometrar(lambda: ciclo_completo(p32, v32)),
         "consulta_1000": lambda: _cronometrar(lambda: find_floor(grande, p1k, max_drop=4.0)),
@@ -315,17 +343,33 @@ def publicar(datos: dict) -> int:
         "movimiento_16_cuerpos": res["movimiento_16"]["p50"] / suelo,
         "consulta_1000_cuerpos": res["consulta_1000"]["p50"] / suelo,
     }
-    print("\n  puertas (cociente contra el suelo fijo):")
+    absolutos = {"movimiento_16_cuerpos": MOVIMIENTO_MS, "consulta_1000_cuerpos": CONSULTA_MS}
+    deriva = suelo / SUELO_DE_REFERENCIA_MS
+    arbitrable = limpia and deriva <= DERIVA_MAXIMA
+
+    # **Conjuncion, porque el cociente solo no basta.** La puerta en milisegundos
+    # es `umbral x suelo_medido`, asi que un suelo lento **regala presupuesto**:
+    # con la maquina un 31 % mas lenta la de movimiento pasaba de 1,0 a 1,31 ms
+    # sin que nadie lo dijera, y con el x3,09 de contencion que este modulo
+    # declara llegaria a 3,09. El absoluto del §4 es el techo que impide que el
+    # denominador siga a la maquina hasta regalar margen. Misma receta que la
+    # colonia adopto en la Fase 16.
+    print(f"{chr(10)}  puertas - conjuncion: cociente sobre el suelo Y absoluto del §4")
     fallos = []
     for nombre, valor in veredicto.items():
         umbral = PUERTAS[nombre]["umbral"]
-        ok = valor <= umbral
         equivalente = valor * suelo
+        pasa_cociente = valor <= umbral
+        pasa_absoluto = equivalente <= absolutos[nombre]
+        ok = pasa_cociente and pasa_absoluto
+        marca = "S/V " if not arbitrable else ("OK  " if ok else "ROJO")
         print(
-            f"    {'OK  ' if ok else 'ROJO'} {nombre:<22} {valor:7.4f} / {umbral:.4f}  "
-            f"(= {equivalente:.4f} ms contra el absoluto del §4)"
+            f"    {marca} {nombre:<22} {valor:7.4f} / {umbral:.4f}"
+            f"{'' if pasa_cociente else ' (cociente)'}  .  "
+            f"{equivalente:.4f} ms / {absolutos[nombre]:.2f}"
+            f"{'' if pasa_absoluto else ' (absoluto)'}"
         )
-        if not ok:
+        if arbitrable and not ok:
             fallos.append(nombre)
 
     salida = RAIZ / "docs" / "fase20-s28.json"
@@ -339,6 +383,8 @@ def publicar(datos: dict) -> int:
                 "suelo_referencia_ms": SUELO_DE_REFERENCIA_MS,
                 "suelo_dispersion": dispersion,
                 "maquina_quieta": limpia,
+                "arbitrable": arbitrable,
+                "deriva_del_suelo": deriva,
                 "resumen": res,
                 "cocientes": veredicto,
                 "puertas": {n: p["umbral"] for n, p in PUERTAS.items()},
@@ -350,6 +396,18 @@ def publicar(datos: dict) -> int:
     )
     print(f"\n  JSON en {salida.relative_to(RAIZ)}")
 
+    if not arbitrable:
+        # **El aviso dejo de ser cosmetico.** Antes se imprimia «maquina no
+        # quieta» y el veredicto se calculaba igual: el JSON que el commit
+        # publico llevaba `maquina_quieta: false` con un veredicto dentro. Un
+        # absoluto medido con la maquina sucia no es publicable (§4.1), asi que
+        # no se publica.
+        print(
+            f"{chr(10)}S6 SIN VEREDICTO: dispersion {dispersion:.3f} (limite "
+            f"{DISPERSION_LIMPIA}) . deriva del suelo {deriva:.3f} (limite "
+            f"{DERIVA_MAXIMA}). Los cocientes de arriba valen; el veredicto no."
+        )
+        return 2
     if fallos:
         print(f"\nS6 NO SUPERADO: {fallos}")
         return 1
@@ -358,10 +416,6 @@ def publicar(datos: dict) -> int:
 
 
 def main() -> int:
-    assert SUELO_ITERACIONES * 2 * SUELO_MUESTRA == SUELO_FLOPS, (
-        "la identidad del suelo no cuadra: subir el trabajo sin declararlo "
-        "inflaría el denominador y con él el presupuesto efectivo de las dos puertas"
-    )
     rondas = int(sys.argv[1]) if len(sys.argv) > 1 else 41
     return publicar(medir(rondas))
 

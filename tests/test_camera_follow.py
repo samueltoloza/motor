@@ -20,12 +20,17 @@ Se sustituye por dos brazos comprobables:
 import math
 
 import numpy as np
+import pytest
 
 from collision_meshes import closed_box
-from engine.camera.follow import CLOSE_FRACTION, FollowCamera
+from engine.camera.follow import (
+    CLOSE_FRACTION,
+    CONTACT_SKIN,
+    MIN_DISTANCE,
+    FollowCamera,
+)
 from engine.collision.grid import TriangleGrid
 from engine.collision.mesh import CollisionMesh
-from engine.collision.queries import raycast
 from engine.collision.resolve import DT
 
 SIZE = 20.0
@@ -34,6 +39,26 @@ FRAMES = 600
 
 def _nivel() -> TriangleGrid:
     return TriangleGrid(CollisionMesh(*closed_box(SIZE)), cell_size=2.0)
+
+
+def _nivel_del_slice() -> TriangleGrid:
+    """El nivel del producto, y **no es un extra**: es donde el defecto existe.
+
+    La caja cerrada tiene todas sus caras orientadas hacia dentro, así que un
+    `raycast` con descarte de caras traseras da **exactamente los mismos
+    impactos**: medido, 2.161 contra 2.161 sobre 4.000 rayos, cero diferencias.
+    Ese mutante —el que el docstring de `raycast` dice que dejaría «a la cámara
+    atravesándola sin enterarse»— era **semánticamente equivalente** ahí, y por
+    eso sobrevivía a todo lo que se le echara.
+
+    Sobre el nivel del slice, con sus paredes y su voladizo de una sola cara, el
+    mismo mutante cambia **652 de 4.000** rayos (2.023 impactos → 1.477). El
+    diagnóstico no era «el banco tiene poco margen»: era que el banco medía
+    sobre la única geometría del repositorio donde el defecto no se manifiesta.
+    """
+    from games.plataformas.nivel import build_level
+
+    return TriangleGrid(CollisionMesh(*build_level()), cell_size=1.5)
 
 
 def _recorrido(frame: int):
@@ -57,18 +82,70 @@ def _recorrido(frame: int):
 
 
 def _segmento_bloqueado(grid: TriangleGrid, camara: FollowCamera) -> bool:
-    """¿El segmento ojo-objetivo corta algún triángulo?
+    """¿El segmento ojo-objetivo corta algún triángulo? **Juez independiente.**
 
-    Se lanza desde el objetivo hacia el ojo, y se admite impacto **más allá** del
-    ojo: eso es geometría detrás de la cámara, que no bloquea nada.
+    Möller–Trumbore en float64 contra **todos** los triángulos de la malla,
+    escrito aquí y no importado.
+
+    La primera versión llamaba a `raycast` —el mismo que usa la cámara, con el
+    mismo origen, la misma dirección y una distancia menor—, así que todo
+    triángulo que la cámara perdía, el juez lo perdía también: el brazo era
+    **estructuralmente infalsable**. La revisión lo demostró sembrando dos
+    mutantes en `raycast` —recortar el test baricéntrico a 0,80 y añadir descarte
+    de caras traseras— y viéndolos pasar en verde, con la cámara cayendo de 391 a
+    174 frames acortados. El segundo es exactamente lo que el docstring de
+    `raycast` dice que dejaría «a la cámara atravesándola sin enterarse».
     """
-    delta = camara.eye - camara.target
+    mesh = grid.mesh
+    origen = camara.target.astype(np.float64)
+    delta = camara.eye.astype(np.float64) - origen
     largo = float(np.linalg.norm(delta))
     if largo <= 1e-6:
         return False
-    direccion = (delta / largo)[None, :].astype(np.float32)
-    t, _ = raycast(grid, camara.target[None, :], direccion, largo)
-    return bool(np.isfinite(t[0]) and t[0] < largo - 1e-3)
+    d = delta / largo
+
+    a = mesh.v0.astype(np.float64)
+    e1 = mesh.v1.astype(np.float64) - a
+    e2 = mesh.v2.astype(np.float64) - a
+    pv = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, pv)
+    vivo = np.abs(det) > 1e-12
+    inv = np.where(vivo, 1.0 / np.where(vivo, det, 1.0), 0.0)
+    tv = origen - a
+    u = np.einsum("ij,ij->i", tv, pv) * inv
+    qv = np.cross(tv, e1)
+    v = (qv @ d) * inv
+    t = np.einsum("ij,ij->i", e2, qv) * inv
+    corta = vivo & (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0) & (t > 1e-3) & (t < largo - 1e-3)
+    return bool(np.any(corta))
+
+
+def _primer_impacto_bruto(grid: TriangleGrid, origen, direccion, max_d: float) -> float:
+    """Primer impacto por fuerza bruta, float64, contra todos los triángulos.
+
+    Es el oráculo del **acortado**, no solo del segmento. Comparar la longitud
+    efectiva del brazo contra este número caza cualquier `raycast` que pierda
+    impactos, sin depender de que la geometría del banco tenga caras que el
+    defecto concreto descarte — que es lo que dejaba pasar el mutante del
+    descarte de caras traseras aunque el juez ya fuera independiente.
+    """
+    mesh = grid.mesh
+    a = mesh.v0.astype(np.float64)
+    e1 = mesh.v1.astype(np.float64) - a
+    e2 = mesh.v2.astype(np.float64) - a
+    o = np.asarray(origen, dtype=np.float64)
+    d = np.asarray(direccion, dtype=np.float64)
+    pv = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, pv)
+    vivo = np.abs(det) > 1e-12
+    inv = np.where(vivo, 1.0 / np.where(vivo, det, 1.0), 0.0)
+    tv = o - a
+    u = np.einsum("ij,ij->i", tv, pv) * inv
+    qv = np.cross(tv, e1)
+    v = (qv @ d) * inv
+    t = np.einsum("ij,ij->i", e2, qv) * inv
+    ok = vivo & (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0) & (t >= 0.0) & (t <= max_d)
+    return float(np.min(np.where(ok, t, np.inf)))
 
 
 def _correr(*, con_colision: bool):
@@ -98,6 +175,59 @@ class TestS8Camara:
         # nada y un cero se lee como éxito cuando es ausencia de prueba.
         assert camara.shortened_frames > 0, (
             "la cámara no tuvo que acortar ni un frame: el recorrido no ejerce el criterio"
+        )
+
+    @pytest.mark.parametrize("cual", ["caja", "slice"])
+    def test_el_brazo_acortado_coincide_con_su_oraculo(self, cual) -> None:
+        """El acortado, contra fuerza bruta en float64. **Frame a frame.**
+
+        El brazo del segmento no bastaba. Aunque el juez dejó de compartir
+        `raycast` con la cámara, seguía sin cazar un `raycast` que pierde
+        impactos: la revisión sembró el descarte de caras traseras —el defecto
+        que el propio docstring de `raycast` dice que dejaría «a la cámara
+        atravesándola sin enterarse»— y los números no se movieron, porque en
+        esta geometría el rayo golpea todas las caras por el lado que el mutante
+        conserva. El margen estructural medido era ×5,07.
+
+        Comparar la **longitud efectiva del brazo** contra el primer impacto
+        calculado aparte no depende de eso: si el `raycast` pierde un impacto, la
+        cámara no acorta y el número diverge del oráculo.
+        """
+        grid = _nivel() if cual == "caja" else _nivel_del_slice()
+        camara = FollowCamera()
+        objetivo, yaw, pitch = _recorrido(0)
+        camara.reset(objetivo)
+
+        peor = 0.0
+        acortados = 0
+        for frame in range(1, FRAMES + 1):
+            objetivo, yaw, pitch = _recorrido(frame)
+            camara.update(objetivo, yaw, pitch, dt=DT, grid=grid)
+
+            direccion = camara.eye - camara.target
+            largo = float(np.linalg.norm(direccion))
+            if largo <= 1e-9:
+                continue
+            t = _primer_impacto_bruto(
+                grid, camara.target, direccion / largo, camara.nominal_distance
+            )
+            esperado = (
+                camara.nominal_distance
+                if not np.isfinite(t)
+                else max(MIN_DISTANCE, t - CONTACT_SKIN)
+            )
+            if esperado < camara.nominal_distance - 1e-6:
+                acortados += 1
+            peor = max(peor, abs(camara.distance - esperado))
+
+        print(
+            f"S8 acortado contra su oráculo [{cual}]: peor desviación {peor:.3e} m "
+            f"en {FRAMES} frames, {acortados} acortados"
+        )
+        assert acortados > 0, "el oráculo no vio ni un frame que hubiera que acortar"
+        assert peor < 1e-3, (
+            f"la longitud del brazo se separó {peor:.3e} m de la que da la fuerza "
+            "bruta: el raycast de la cámara está perdiendo impactos"
         )
 
     def test_el_sabotaje_de_desactivar_el_acortado_separa(self) -> None:
@@ -137,12 +267,12 @@ class TestS8Camara:
         a = FollowCamera()
         a.reset(objetivo)
         for _ in range(60):
-            a.update(lejos, 0.0, 0.0, dt=1.0 / 60.0)
+            a.update(lejos, 0.0, 0.0, dt=1.0 / 60.0, grid=None)
 
         b = FollowCamera()
         b.reset(objetivo)
         for _ in range(30):
-            b.update(lejos, 0.0, 0.0, dt=1.0 / 30.0)
+            b.update(lejos, 0.0, 0.0, dt=1.0 / 30.0, grid=None)
 
         assert np.allclose(a.target, b.target, atol=2e-3), (
             f"a 60 Hz el foco quedó en {a.target} y a 30 Hz en {b.target}"
@@ -157,14 +287,43 @@ class TestS8Camara:
         """
         camara = FollowCamera()
         camara.reset(np.array([1.0, 0.0, 1.0], dtype=np.float32))
-        camara.update(np.array([1.0, 0.0, 1.0], dtype=np.float32), 0.0, 0.0, dt=DT)
+        camara.update(np.array([1.0, 0.0, 1.0], dtype=np.float32), 0.0, 0.0, dt=DT, grid=None)
         cerca = camara.target.copy()
 
         camara.reset(np.array([50.0, 0.0, 50.0], dtype=np.float32))
-        camara.update(np.array([50.0, 0.0, 50.0], dtype=np.float32), 0.0, 0.0, dt=DT)
+        camara.update(np.array([50.0, 0.0, 50.0], dtype=np.float32), 0.0, 0.0, dt=DT, grid=None)
         assert np.linalg.norm(camara.target - cerca) > 60.0, (
             "el reset amortiguó en vez de colocar: la cámara viajaría por el nivel"
         )
+
+    def test_el_sabotaje_no_puede_colarse_por_omision(self) -> None:
+        """`grid` no tiene valor por defecto, y esa es la mitad del criterio.
+
+        Lo tuvo: `grid=None` desactiva el acortado y era lo que salía por
+        omisión, así que quien olvidara pasar la rejilla obtenía **la cámara
+        saboteada en silencio**. Desactivarlo tiene que ser un acto deliberado
+        que se vea en el diff.
+        """
+        import pytest
+
+        camara = FollowCamera()
+        camara.reset(np.zeros(3, dtype=np.float32))
+        with pytest.raises(TypeError, match="grid"):
+            camara.update(np.zeros(3, dtype=np.float32), 0.0, 0.0, dt=DT)
+
+    def test_un_angulo_no_finito_lanza(self) -> None:
+        """Un NaN en yaw hacía que la cámara mirase al +Z sin decir nada.
+
+        La normalización caía al fallback `[0,0,1]` porque `norm > 0.0` es
+        `False` con NaN. El módulo de audio valida NaN en la puerta desde la
+        Fase 10; éste no lo hacía.
+        """
+        import pytest
+
+        camara = FollowCamera()
+        camara.reset(np.zeros(3, dtype=np.float32))
+        with pytest.raises(ValueError, match="finito"):
+            camara.update(np.zeros(3, dtype=np.float32), float("nan"), 0.0, dt=DT, grid=None)
 
     def test_una_configuracion_imposible_lanza(self) -> None:
         """El brazo tiene que poder acortarse y su cota ser positiva."""

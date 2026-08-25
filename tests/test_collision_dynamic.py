@@ -53,6 +53,12 @@ def _placa(size: float = 8.0, divisions: int = 8) -> TriangleGrid:
     return TriangleGrid(mesh, cell_size=max(step, 0.5))
 
 
+def _rot_z(angulo: float) -> np.ndarray:
+    """Rotación alrededor de Z: inclina la placa sin sacarla del plano XZ."""
+    c, s = np.cos(angulo), np.sin(angulo)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
 def _mundo(instancias):
     mundo = DynamicWorld()
     for m in instancias:
@@ -84,27 +90,31 @@ class TestS7aTransporteFiel:
         for frame in range(1, FRAMES + 1):
             t = frame * DT
             matriz = rigid(rotation_y(omega * t), (vx * t, 0.0, 0.0))
+            placa.set_transform(matriz)
+
+            # **Los sabotajes transportan UNA vez, igual que el camino sano.**
+            # Antes aplicaban su transporte y luego `step` volvía a transportar
+            # con el delta correcto: 1.201 llamadas en 600 frames, y las cifras
+            # publicadas —357,6 y 408,6 cm— eran de «transportar doble», no del
+            # defecto declarado. Con `transport=False` el frame no transporta y
+            # el banco mide el sabotaje que dice medir.
             if sabotaje == "solo_traslacion":
                 # El delta pierde la rotación: la plataforma gira debajo del
                 # cuerpo y el cuerpo no se entera.
-                matriz_transporte = rigid(None, (vx * t, 0.0, 0.0))
-                anterior = placa.transform
-                placa.set_transform(matriz_transporte)
-                p = np.array(mundo.transport(p), dtype=np.float32)
-                placa._transform = matriz  # la geometría sí gira
-                placa._previous = anterior
+                solo_t = rigid(None, (vx * DT, 0.0, 0.0))
+                p = np.ascontiguousarray(
+                    (p.astype(np.float64) @ solo_t[:3, :3].T + solo_t[:3, 3]), dtype=np.float32
+                )
             elif sabotaje == "euler":
-                # Integrar v + ω×r en vez de aplicar la transformada rígida.
-                centro = np.array([vx * (t - DT), 0.0, 0.0], dtype=np.float64)
+                # Integrar v + ω×r por Euler en vez de aplicar la transformada.
+                centro = np.array([vx * t, 0.0, 0.0], dtype=np.float64)
                 r = p[0].astype(np.float64) - centro
                 giro = np.cross(np.array([0.0, omega, 0.0]), r)
                 p = (p[0].astype(np.float64) + (giro + np.array([vx, 0.0, 0.0])) * DT).astype(
                     np.float32
                 )[None, :]
-                placa.set_transform(matriz)
-            else:
-                placa.set_transform(matriz)
-            p, v = mundo.step(p, v, dt=DT)
+
+            p, v = mundo.step(p, v, dt=DT, transport=sabotaje is None)
 
         local_final = (invert_rigid(placa.transform) @ np.append(p[0], 1.0))[:3]
         return float(np.linalg.norm(local_final - local_inicial)) * 100.0  # cm
@@ -211,6 +221,23 @@ class TestS7cDosPlataformas:
         a = DynamicMesh(grid, source_id=1, transform=rigid(None, (-0.5, 0.0, 0.0)))
         b = DynamicMesh(grid, source_id=2, transform=rigid(None, (0.5, 0.0, 0.0)))
         return a, b
+
+    def _dos_placas_inclinadas(self, angulo: float = 0.15):
+        """Dos placas **inclinadas**, que es donde el defecto de C3 existe.
+
+        Con placas horizontales el resolvedor secuencial da **0,000e+00** de
+        diferencia entre permutaciones: la revisión escribió el defecto y lo
+        midió, y el brazo lo dejaba pasar en verde. El diseño midió sus 12,6 cm
+        con inclinaciones de 0,15 y 0,35 rad, y el banco las había puesto planas.
+        Con 0,15 rad el defecto reaparece: 0,113 m.
+        """
+        grid = _placa(size=16.0, divisions=8)
+        inclina_a = rigid(_rot_z(angulo), (-0.5, 0.0, 0.0))
+        inclina_b = rigid(_rot_z(-angulo), (0.5, 0.0, 0.0))
+        return (
+            DynamicMesh(grid, source_id=1, transform=inclina_a),
+            DynamicMesh(grid, source_id=2, transform=inclina_b),
+        )
 
     def _correr(self, config: str, *, orden_invertido=False, politica="single"):
         a, b = self._dos_placas()
@@ -327,17 +354,34 @@ class TestS7cDosPlataformas:
         )
 
     def test_c3_el_resultado_no_depende_del_orden_de_la_lista(self) -> None:
-        """El brazo que caza la resolución secuencial.
+        """El brazo que caza la resolución secuencial, **en placas inclinadas**.
 
         El panel midió **12,6 cm** de diferencia entre resolver A→B y B→A **con
         penetración residual exactamente cero** en las dos. `S5` no puede verlo:
-        mide penetración, y la penetración está resuelta. Este brazo lo ve
-        porque compara las dos permutaciones.
+        mide penetración, y la penetración está resuelta.
+
+        **Y el banco lo medía donde el defecto no existe.** La revisión escribió
+        el resolvedor secuencial y sobre placas horizontales dio 0,000e+00 en las
+        dos permutaciones: el brazo pasaba en verde con el defecto sembrado. El
+        régimen de la tabla del diseño son placas **inclinadas**, y ahí el mismo
+        defecto da 0,113 m. Con la V, el cuerpo se encaja entre dos superficies
+        no paralelas y el orden empieza a importar.
         """
-        p_directo, _, _ = self._correr("gira_y_traslada")
-        p_invertido, _, _ = self._correr("gira_y_traslada", orden_invertido=True)
-        diferencia = float(np.max(np.abs(p_directo - p_invertido)))
-        print(f"S7c dependencia del orden: {diferencia:.3e} m")
+        a, b = self._dos_placas_inclinadas()
+        directo = _mundo([a, b])
+        a2, b2 = self._dos_placas_inclinadas()
+        invertido = _mundo([b2, a2])
+
+        p1 = np.array([[0.0, BODY_RADIUS + 0.2, 0.0]], dtype=np.float32)
+        p2 = p1.copy()
+        v1 = np.zeros((1, 3), dtype=np.float32)
+        v2 = v1.copy()
+        for _ in range(240):
+            p1, v1 = directo.step(p1, v1, dt=DT, gravity=-9.81)
+            p2, v2 = invertido.step(p2, v2, dt=DT, gravity=-9.81)
+
+        diferencia = float(np.max(np.abs(p1 - p2)))
+        print(f"S7c dependencia del orden (placas inclinadas): {diferencia:.3e} m")
         assert diferencia <= 1e-4, (
             f"{diferencia:.3e} m de diferencia entre las dos permutaciones: la "
             "resolución no es unificada"

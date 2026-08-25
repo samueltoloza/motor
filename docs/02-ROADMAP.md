@@ -644,7 +644,15 @@ marcado era simétrico y confundía *marcar de más* —que es legal y es lo que
 colonia hace— con *marcado roto*, así que habría apagado el subsistema 56 en
 producción con **cero entidades mal en el cliente**.
 
-## Fase 20 — Superficies 🔨 (abierta 2026-08-24 · [diseño v2](design/fase20-v2.md) · [panel](design/fase20-v1-panel.md) · [diseño v1](design/fase20-v1.md))
+## Fase 20 — Superficies 🔨 (abierta 2026-08-24 · [informe](fase20-informe.md) · [diseño v2](design/fase20-v2.md) · [panel](design/fase20-v1-panel.md) · [diseño v1](design/fase20-v1.md))
+
+**Los seis subsistemas y el slice están entregados; `S6` queda SIN VEREDICTO** y
+la deuda está declarada en el informe. Lo que la fase enseña no es el código —el
+motor salió razonablemente sano— sino que **el aparato que lo verifica no lo
+estaba**: el panel derribó los diez criterios del diseño antes de escribir una
+línea, y la revisión adversarial encontró **seis mutantes sembrados en el motor
+que pasaban la batería en verde**, entre ellos el transporte de plataformas
+completamente muerto publicando su observable **idéntico bit a bit**.
 
 **La primera fase de capacidad después de cinco de instrumento, red y acabado, y
 la eligió el director.** Diecinueve fases construyeron un motor de simulación:

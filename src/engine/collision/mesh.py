@@ -156,6 +156,18 @@ class CollisionMesh:
         if faces.ndim != 2 or faces.shape[1] != 3:
             raise ValueError(f"faces debe ser (t, 3), no {faces.shape}")
 
+        # **Por los dos lados.** Por arriba numpy ya lanza `IndexError`; por
+        # abajo, un índice negativo **envuelve en silencio** y construye un
+        # triángulo plausible pero equivocado, que la clasificación acepta, la
+        # rejilla indexa y las consultas devuelven. Un buffer de índices firmado
+        # que desborda produce exactamente eso.
+        if len(faces) and (int(faces.min()) < 0 or int(faces.max()) >= len(positions)):
+            raise ValueError(
+                f"índices de cara fuera de rango [0, {len(positions)}): "
+                f"min={int(faces.min())}, max={int(faces.max())}. Un índice negativo "
+                f"envuelve al final del buffer y produce geometría equivocada sin fallar"
+            )
+
         v0 = positions[faces[:, 0]]
         v1 = positions[faces[:, 1]]
         v2 = positions[faces[:, 2]]
@@ -196,6 +208,20 @@ class CollisionMesh:
             np.stack((low[:, 1], high[:, 1]), axis=1), dtype=np.float32
         )
 
+        # Los arrays se publican como «vista, no copia: no se escribe», y hasta
+        # la revisión eso era un comentario y no un contrato: todos salían
+        # escribibles. Un `setflags` lo convierte en contrato.
+        for arr in (
+            self._v0,
+            self._v1,
+            self._v2,
+            self._normal,
+            self._plane_d,
+            self._bbox_xz,
+            self._y_range,
+        ):
+            arr.setflags(write=False)
+
         masks = classify(self._normal[:, 1], threshold)
         per_triangle = masks.sum(axis=0)
         if not np.all(per_triangle == 1):
@@ -206,6 +232,7 @@ class CollisionMesh:
                 f"{twice} triángulos en dos clases, {never} en ninguna"
             )
         self._surface = np.ascontiguousarray(np.argmax(masks, axis=0).astype(np.uint8))
+        self._surface.setflags(write=False)
         self._marginal_count = int(
             (np.abs(np.abs(self._normal[:, 1]) - threshold) < MARGINAL_BAND).sum()
         )

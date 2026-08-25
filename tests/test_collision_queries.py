@@ -12,6 +12,8 @@ CI. Lo que sí se conserva entero es lo que hace falsable al criterio — el
 oráculo, el barrido de `r/cs`, y **sabotajes que separan con su número medido**.
 """
 
+from collections import Counter
+
 import numpy as np
 import pytest
 
@@ -255,13 +257,23 @@ class TestS2bParedes:
         pi, ti = find_walls(grid, points, radius)
         pb, tb = find_walls_brute(mesh, points, radius)
 
-        obtenido = set(zip(pi.tolist(), ti.tolist(), strict=True))
-        esperado = set(zip(pb.tolist(), tb.tolist(), strict=True))
+        # **Multiconjunto, no conjunto.** Comparar con `set()` dejaba ciego al
+        # criterio ante los duplicados: quitar el `np.unique` de `find_walls`
+        # producía entre un 16,5 % y un 26,7 % de pares repetidos y el test
+        # seguía en verde, pese a que el propio docstring del módulo llama a eso
+        # «una discrepancia contra la fuerza bruta».
+        obtenido = Counter(zip(pi.tolist(), ti.tolist(), strict=True))
+        esperado = Counter(zip(pb.tolist(), tb.tolist(), strict=True))
         assert obtenido == esperado, (
-            f"r/cs={ratio}: {len(esperado - obtenido)} pares perdidos, "
-            f"{len(obtenido - esperado)} inventados"
+            f"r/cs={ratio}: {sum((esperado - obtenido).values())} pares perdidos, "
+            f"{sum((obtenido - esperado).values())} de más (inventados o duplicados)"
         )
-        # Rango dinámico del punto del barrido.
+        assert max(obtenido.values(), default=0) <= 1, (
+            f"r/cs={ratio}: hay pares repetidos y el conjunto dejó de ser un conjunto"
+        )
+        # Rango dinámico del punto del barrido: los pares verdaderos, que es lo
+        # que el criterio pide publicar y no un simple «> 0».
+        print(f"\n  S2b r/cs={ratio}: {len(esperado)} pares verdaderos")
         assert len(esperado) > 0, f"r/cs={ratio}: el banco no tenía nada que encontrar"
 
     def test_la_celda_suelta_pierde_paredes_desde_el_primer_punto(self) -> None:

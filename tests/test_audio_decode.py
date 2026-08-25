@@ -38,18 +38,48 @@ def _senal(n: int = BLOQUE * 16, freq: float = 440.0) -> np.ndarray:
     return (0.5 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
 
 
-def _referencia(x: np.ndarray) -> np.ndarray:
-    """Lo que la escala declarada tiene que devolver, calculado aparte.
+#: **La escala, escrita aquí como literal y no importada.** Compartir
+#: `INT16_SCALE` con el módulo juzgado hacía que el criterio no midiera nada: el
+#: escritor multiplica por ella y el lector divide por ella, así que el viaje la
+#: cancela. La revisión lo demostró cambiando la constante a **1000,0** y viendo
+#: los 19 tests pasar — con un WAV ajeno, el pico salía **×32,8**.
+ESCALA_DECLARADA = 32768.0
 
-    La referencia **no** es «lo que salga del decodificador»: es la señal
-    original pasada por la cuantización que el escritor aplica y por el divisor
-    que el lector declara. Escrita así, el criterio mide que la conversión es la
-    que dice ser, y no que el módulo no ha cambiado desde ayer.
-    """
-    return (np.clip(np.rint(x * INT16_SCALE), -32768, 32767) / INT16_SCALE).astype(np.float32)
+
+def _referencia(x: np.ndarray) -> np.ndarray:
+    """Lo que la escala declarada tiene que devolver, con el número escrito aquí."""
+    return (np.clip(np.rint(x * ESCALA_DECLARADA), -32768, 32767) / ESCALA_DECLARADA).astype(
+        np.float32
+    )
 
 
 class TestS9Decodificador:
+    def test_un_wav_ajeno_se_decodifica_con_la_escala_declarada(self, tmp_path) -> None:
+        """El brazo que hace falsable la escala: un fichero que no escribió el módulo.
+
+        Se construye con `wave` a mano, con valores int16 **elegidos**, y se
+        compara contra `valor / 32768` con el 32768 escrito en el test. Así el
+        criterio mide la conversión y no que el escritor y el lector del propio
+        módulo sean inversos — que es lo único que medía antes.
+        """
+        import struct
+        import wave
+
+        valores = [0, 16384, -16384, 32767, -32768, 1, -1]
+        ruta = tmp_path / "ajeno.wav"
+        with wave.open(str(ruta), "wb") as h:
+            h.setnchannels(1)
+            h.setsampwidth(2)
+            h.setframerate(FRECUENCIA)
+            h.writeframes(b"".join(struct.pack("<h", v) for v in valores))
+
+        onda, _ = load_wav(ruta)
+        esperado = np.array([v / ESCALA_DECLARADA for v in valores], dtype=np.float32)
+        np.testing.assert_array_equal(onda, esperado)
+        assert abs(float(onda[1]) - 0.5) < 1e-6, (
+            f"16384/32768 tenía que dar 0,5 y dio {onda[1]}: la escala no es la declarada"
+        )
+
     def test_identidad_bit_a_bit_contra_la_referencia(self, tmp_path) -> None:
         ruta = tmp_path / "tono.wav"
         original = _senal()

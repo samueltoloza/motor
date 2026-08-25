@@ -174,14 +174,26 @@ class FollowCamera:
         pitch: float,
         *,
         dt: float,
-        grid: TriangleGrid | None = None,
+        grid: TriangleGrid | None,
     ) -> None:
         """Un frame de cámara. `yaw` y `pitch` en radianes.
 
         `grid=None` desactiva el acortado, y es **el sabotaje declarado de
         `S8`**: existe para que el criterio pueda medir cuántos frames quedarían
         bloqueados sin él, no como modo de uso.
+
+        **Por eso no tiene valor por omisión.** Lo tuvo, y la revisión lo levantó:
+        el sabotaje de un criterio no puede ser lo que sale por defecto, porque
+        entonces quien olvide pasar la rejilla obtiene la cámara saboteada en
+        silencio. Ahora hay que escribir `grid=None` para desactivarlo, que es un
+        acto deliberado y se ve en el diff.
         """
+        if not (math.isfinite(yaw) and math.isfinite(pitch)):
+            raise ValueError(
+                f"yaw={yaw} pitch={pitch}: un no-finito no lanzaba, hacía que la "
+                f"normalización del brazo cayera al fallback y la cámara mirase al +Z "
+                f"sin que nada lo dijera"
+            )
         goal = np.asarray(target, dtype=np.float64).copy()
         goal[1] += self._focus_height
         if self._focus is None:

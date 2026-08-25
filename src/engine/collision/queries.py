@@ -246,13 +246,25 @@ def raycast(
     n = len(origins)
     mesh = grid.mesh
 
+    # **Un rayo enfermo no puede enfermar al lote.** El `reach` era un escalar
+    # `np.max` sobre todos: un solo NaN volvía NaN la caja de consulta de todos
+    # los rayos, `_cell_span` lo casteaba a la celda 0 y **tres rayos sanos
+    # perdían su impacto** por culpa de uno malo. Y sin NaN pasaba lo mismo en
+    # suave: un rayo de 60 m dilataba la caja de cuatro rayos cortos y los
+    # candidatos pasaban de 248 a 21.824, ×88.
+    finito = np.isfinite(origins).all(axis=1) & np.isfinite(directions).all(axis=1)
+    if not np.all(finito):
+        raise ValueError(
+            f"{int((~finito).sum())} de {n} rayos tienen origen o dirección no finitos. "
+            f"Un NaN aquí no se queda en su rayo: contamina la recolección de todo el lote"
+        )
+
     ends = origins + directions * np.float32(max_distance)
     center_x = (origins[:, 0] + ends[:, 0]) * 0.5
     center_z = (origins[:, 2] + ends[:, 2]) * 0.5
     half = np.maximum(np.abs(ends[:, 0] - origins[:, 0]), np.abs(ends[:, 2] - origins[:, 2])) * 0.5
-    reach = float(np.max(half)) if n else 0.0
 
-    pairs, tri = grid.candidates_in_box(center_x, center_z, reach)
+    pairs, tri = grid.candidates_in_box(center_x, center_z, half)
     if stats is not None:
         stats["candidates"] = len(tri)
     out_t = np.full(n, np.inf, dtype=np.float32)

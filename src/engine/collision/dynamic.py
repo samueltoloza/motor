@@ -17,21 +17,24 @@ Reinsertar no pierde por la matemática: **el 93 % de su coste es reconstruir el
 porque en espacio local las coordenadas no crecen (1,087e-01 contra 2,585e-01 de
 error contra una referencia float64). A 100 km float32 se rompe para los dos.
 
-## El lote es sobre cuerpos × instancias
+## El lote por instancia: medido, prometido y NO implementado
 
 Una plataforma consultada por su cuenta cuesta ~197 µs con **un solo cuerpo**:
-el 20 % del listón entero de `S6`, gastado en lanzar numpy y no en trabajar.
-Cuatro plataformas se comen el 65 % del presupuesto antes de mirar el mundo
-estático. Agrupando las instancias que comparten malla en una sola consulta, con
-candidatos verificados idénticos:
+el 20 % del listón entero de `S6`, gastado en lanzar numpy y no en trabajar. El
+panel midió que agrupar las instancias que comparten malla en una sola consulta
+da **×39,81 con 64 plataformas** (7,8205 ms → 0,2144), con candidatos idénticos.
 
-| instancias | sueltas | agrupadas | cociente |
-|---|---|---|---|
-| 16 | 2,0928 ms | 0,1849 ms | 11,61× |
-| **64** | **7,8205** | **0,2144** | **39,81×** |
+**Aquí se consulta una vez por instancia, y hay que decirlo así.** La primera
+versión de este módulo construía un `by_grid` que agrupaba las instancias y
+luego iteraba el grupo llamando una vez por cada una: el agrupamiento era código
+muerto y este docstring afirmaba la ganancia. Dos revisores lo cazaron por
+separado —64 instancias con la misma rejilla producían 64 llamadas—, y el
+`by_grid` se ha retirado en vez de dejar una estructura que hace creer lo
+contrario.
 
-El diseño v1 proclamaba que las consultas van por lotes y luego proponía una
-arquitectura donde **cada plataforma era su propio lote de tamaño uno**.
+Implementarlo de verdad es trabajo con su propio criterio: transformar los
+cuerpos al local de cada instancia, concatenar y consultar una vez. Queda
+**declarado como deuda de la fase**, con su número delante.
 
 ## El caso de dos plataformas no es de consulta: es de transporte
 
@@ -143,11 +146,59 @@ def invert_rigid(m: np.ndarray) -> np.ndarray:
     return out
 
 
+class NotRigid(ValueError):
+    """La transformada no es rígida y este módulo solo sabe invertir rígidas."""
+
+
+def _require_rigid(m: np.ndarray | None, *, tolerance: float = 1e-6) -> None:
+    """Comprueba `R·Rᵀ ≈ I`. Barato, y fuera del camino caliente.
+
+    El módulo declaraba «solo transformadas rígidas» como **supuesto sin medir**.
+    La revisión lo midió: con una escala de 2× en X, `m @ invert_rigid(m)` no es
+    la identidad y la ida y vuelta de un punto a 3 m deja **6 m de error** — con
+    todo el módulo devolviendo números plausibles y sin una sola queja. Un
+    supuesto declarado sin guarda es un corruptor esperando a que alguien escale
+    una plataforma en el editor.
+
+    Las rígidas con reflexión (det = −1) **se admiten**: se invierten bien, y
+    rechazarlas sería más estricto que el problema.
+    """
+    if m is None:
+        return
+    m = np.asarray(m, dtype=np.float64)
+    if m.shape != (4, 4):
+        raise NotRigid(f"la transformada debe ser 4x4, no {m.shape}")
+    r = m[:3, :3]
+    residuo = float(np.max(np.abs(r @ r.T - np.eye(3))))
+    if residuo > tolerance:
+        raise NotRigid(
+            f"la transformada no es rigida: |R·Rt - I| = {residuo:.3e} > {tolerance:.0e}. "
+            f"Con escala, la esfera del cuerpo deja de ser esfera en espacio local y "
+            f"toda la equivalencia local-mundo de este modulo se rompe en silencio"
+        )
+
+
 def _apply(m: np.ndarray, points: np.ndarray) -> np.ndarray:
     """Transforma puntos `(n, 3)` por una matriz 4×4."""
     return np.ascontiguousarray(
         (points.astype(np.float64) @ m[:3, :3].T + m[:3, 3]), dtype=np.float32
     )
+
+
+def _direccion_de(positions: np.ndarray, contacto):
+    """De `(rows, point, normal, dist2, source)` a `(rows, dirección unitaria)`.
+
+    La dirección de salida es `(p − q)/|p − q|`, y la normal del triángulo solo
+    cuando el centro cae exactamente sobre la superficie y aquella es indefinida.
+    """
+    if contacto is None:
+        return None
+    rows, point, normal, dist2, _ = contacto
+    delta = positions[rows] - point
+    dist = np.sqrt(dist2)
+    seguro = dist > 0
+    direction = np.where(seguro[:, None], delta / np.where(seguro, dist, 1.0)[:, None], normal)
+    return rows, direction.astype(np.float32)
 
 
 class DynamicMesh:
@@ -167,6 +218,7 @@ class DynamicMesh:
             )
         self._grid = grid
         self._source_id = int(source_id)
+        _require_rigid(transform)
         self._transform = (
             np.eye(4, dtype=np.float64)
             if transform is None
@@ -188,6 +240,7 @@ class DynamicMesh:
 
     def set_transform(self, matrix: np.ndarray) -> None:
         """Mueve la plataforma. La anterior se guarda para el delta del frame."""
+        _require_rigid(matrix)
         self._previous = self._transform
         self._transform = np.array(matrix, dtype=np.float64)
 
@@ -201,6 +254,22 @@ class DynamicMesh:
         2 de `S7a`, y es el error que una implementación honesta comete.
         """
         return self._transform @ invert_rigid(self._previous)
+
+    def consume_delta(self) -> None:
+        """Cierra el frame: el delta ya aplicado deja de existir.
+
+        **Sin esto el delta es pegajoso**, y lo encontraron dos revisores por
+        separado: `_previous` solo se movía en `set_transform`, pero `step`
+        transporta *cada* frame. Un juego que solo llame `set_transform` cuando
+        la plataforma se mueve de verdad —un ascensor que para, una plataforma
+        en el extremo de su recorrido, una dormida por LOD— seguía aplicando el
+        último delta indefinidamente: **un metro de movimiento se convertía en
+        cinco** en cinco frames, sin excepción y sin contador.
+
+        El slice no lo vio porque llama `set_transform` los 1.200 frames, y los
+        bancos de `S7` tampoco porque mueven la plataforma en todos.
+        """
+        self._previous = self._transform
 
 
 class _Contacts:
@@ -284,7 +353,14 @@ class DynamicWorld:
     eran 0 y 20.
     """
 
-    __slots__ = ("_dynamic", "_holding", "_static", "_support")
+    __slots__ = (
+        "_dynamic",
+        "_holding",
+        "_static",
+        "_support",
+        "_support_contact",
+        "_transported",
+    )
 
     def __init__(self, static_grid: TriangleGrid | None = None) -> None:
         self._static = static_grid
@@ -295,6 +371,8 @@ class DynamicWorld:
         #: para que el banco pueda saborearlas**: son el sabotaje de `S7c`, y
         #: un sabotaje que el test simula por su cuenta no ataca este código.
         self._holding: dict[int, np.ndarray] = {}
+        self._support_contact: tuple[np.ndarray, np.ndarray] | None = None
+        self._transported = 0.0
 
     def add(self, mesh: DynamicMesh) -> None:
         if any(m.source_id == mesh.source_id for m in self._dynamic):
@@ -336,24 +414,20 @@ class DynamicWorld:
             if c is not None:
                 found.append(c)
 
-        by_grid: dict[int, list[DynamicMesh]] = {}
-        for m in self._dynamic:
-            by_grid.setdefault(id(m.grid), []).append(m)
-
         n = len(positions)
-        for group in by_grid.values():
-            for instance in group:
-                c = _contacts_against(
-                    instance.grid,
-                    positions,
-                    reach,
-                    to_local=invert_rigid(instance.transform),
-                    to_world=instance.transform,
-                    source=instance.source_id,
-                    owner=np.arange(n),
-                )
-                if c is not None:
-                    found.append(c)
+        owner = np.arange(n)
+        for instance in self._dynamic:
+            c = _contacts_against(
+                instance.grid,
+                positions,
+                reach,
+                to_local=invert_rigid(instance.transform),
+                to_world=instance.transform,
+                source=instance.source_id,
+                owner=owner,
+            )
+            if c is not None:
+                found.append(c)
         return found
 
     def _deepest(self, contacts: list[_Contacts], radius: float | None):
@@ -408,6 +482,14 @@ class DynamicWorld:
         """
         n = len(positions)
         support = np.full(n, STATIC_SOURCE - 1, dtype=np.int64)  # centinela: nadie
+        # **Se limpia lo primero.** Salir antes de vaciarlo dejaba `_holding` con
+        # los datos del frame anterior, y entonces `transport` con las políticas
+        # de acumulación seguía moviendo a un cuerpo que ya no tocaba nada:
+        # 10 m de desplazamiento espurio, medido. Esas políticas son el brazo de
+        # sabotaje de `S7c`, así que arrastrar estado obsoleto hacía que el
+        # criterio comparase contra una alternativa rota por otro motivo.
+        self._holding = {}
+        self._support_contact = None
         if not contacts:
             return support
 
@@ -421,11 +503,13 @@ class DynamicWorld:
         with np.errstate(invalid="ignore", divide="ignore"):
             ny = np.where(dist > 0, out[:, 1] / np.where(dist > 0, dist, 1.0), 1.0)
         holds = (dist <= radius + SUPPORT_SKIN) & (ny >= SUPPORT_NY)
-        self._holding = {}
         if not np.any(holds):
             return support
+        out = out.astype(np.float32)
 
         rows, point, source = rows[holds], point[holds], source[holds]
+        out_h = out[holds]
+        dist_h = dist[holds]
         self._holding = {
             int(sid): np.isin(np.arange(n), rows[source == sid]) for sid in np.unique(source)
         }
@@ -438,7 +522,22 @@ class DynamicWorld:
         first = np.empty(len(r), dtype=bool)
         first[0] = True
         np.not_equal(r[1:], r[:-1], out=first[1:])
-        support[rows[order][first]] = source[order][first]
+        sel = order[first]
+        support[rows[sel]] = source[sel]
+        # **El contacto que sostiene se guarda**, y no solo su identificador.
+        # Sin él, `step` solo podía deslizar la velocidad contra el contacto más
+        # *cercano*, que no siempre es el que sostiene: un cuerpo posado y pegado
+        # a una pared conservaba −30 m/s para siempre, con la posición idéntica
+        # a la del caso sano. Invisible para `S5` y `S7`, que miden penetración y
+        # deriva; el disparador era el **orden de teselación de la malla**.
+        with np.errstate(invalid="ignore", divide="ignore"):
+            seguro = dist_h[sel] > 0
+            direccion = np.where(
+                seguro[:, None],
+                out_h[sel] / np.where(seguro, dist_h[sel], 1.0)[:, None],
+                0.0,
+            )
+        self._support_contact = (rows[sel], direccion.astype(np.float32))
         return support
 
     def transport(self, positions: np.ndarray, *, policy: str = "single") -> np.ndarray:
@@ -461,13 +560,18 @@ class DynamicWorld:
         es.
         """
         if policy == "single":
-            if self._support is None:
-                return positions
-            for instance in self._dynamic:
-                mine = self._support == instance.source_id
-                if not np.any(mine):
-                    continue
-                positions[mine] = _apply(instance.delta(), positions[mine])
+            movido = 0.0
+            if self._support is not None and len(self._support) == len(positions):
+                for instance in self._dynamic:
+                    mine = self._support == instance.source_id
+                    if not np.any(mine):
+                        continue
+                    antes = positions[mine]
+                    despues = _apply(instance.delta(), antes)
+                    movido += float(np.abs(despues - antes).sum())
+                    positions[mine] = despues
+            self._transported = movido
+            self._consume_deltas()
             return positions
 
         if policy not in ("sum", "mean"):
@@ -485,12 +589,35 @@ class DynamicWorld:
             divisor = np.maximum(count, 1)[:, None]
             shift /= divisor
         positions += shift
+        self._consume_deltas()
         return positions
 
+    def _consume_deltas(self) -> None:
+        """Cierra el frame para todas las plataformas. Ver `DynamicMesh.consume_delta`.
+
+        Se llama **al terminar de transportar**, no al mover: un delta que ya se
+        aplicó deja de existir, y un frame en el que nadie llamó `set_transform`
+        tiene que producir delta identidad.
+        """
+        for instance in self._dynamic:
+            instance.consume_delta()
+
     def resolve(
-        self, positions: np.ndarray, *, radius: float = BODY_RADIUS, passes: int = RESOLVE_PASSES
-    ) -> np.ndarray:
-        """Saca los cuerpos de la geometría de todas las fuentes a la vez."""
+        self,
+        positions: np.ndarray,
+        *,
+        radius: float = BODY_RADIUS,
+        passes: int = RESOLVE_PASSES,
+        count: bool = False,
+    ):
+        """Saca los cuerpos de la geometría de todas las fuentes a la vez.
+
+        Con `count=True` devuelve **cuántos contactos resolvió** en vez del array.
+        Ese número es el observable honesto del subsistema: vale cero si nadie
+        penetró y baja si el resolvedor deja de trabajar, al contrario que
+        `k × frames`, que es una constante que el banco escribe.
+        """
+        resueltos = 0
         for _ in range(passes):
             contacts = self._all_contacts(positions, radius + SUPPORT_SKIN)
             deepest = self._deepest(contacts, radius)
@@ -505,7 +632,8 @@ class DynamicWorld:
             direction[safe] = delta[safe] / dist[safe, None]
             direction[degenerate] = normal[degenerate]
             positions[rows] += direction * (np.float32(radius) - dist)[:, None]
-        return positions
+            resueltos += len(rows)
+        return resueltos if count else positions
 
     def step(
         self,
@@ -516,6 +644,8 @@ class DynamicWorld:
         radius: float = BODY_RADIUS,
         gravity: float = 0.0,
         policy: str = "single",
+        transport: bool = True,
+        passes: int = RESOLVE_PASSES,
         substeps: int | None = None,
         v_limit: float = V_MAX,
         v_max_fall: float = V_MAX_FALL,
@@ -549,29 +679,66 @@ class DynamicWorld:
             stats["substeps"] = k
             stats["rho"] = rho(k, v_limit=v_limit, radius=radius, dt=dt)
 
-        self.transport(p, policy=policy)
+        # `transport=False` deja el transporte en manos del llamante y **sigue
+        # consumiendo los deltas**, que es lo que impide que se reapliquen. Existe
+        # para que un banco pueda sustituir el transporte por una versión
+        # saboteada sin que el frame lo aplique **dos veces**: los sabotajes de
+        # `S7a` hacían justo eso —1.201 llamadas a `transport` en 600 frames— y
+        # publicaban 357,6 y 408,6 cm donde el sabotaje honesto da 287,67 y 13,0.
+        # Un sabotaje que separa por transportar doble no mide lo que dice medir.
+        if transport:
+            self.transport(p, policy=policy)
+        else:
+            self._consume_deltas()
+        resueltos = 0
         for _ in range(k):
             if gravity:
                 v[:, 1] += np.float32(gravity) * sub_dt
                 np.maximum(v[:, 1], np.float32(-v_max_fall), out=v[:, 1])
             p += v * sub_dt
-            self.resolve(p, radius=radius)
+            resueltos += self.resolve(p, radius=radius, passes=passes, count=True)
+
+        if stats is not None:
+            # **Observables del motor, no del guion.** `S10` medía «metros que el
+            # guion movió la plataforma» y «k × frames», que son números que el
+            # banco escribe: con el transporte **muerto** el primero salía
+            # idéntico bit a bit, y con el bucle de subpasos reducido a una
+            # iteración el segundo tampoco se movía. Éstos los produce el motor
+            # y valen cero si el motor no hace nada.
+            stats["transported"] = self._transported
+            stats["contacts_resolved"] = resueltos
 
         contacts = self._all_contacts(p, radius + SUPPORT_SKIN)
         self._support = self._pick_support(contacts, p, radius)
-        # Sin filtro de penetración: el que está **apoyado** también tiene que
-        # perder la componente que entra en la superficie.
-        touching = self._deepest(contacts, None)
-        if touching is not None:
-            rows, point, normal, dist2, _ = touching
-            delta = p[rows] - point
-            dist = np.sqrt(dist2)
-            direction = np.where(
-                (dist > 0)[:, None], delta / np.where(dist > 0, dist, 1.0)[:, None], normal
-            )
-            into = np.einsum("ij,ij->i", v[rows], direction)
-            incoming = into < 0
-            if np.any(incoming):
-                idx = rows[incoming]
-                v[idx] -= direction[incoming] * into[incoming, None]
+
+        # **Dos deslizamientos, y el segundo no es redundante.** El primero va
+        # contra el contacto más cercano; el segundo, contra el que *sostiene*.
+        # Con solo el primero, un cuerpo posado y pegado a una pared no perdía
+        # nunca su componente vertical —la pared estaba más cerca que el suelo—
+        # y acumulaba gravedad hasta el tope de `V_MAX_FALL`: **−30 m/s con la
+        # posición idéntica a la del caso sano**, invisible para todo criterio de
+        # penetración o de deriva. Lo decidía el orden de teselación de la malla,
+        # y con plataformas era peor, porque el desempate compara `source` antes
+        # que el triángulo y el mundo estático gana siempre: una pared le robaba
+        # el deslizamiento a la plataforma que sostenía.
+        self._slide(_direccion_de(p, self._deepest(contacts, None)), v)
+        self._slide(self._support_contact, v)
         return p, v
+
+    @staticmethod
+    def _slide(contacto, v: np.ndarray) -> None:
+        """Retira de la velocidad la componente que **entra** en la superficie.
+
+        Solo la entrante: quitarla siempre frenaría a un cuerpo que ya se está
+        separando, que es como se pierde el impulso al saltar pegado a un muro.
+        """
+        if contacto is None:
+            return
+        rows, direction = contacto
+        if len(rows) == 0:
+            return
+        into = np.einsum("ij,ij->i", v[rows], direction)
+        incoming = into < 0
+        if np.any(incoming):
+            idx = rows[incoming]
+            v[idx] -= direction[incoming] * into[incoming, None]

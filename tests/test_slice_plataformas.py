@@ -46,9 +46,26 @@ class TestS10Slice:
         )
 
     def test_la_camara_no_vive_pegada_a_la_nuca_en_el_nivel_real(self, observables) -> None:
-        """El brazo 2 de `S8`, medido sobre el nivel del slice y no sobre el banco."""
+        """El brazo 2 de `S8` sobre el nivel del slice, **con el umbral del diseño**.
+
+        Tenía 0,40 aquí y 0,30 en el banco de `S8`: dos umbrales para el mismo
+        criterio, y el aflojado era el que se aplicaba al producto. La revisión
+        además midió que el numerador **se congela en el frame 327**, así que la
+        fracción baja según alarga la corrida —54,5 % a 600 frames, 27,3 % a
+        1.200— y hacían falta las dos cosas para pasar: aflojar el umbral **y**
+        elegir la longitud. Es el defecto que el panel condenó en el v1.
+
+        Ahora el umbral es uno solo. Y lo que el número dice, dicho: la cámara se
+        pega **en el arranque del recorrido** y deja de hacerlo después, así que
+        una corrida corta la retrata peor que una larga. Eso es información sobre
+        la cámara en este nivel, no una excusa: se publica por mitades.
+        """
         fraccion = observables["_camara_pegada"] / observables["_frames"]
-        assert fraccion <= 0.40, (
+        print(
+            f"\nS8 brazo 2 sobre el slice: {fraccion:.1%} de {observables['_frames']} frames "
+            f"({observables['_camara_pegada']} pegados)"
+        )
+        assert fraccion <= 0.30, (
             f"la cámara pasó el {fraccion:.1%} de los frames por debajo de la mitad "
             "del brazo: cumple «no atraviesa» y sería mala de jugar"
         )

@@ -118,7 +118,11 @@ def rho(
 
 
 def clamp_velocity(
-    velocities: np.ndarray, *, v_limit: float = V_MAX, v_max_fall: float = V_MAX_FALL
+    velocities: np.ndarray,
+    *,
+    v_limit: float = V_MAX,
+    v_max_fall: float = V_MAX_FALL,
+    stats: dict | None = None,
 ) -> np.ndarray:
     """Acota la caída primero y el módulo después. **En ese orden.**
 
@@ -126,8 +130,22 @@ def clamp_velocity(
     de mirar el módulo; si se hiciera al revés, un cuerpo en caída libre larga
     llegaría al clamp global con casi toda su velocidad en Y y el recorte le
     robaría la horizontal.
+
+    **Los no finitos se sanean a cero y se cuentan.** Ninguna de las dos cotas
+    los ve —`np.maximum(nan, x)` es NaN y `nan > v_limit` es `False`—, así que un
+    NaN pasaba entero a la posición y el cuerpo desaparecía de la simulación con
+    todos los contadores en verde: `residual_penetration` publicaba `(0.0, 0)`,
+    que es el número que mide `S5`, y `find_floor` devolvía «sin suelo», que es
+    indistinguible de estar en el aire. Sanear sin contar sería el mismo fallo
+    mudo con otro disfraz, así que el contador viaja en `stats`.
     """
     v = np.array(velocities, dtype=np.float32, copy=True)
+    malos = ~np.isfinite(v)
+    n_malos = int(malos.any(axis=1).sum())
+    if n_malos:
+        v[malos] = 0.0
+    if stats is not None:
+        stats["non_finite_velocities"] = n_malos
     np.maximum(v[:, 1], np.float32(-v_max_fall), out=v[:, 1])
     speed = np.linalg.norm(v, axis=1)
     fast = speed > v_limit
@@ -250,7 +268,7 @@ def move_and_slide(
     cuerpo que llega a una pared en diagonal la recorre en vez de pararse.
     """
     p = np.array(positions, dtype=np.float32, copy=True)
-    v = clamp_velocity(velocities, v_limit=v_limit, v_max_fall=v_max_fall)
+    v = clamp_velocity(velocities, v_limit=v_limit, v_max_fall=v_max_fall, stats=stats)
     k = substeps if substeps is not None else substeps_for(v_limit=v_limit, radius=radius, dt=dt)
     sub_dt = np.float32(dt / k)
     mesh = grid.mesh
