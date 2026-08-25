@@ -315,11 +315,15 @@ class WgpuBindGroup(BindGroup):
 class WgpuRenderPass(RenderPass):
     """Hot path: cada método = llamada nativa pre-resuelta + contador."""
 
-    __slots__ = ("_frame", "_native")
+    __slots__ = ("_frame", "_ib_count", "_native")
 
     def __init__(self, native, frame: WgpuFrame) -> None:
         self._native = native
         self._frame = frame
+        #: Índices que caben en el buffer ligado, o `None` si no hay ninguno.
+        #: Lo necesita la validación de rango de `draw_indexed`, y es la única
+        #: forma de tenerlo: WebGPU no lo devuelve y wgpu no lo comprueba.
+        self._ib_count: int | None = None
 
     def set_pipeline(self, pipeline: WgpuPipeline) -> None:
         self._native.set_pipeline(pipeline.native)
@@ -335,6 +339,12 @@ class WgpuRenderPass(RenderPass):
 
     def set_index_buffer(self, buffer: WgpuBuffer, format: IndexFormat) -> None:
         self._native.set_index_buffer(buffer.native, format.value)
+        # Se recuerda cuántos índices hay para poder validar el rango en
+        # `draw_indexed`. Sin esto, un `first_index` fuera del buffer lee lo que
+        # haya detrás y dibuja una cantidad arbitraria de primitivas — el mismo
+        # modo de fallo que `_validate_indirect` existe para impedir en el otro
+        # camino, donde un offset mal puesto **cuelga el driver**.
+        self._ib_count = buffer.size // (2 if format is IndexFormat.UINT16 else 4)
         self._frame.calls += 1
 
     def set_scissor_rect(self, x: int, y: int, width: int, height: int) -> None:
@@ -358,11 +368,43 @@ class WgpuRenderPass(RenderPass):
         self._frame.draws += 1
         self._frame.instances += instances
 
-    def draw_indexed(self, index_count: int, *, instances: int = 1) -> None:
-        self._native.draw_indexed(index_count, instances)
+    def draw_indexed(
+        self,
+        index_count: int,
+        *,
+        instances: int = 1,
+        first_index: int = 0,
+        base_vertex: int = 0,
+        first_instance: int = 0,
+    ) -> None:
+        # **La validación no cuesta en el camino de siempre.** Este método es hot
+        # path —128 submallas son 128 llamadas por pasada de geometría, y hay
+        # cinco pasadas con las cascadas— así que comprobar el rango solo se paga
+        # cuando alguien usa los parámetros nuevos. Con los tres a cero, esto es
+        # un `or` de tres enteros.
+        if first_index or first_instance:
+            self._validar_rango(index_count, first_index, first_instance)
+        self._native.draw_indexed(index_count, instances, first_index, base_vertex, first_instance)
         self._frame.calls += 1
         self._frame.draws += 1
         self._frame.instances += instances
+
+    def _validar_rango(self, index_count: int, first_index: int, first_instance: int) -> None:
+        if first_index < 0 or first_instance < 0:
+            raise RhiValidationError(
+                f"draw_indexed: first_index={first_index} y first_instance={first_instance} "
+                f"no pueden ser negativos"
+            )
+        if self._ib_count is None:
+            raise RhiValidationError(
+                "draw_indexed con first_index sin haber ligado un índice: set_index_buffer va antes"
+            )
+        if first_index + index_count > self._ib_count:
+            raise RhiValidationError(
+                f"draw_indexed: el rango [{first_index}, {first_index + index_count}) se sale "
+                f"de un índice de {self._ib_count} elementos. Fuera del buffer se dibujan "
+                f"primitivas con lo que haya detrás, sin que nada falle"
+            )
 
     def draw_indirect(self, buffer: WgpuBuffer, *, offset: int = 0) -> None:
         _validate_indirect(buffer, offset, 16, "draw_indirect")

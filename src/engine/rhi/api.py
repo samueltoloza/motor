@@ -221,7 +221,41 @@ class RenderPass(ABC):
     def draw(self, vertex_count: int, *, instances: int = 1) -> None: ...
 
     @abstractmethod
-    def draw_indexed(self, index_count: int, *, instances: int = 1) -> None: ...
+    def draw_indexed(
+        self,
+        index_count: int,
+        *,
+        instances: int = 1,
+        first_index: int = 0,
+        base_vertex: int = 0,
+        first_instance: int = 0,
+    ) -> None:
+        """Dibuja un rango del índice ligado. Subsistema 72 de la Fase 21.
+
+        Los tres últimos parámetros **son la fase 21 entera en una línea**, y
+        entraron con su número delante. `wgpu-py` los expone desde siempre; esta
+        interfaz solo daba `index_count` e `instances`, así que **un nivel con
+        varios materiales no se podía dibujar**: el slot de material viaja en un
+        stream por instancia, y sin rango de índices la única salida era un
+        grupo —con su buffer de vértices duplicado y sus dos `write_buffer` por
+        frame— por cada material.
+
+        Lo que costaba, medido por el panel sobre un nivel de 131.072 triángulos:
+
+        | submallas | un grupo por material | con rango de índices |
+        |---|---|---|
+        | 16 | 253,10 µs | **35,05** |
+        | 32 | 504,20 | **65,05** |
+        | 128 | 2.107,95 | **249,00** |
+
+        **1,9 µs por submalla contra 15**, entre ×7,1 y ×8,5, y cero
+        `write_buffer` por frame — que era de donde salía el coste, porque una
+        llamada cuesta ~10,5 µs escriba 4 bytes o 12. Con el camino viejo, 16
+        submallas ya se comen el presupuesto de render del §4 (1,421 ms de 1,5).
+
+        `base_vertex` admite negativos: es un desplazamiento con signo sobre el
+        índice, y así lo define WebGPU.
+        """
 
     @abstractmethod
     def draw_indirect(self, buffer: Buffer, *, offset: int = 0) -> None:
