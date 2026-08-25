@@ -17,7 +17,12 @@ from engine.light import Light, LightKind, LightSet, wgsl_lighting
 from engine.light.clusters import ClusterGrid, wgsl_cluster_build, wgsl_clusters
 from engine.light.ibl import EnvironmentMap, wgsl_ibl, wgsl_ibl_specular
 from engine.render.feature import RenderFeature
-from engine.render.materials import MAX_SIZE_CLASSES, MaterialTable
+from engine.render.materials import (
+    MAX_SIZE_CLASSES,
+    MaterialTable,
+    wgsl_material_arrays,
+    wgsl_material_sampling,
+)
 from engine.render.passes import RenderDestination
 from engine.render.pbr import WGSL_BRDF, WGSL_SAMPLING, BrdfLut, PbrParams, wgsl_pbr
 from engine.render.point_shadow import PointShadowMap, wgsl_point_shadow
@@ -128,14 +133,12 @@ def _shader(
     point_faces_closed: bool = True,
     ibl_split: float | None = None,
 ) -> str:
-    bindings = "\n".join(
-        f"@group(0) @binding({3 + i}) var albedo{i}: texture_2d_array<f32>;"
-        for i in range(MAX_SIZE_CLASSES)
-    )
-    ramas = "\n".join(
-        f"        case {i}u: {{ base = textureSample(albedo{i}, muestreador, in.uv, capa); }}"
-        for i in range(MAX_SIZE_CLASSES)
-    )
+    # Los bindings y el muestreo salen de `engine.render.materials`, que es donde
+    # vive `MAX_SIZE_CLASSES`. Estaban copiados aquí, y en cuanto el nivel
+    # (subsistema 72) necesitó muestrear igual, dos copias del `switch` habrían
+    # sido dos formas de pintar el mismo material — sin que nada lance.
+    bindings = wgsl_material_arrays(3)
+    muestreo_material = wgsl_material_sampling()
     # La iluminación se genera desde `engine.light`, que es donde vive
     # `MAX_LIGHTS`. Antes esto era **una constante dentro de este string**
     # (`normalize(vec3f(0.4, 0.85, 0.35))`): el motor entero tenía una luz, no
@@ -210,6 +213,7 @@ struct PbrParams {{
 // manda el uniforme de escena. Que la escena siga siendo el respaldo es lo que
 // permite que dieciséis materiales convivan sin tener que declararlos todos.
 @group(0) @binding({SLOT_PBR + 3}) var<storage, read> material_pbr: array<vec4f>;
+{muestreo_material}
 
 struct VSIn {{
     @location(0) pos: vec3f,
@@ -249,25 +253,11 @@ fn vs(in: VSIn) -> VSOut {{
 
 @fragment
 fn fs(in: VSOut) -> @location(0) vec4f {{
-    let packed = materiales[in.slot];
-    let clase = packed >> 16u;
-    let capa = i32(packed & 0xffffu);
-    // Blanco por defecto: un material sin capa todavía es el estado NORMAL
-    // durante los primeros frames de una carga asíncrona.
-    var base = vec4f(1.0, 1.0, 1.0, 1.0);
-    switch clase {{
-{ramas}
-        default: {{}}
-    }}
-    // **El `baseColorFactor` del material, multiplicando.** Va aquí y no dentro
-    // del `if (pbr_params.enabled)` de abajo a propósito: el color de un
-    // material no puede depender de si la escena tiene PBR encendido.
-    //
-    // Multiplica, no sustituye, porque eso es lo que glTF define — es un
-    // *factor*. Un material sin textura sale pintado del color a secas, y ése
-    // era el fallo mudo: hasta ahora salía blanco y lo que distinguía los
-    // colores del framebuffer era la iluminación, no el material.
-    base = base * material_pbr[2u * in.slot + 1u];
+    // El muestreo y el `baseColorFactor`, en `material_base_color`: **una sola
+    // definición** para este shader, para el del nivel y para cualquier otro.
+    // Va fuera del `if (pbr_params.enabled)` de abajo a propósito — el color de
+    // un material no puede depender de si la escena tiene PBR encendido.
+    var base = material_base_color(in.slot, in.uv);
     let n = normalize(in.normal);
     // `1/in.clip.w` y no `in.clip.w`: en el FRAGMENT, `@builtin(position).w` es
     // el recíproco de la w de clip. Es la misma trampa que costó el subsistema

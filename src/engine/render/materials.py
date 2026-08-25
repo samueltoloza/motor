@@ -74,6 +74,57 @@ class MaterialError(RuntimeError):
     """No se puede dar capa a un material (clases agotadas, techo de capas)."""
 
 
+def wgsl_material_arrays(first_binding: int, *, group: int = 0) -> str:
+    """Los `MAX_SIZE_CLASSES` bindings de textura array, uno por clase.
+
+    Se genera porque el número de clases es un eje del shader —una rama del
+    switch— y de la RHI —un binding— a la vez: subirlo es tocar las dos cosas, y
+    tenerlas escritas en un solo sitio es lo que impide que se desincronicen.
+    """
+    return "\n".join(
+        f"@group({group}) @binding({first_binding + i}) var albedo{i}: texture_2d_array<f32>;"
+        for i in range(MAX_SIZE_CLASSES)
+    )
+
+
+def wgsl_material_sampling() -> str:
+    """`fn material_base_color(slot, uv) -> vec4f`. **La única definición.**
+
+    Emitirla una vez y llamarla desde cada shader —y no copiar el `switch` en
+    cada uno— es la misma regla que `bind_geometry` y `draw_geometry` ya siguen.
+    Aquí importa especialmente: dos copias del muestreo pueden divergir en el
+    `baseColorFactor` o en la rama por defecto, y el síntoma sería que **el nivel
+    y su sombra, o el nivel y los objetos, se pintan con materiales distintos**.
+    Eso no lanza nada; solo se ve raro.
+
+    Exige que ya estén declarados `materiales`, `muestreador`, los `albedoN` de
+    `wgsl_material_arrays` y `material_pbr`.
+    """
+    ramas = "\n".join(
+        f"        case {i}u: {{ base = textureSample(albedo{i}, muestreador, uv, capa); }}"
+        for i in range(MAX_SIZE_CLASSES)
+    )
+    return f"""
+fn material_base_color(slot: u32, uv: vec2f) -> vec4f {{
+    let packed = materiales[slot];
+    let clase = packed >> 16u;
+    let capa = i32(packed & 0xffffu);
+    // Blanco por defecto: un material sin capa todavía es el estado NORMAL
+    // durante los primeros frames de una carga asíncrona.
+    var base = vec4f(1.0, 1.0, 1.0, 1.0);
+    switch clase {{
+{ramas}
+        default: {{}}
+    }}
+    // El `baseColorFactor` **multiplica**, que es lo que glTF define: es un
+    // factor, no un sustituto. Un material sin textura sale pintado del color a
+    // secas, y ése era el fallo mudo — antes salía blanco y lo que distinguía
+    // los colores del framebuffer era la iluminación, no el material.
+    return base * material_pbr[2u * slot + 1u];
+}}
+"""
+
+
 def plan_size_classes(sizes, max_classes: int = MAX_SIZE_CLASSES) -> tuple[tuple[int, int], ...]:
     """A qué tamaño va cada textura para que quepan en `max_classes` clases.
 

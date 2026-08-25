@@ -21,6 +21,7 @@ from engine.render.instanced import (
     cube_mesh,
     sphere_mesh,
 )
+from engine.render.level import LevelFeature
 from engine.render.materials import (
     MAX_SIZE_CLASSES,
     MaterialError,
@@ -117,6 +118,7 @@ __all__ = [
     "FullscreenPass",
     "InstanceLayout",
     "InstancedMeshFeature",
+    "LevelFeature",
     "MaterialError",
     "MaterialTable",
     "MeshData",

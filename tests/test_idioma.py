@@ -361,6 +361,14 @@ DEUDA: dict[str, list[str]] = {
         "tablas",
         "vistas",
     ],
+    "src/engine/render/level.py": [
+        # Igual que en `instanced.py`: `indices` es plural de `index` **en
+        # inglés** además de castellano, el detector no puede distinguirlos, y
+        # aquí ni siquiera es un nombre propio — es el campo `MeshAsset.indices`
+        # leído desde fuera. Renombrarlo aquí no es posible sin renombrar el
+        # formato cocinado, que es de otro paquete.
+        "indices",
+    ],
     "src/engine/render/materials.py": [
         "_capacidad_para",
         "_colocar",

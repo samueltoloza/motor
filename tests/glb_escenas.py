@@ -515,3 +515,69 @@ def escena_con_uri_externa() -> bytes:
     blob = _Blob()
     imagenes = [{"name": "fuera", "uri": "texturas/ladrillo.png"}]
     return empaquetar(_con_texturas(imagenes, blob), blob.datos)
+
+
+#: La dirección de luz por defecto de `LevelFeature`. Las bandas llevan la
+#: normal apuntando **a la luz** para que el factor difuso valga exactamente 1,0
+#: y el color del framebuffer sea el `baseColorFactor` sin más: así el banco
+#: compara contra el JSON en vez de replicar la fórmula de sombreado, que es
+#: como un banco acaba midiendo su propia copia del shader.
+LUZ_DEL_NIVEL = (0.35, 0.86, 0.37)
+
+
+def escena_bandas(colores=COLORES_R2) -> bytes:
+    """Tres bandas horizontales, una primitiva y un material cada una.
+
+    Están en coordenadas de recorte directamente —x e y en [−1, 1], z = 0— para
+    que con una `view_proj` identidad cada banda caiga en un tercio conocido de
+    la pantalla. Sin eso, comprobar «cada submalla con su material» obligaría a
+    montar una cámara, y un fallo de cámara se leería como fallo de material.
+
+    El winding es antihorario visto desde la cámara porque `LevelFeature` dibuja
+    con `cull=BACK`: al revés, el nivel desaparece entero.
+    """
+    blob = _Blob()
+    normal = np.array(LUZ_DEL_NIVEL, dtype=np.float64)
+    normal = (normal / np.linalg.norm(normal)).astype(np.float32)
+
+    primitivas = []
+    for i in range(len(colores)):
+        y0 = -1.0 + i * (2.0 / len(colores))
+        y1 = -1.0 + (i + 1) * (2.0 / len(colores))
+        pos = np.array(
+            [[-1.0, y0, 0.0], [1.0, y0, 0.0], [1.0, y1, 0.0], [-1.0, y1, 0.0]],
+            dtype=np.float32,
+        )
+        primitivas.append(
+            {
+                "attributes": {
+                    "POSITION": blob.vec3(pos),
+                    "NORMAL": blob.vec3(np.tile(normal, (4, 1))),
+                },
+                "indices": blob.escalar_u32(np.array([0, 1, 2, 0, 2, 3], dtype=np.uint32)),
+                "material": i,
+            }
+        )
+
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"name": "bandas", "primitives": primitivas}],
+        "materials": [
+            {
+                "name": f"banda{i}",
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": list(color),
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 1.0,
+                },
+            }
+            for i, color in enumerate(colores)
+        ],
+        "buffers": [{"byteLength": len(blob.datos)}],
+        "bufferViews": blob.views,
+        "accessors": blob.accessors,
+    }
+    return empaquetar(gltf, blob.datos)
