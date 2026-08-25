@@ -1,0 +1,55 @@
+{
+  "rondas": 57,
+  "triangulos": 131072,
+  "submallas": 16,
+  "emisiones_de_geometria": 5,
+  "pasadas_abiertas": 2,
+  "suelo_del_regimen": {
+    "p50": 1.782,
+    "p10": 1.2921,
+    "p90": 2.8978,
+    "n": 57
+  },
+  "suelo_referencia_ms": 2.0025,
+  "deriva_del_suelo": 0.8898876404494382,
+  "brazo_vacio": {
+    "p50": 0.4069,
+    "p10": 0.2511,
+    "p90": 1.0561,
+    "n": 57
+  },
+  "brazo_con_nivel": {
+    "p50": 1.1669,
+    "p10": 0.8313,
+    "p90": 2.131,
+    "n": 57
+  },
+  "incremental_ms": {
+    "p50": 0.6555000000000001,
+    "p10": -0.08110000000000006,
+    "p90": 1.6764000000000001,
+    "n": 57
+  },
+  "incremental_en_suelos": {
+    "p50": 0.3790684624017957,
+    "p10": -0.0629121092234893,
+    "p90": 0.8478077175852033,
+    "n": 57
+  },
+  "control_nulo_ms": {
+    "p50": 0.014600000000000002,
+    "p10": -0.71,
+    "p90": 0.46209999999999996,
+    "n": 57
+  },
+  "nulo_sobre_senal": 0.02227307398932113,
+  "arbitrable": false,
+  "ms_por_emision": 0.13110000000000002,
+  "llamadas_nativas": 125,
+  "llamadas_puerta": 165,
+  "draws": 80,
+  "write_buffer_por_frame": 1,
+  "bytes_por_frame": 80,
+  "umbral_en_suelos": 0.7490636704119851,
+  "absoluto_ms": 1.5
+}
