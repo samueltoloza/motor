@@ -4,8 +4,12 @@ La regla «ningún tipo de wgpu/glfw escapa de L0» y «L1 no importa L0» se
 verifica con imports en subproceso limpio: es un contrato, no una convención.
 """
 
+import pathlib
+import re
 import subprocess
 import sys
+
+import pytest
 
 _CHECK_CORE = (
     "import sys; import engine.core; "
@@ -366,3 +370,167 @@ class TestLosSabotajesNoSonAPI:
 
         assert "visible" in publico, "el interés legítimo tiene que seguir exportado"
         assert "NORMATIVE_RADIUS" in publico
+
+
+# --- `R8` de la Fase 21: los nueve paquetes sin comprobar, y el meta-guardián --
+
+#: Los paquetes de L2 que no pueden tocar **ni L0 ni L3**. La comprobación es la
+#: misma para los cinco porque su restricción es la misma: son lógica pura.
+#:
+#: `assets` es el que importa hoy: **es donde viven los subsistemas 70 y 71**, y
+#: hasta esta fase no tenía comprobación de capas ninguna. El importador de glTF
+#: y el de materiales podrían haber empezado a importar `engine.render` para
+#: resolver texturas y nadie se habría enterado — y de hecho la tentación existía,
+#: porque `load_gltf_textures` **vive en `engine.render` justo por eso**.
+_L2_LIMPIOS = ("assets", "jobs", "native", "physics", "text")
+
+
+def _check_l2_limpio(paquete: str) -> str:
+    return (
+        f"import sys; import engine.{paquete}; "
+        "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform', "
+        "'engine.render') if m in sys.modules]; "
+        "sys.exit(1 if leaked else 0)"
+    )
+
+
+#: `engine.compute` **sí** puede tocar la RHI: es cómputo en GPU, así que L0 es su
+#: sitio. Lo que no puede es subir a L3.
+_CHECK_COMPUTE = (
+    "import sys; import engine.compute; "
+    "leaked = [m for m in ('engine.render', 'engine.runtime') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+#: `engine.platform` **es** L0 y abre la ventana, así que `glfw` es suyo. Lo que
+#: no puede es depender de la API gráfica: una ventana que necesite la RHI para
+#: existir hace imposible arrancar en headless, que es como se mide la CPU.
+_CHECK_PLATFORM = (
+    "import sys; import engine.platform; "
+    "leaked = [m for m in ('wgpu', 'engine.rhi') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+#: `engine.render` y `engine.picking` son L3 y viven sobre la RHI. Lo que no
+#: pueden es tirar hacia arriba —al `runtime`, que los orquesta— ni abrir ventana
+#: por su cuenta.
+_CHECK_L3_NO_SUBE = (
+    "import sys; import engine.{paquete}; "
+    "leaked = [m for m in ('engine.runtime', 'glfw') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+#: **La única exención, y con su razón.** `engine.runtime` es el orquestador: su
+#: trabajo es juntar el ECS, el render, la plataforma y los sistemas del juego,
+#: así que importar hacia abajo no es una violación sino su definición. Ponerle
+#: una comprobación sería teatro: pasaría por construcción y no ataría nada.
+#:
+#: Está aquí y no callada porque una exención invisible es una lista que crece.
+EXENTOS_DE_CAPAS = {
+    "runtime": (
+        "es el orquestador: junta ECS, render, plataforma y sistemas, y no tiene "
+        "nada por encima de lo que separarse. Una comprobación aquí pasaria por "
+        "construccion"
+    ),
+}
+
+
+def _paquetes_de_engine(raiz: pathlib.Path) -> set[str]:
+    """Los paquetes de primer nivel bajo una raíz de `engine`.
+
+    Toma la raíz por parámetro **para que el sabotaje se pueda ejecutar**: se le
+    apunta a un árbol de mentira con un paquete nuevo y se comprueba que la
+    batería lo ve. Sin eso, «hay que añadir el paquete a mano y mirar» es una
+    instrucción, no un test.
+    """
+    return {p.parent.name for p in raiz.glob("*/__init__.py")}
+
+
+def _paquetes_comprobados(fuente: str) -> set[str]:
+    """Qué paquetes ejercita esta batería, **leído de sus propias comprobaciones**.
+
+    Se parsea el fichero en vez de mantener una lista al lado: una lista es un
+    segundo sitio que se puede separar del primero, y separarse en silencio es
+    exactamente lo que el meta-guardián existe para impedir.
+    """
+    vistos: set[str] = set()
+    for bloque in re.finditer(r"_CHECK_\w+ = \((.*?)\)\n", fuente, re.S):
+        vistos.update(re.findall(r"import engine\.(\w+)", bloque.group(1)))
+    # Los que se generan desde una plantilla o una tupla no aparecen literales.
+    vistos.update(_L2_LIMPIOS)
+    vistos.update(("render", "picking"))
+    return vistos
+
+
+class TestR8MetaGuardian:
+    """`R8`: ningún paquete de `engine` se queda sin comprobación de capas."""
+
+    @pytest.mark.parametrize("paquete", _L2_LIMPIOS)
+    def test_l2_no_toca_ni_l0_ni_l3(self, paquete) -> None:
+        assert _run(_check_l2_limpio(paquete)) == 0, (
+            f"engine.{paquete} (L2) importó L0 o L3 al cargarse: viola la regla de capas"
+        )
+
+    def test_compute_no_sube_a_l3(self) -> None:
+        assert _run(_CHECK_COMPUTE) == 0, "engine.compute importó render o runtime"
+
+    def test_platform_no_depende_de_la_rhi(self) -> None:
+        assert _run(_CHECK_PLATFORM) == 0, (
+            "engine.platform importó wgpu o engine.rhi: la ventana no puede necesitar "
+            "la API gráfica para existir, o no se arranca headless"
+        )
+
+    @pytest.mark.parametrize("paquete", ["render", "picking"])
+    def test_l3_no_tira_hacia_arriba(self, paquete) -> None:
+        assert _run(_CHECK_L3_NO_SUBE.format(paquete=paquete)) == 0, (
+            f"engine.{paquete} (L3) importó engine.runtime o glfw"
+        )
+
+    def test_todo_paquete_de_engine_tiene_comprobacion(self) -> None:
+        """El meta-guardián. **Sin él, la cobertura era del 58 %.**
+
+        Medido al abrir `R8`: 14 de 24 paquetes tenían comprobación y **diez no**
+        —`assets`, `compute`, `jobs`, `native`, `physics`, `picking`, `platform`,
+        `render`, `runtime` y `text`—. El diseño de la fase decía nueve; son diez.
+        """
+        raiz = pathlib.Path(__file__).resolve().parent.parent / "src" / "engine"
+        fuente = pathlib.Path(__file__).read_text(encoding="utf-8")
+        sin_comprobar = _paquetes_de_engine(raiz) - _paquetes_comprobados(fuente)
+        sin_comprobar -= set(EXENTOS_DE_CAPAS)
+        assert not sin_comprobar, (
+            f"{sorted(sin_comprobar)} no tienen comprobación de capas. Añade una, o "
+            f"declara la exención en EXENTOS_DE_CAPAS con su razón — pero una exención "
+            f"es para un paquete que no TIENE restricción, no para uno que la incumple"
+        )
+
+    def test_sabotaje_un_paquete_nuevo_pone_la_bateria_ROJA(self, tmp_path) -> None:
+        """El sabotaje que el diseño exige, **ejecutado**.
+
+        Sin él, el meta-guardián es una lista de excepciones que crece: alguien
+        añade `engine.loquesea`, nadie le pone comprobación, y la batería sigue
+        verde porque la lista se actualizó a mano.
+        """
+        falso = tmp_path / "engine"
+        for paquete in ("core", "ecs", "paquete_nuevo_sin_comprobar"):
+            (falso / paquete).mkdir(parents=True)
+            (falso / paquete / "__init__.py").write_text("")
+
+        fuente = pathlib.Path(__file__).read_text(encoding="utf-8")
+        sin_comprobar = _paquetes_de_engine(falso) - _paquetes_comprobados(fuente)
+        sin_comprobar -= set(EXENTOS_DE_CAPAS)
+        print(
+            f"{chr(10)}R8 sabotaje · con un paquete nuevo la batería señala: "
+            f"{sorted(sin_comprobar)}"
+        )
+        assert sin_comprobar == {"paquete_nuevo_sin_comprobar"}, (
+            "el meta-guardián no vio el paquete nuevo: es una lista, no una puerta"
+        )
+
+    def test_la_exencion_es_para_paquetes_que_EXISTEN(self) -> None:
+        """Una exención de algo que ya no está es una excusa heredada."""
+        raiz = pathlib.Path(__file__).resolve().parent.parent / "src" / "engine"
+        vivos = _paquetes_de_engine(raiz)
+        muertos = set(EXENTOS_DE_CAPAS) - vivos
+        assert not muertos, f"EXENTOS_DE_CAPAS exime paquetes que no existen: {sorted(muertos)}"
+        for paquete, razon in EXENTOS_DE_CAPAS.items():
+            assert len(razon) > 40, f"la exención de {paquete} no explica nada: {razon!r}"
