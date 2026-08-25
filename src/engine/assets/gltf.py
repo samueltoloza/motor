@@ -403,9 +403,9 @@ def import_materials(gltf: dict) -> tuple[GltfMaterial, ...]:
                     textura["texCoord"],
                 )
             imagen = int(texturas[index].get("source", -1))
-        for clave in ("normalTexture", "occlusionTexture", "emissiveTexture"):
-            if clave in material:
-                _log.info("material %d: %s ignorada (fuera del subconjunto)", i, clave)
+        for key in ("normalTexture", "occlusionTexture", "emissiveTexture"):
+            if key in material:
+                _log.info("material %d: %s ignorada (fuera del subconjunto)", i, key)
         out.append(
             GltfMaterial(
                 name=str(material.get("name", f"material_{i}")),
@@ -537,13 +537,41 @@ def import_glb(data: bytes) -> MeshAsset:
     index_base = 0
 
     for mesh_index, world in trabajo:
+        # Primitivas que comparten los MISMOS accessors de atributo comparten
+        # bloque de vértices. Es lo que exporta cualquier herramienta real —un
+        # nivel de Blender con dieciséis materiales son dieciséis primitivas
+        # sobre un solo POSITION— y sin esta caché el importador leía el bloque
+        # entero una vez por primitiva: **×16 los vértices del nivel**, con la
+        # geometría correcta y la memoria multiplicada, que es la clase de fallo
+        # que no se ve hasta que no cabe.
+        #
+        # La caché se vacía por trabajo porque la transformada de mundo es
+        # constante dentro de uno: dos nodos que instancian la misma malla la
+        # colocan en sitios distintos y **no** pueden compartir bloque.
+        block_cache: dict[tuple, tuple[int, int]] = {}
         for primitive in meshes[mesh_index].get("primitives", ()):
+            attrs = primitive.get("attributes", {})
+            key = (
+                attrs.get("POSITION"),
+                attrs.get("NORMAL"),
+                attrs.get("TEXCOORD_0"),
+            )
             leido = _read_primitive(gltf, binary, primitive)
             if leido is None:
                 continue
             block, indices = leido
             if world is not None:
                 block, indices = _place(block, indices, world)
+
+            shared = block_cache.get(key) if key[0] is not None else None
+            if shared is not None:
+                shared_base, _largo = shared
+                index_blocks.append(indices + np.uint32(shared_base))
+                submeshes.append((index_base, len(indices), int(primitive.get("material", -1))))
+                index_base += len(indices)
+                continue
+
+            block_cache[key] = (vertex_base, len(block))
             vertex_blocks.append(block)
             index_blocks.append(indices + np.uint32(vertex_base))
             # `material` es el índice en `materials` del glTF, **tal cual**, sin
@@ -594,3 +622,131 @@ def _warn_unsupported(gltf: dict) -> None:
             len(externas),
             externas,
         )
+
+
+#: `componentType` de glTF para los tipos que el exportador escribe.
+_FLOAT32 = 5126
+_UINT32 = 5125
+
+
+def export_glb(mesh: MeshAsset, *, materials=(), name: str = "mesh") -> bytes:
+    """Escribe un `.glb` desde un `MeshAsset`. **El inverso de `import_glb`.**
+
+    Existe porque no existía y hacían falta seis: el repositorio tenía cinco
+    sitios escribiendo bytes de `.glb` a mano —el visor, cuatro ficheros de test—
+    y el cocinado del nivel del slice iba a ser el sexto. Cinco copias de un
+    formato binario son cinco sitios donde el offset se puede escribir mal.
+
+    Cada submalla sale como una **primitiva** con su material, todas compartiendo
+    los mismos accessors de posición, normal y UV: es como exporta cualquier
+    herramienta real, y es lo que hace que el `.glb` ejercite de verdad el camino
+    de submallas del subsistema 72 en vez de un caso de una sola primitiva.
+
+    ``materials`` son `GltfMaterial`, y su índice es el que las submallas ya
+    llevan. Un material que ninguna submalla pida se escribe igual: el `.glb` es
+    un fichero, no una tabla de la GPU, y quitarlo aquí renumeraría los demás.
+    """
+    vertices = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
+    indices = np.ascontiguousarray(mesh.indices, dtype=np.uint32)
+    if vertices.ndim != 2 or vertices.shape[1] != VERTEX_FLOATS:
+        raise AssetError(f"vértices con forma {vertices.shape}, se esperaba (v, {VERTEX_FLOATS})")
+
+    positions_out = np.ascontiguousarray(vertices[:, 0:3])
+    normals_out = np.ascontiguousarray(vertices[:, 3:6])
+    uvs = np.ascontiguousarray(vertices[:, 6:8])
+
+    binary_data = bytearray()
+    buffer_views: list[dict] = []
+
+    def _add_view(raw: bytes, *, target_hint: int | None = None) -> int:
+        # glTF alinea el offset de un bufferView al tamaño de su componente; con
+        # 4 basta para float32 y uint32.
+        binary_data.extend(b"\x00" * (-len(binary_data) % 4))
+        entry = {"buffer": 0, "byteOffset": len(binary_data), "byteLength": len(raw)}
+        if target_hint is not None:
+            entry["target"] = target_hint
+        binary_data.extend(raw)
+        buffer_views.append(entry)
+        return len(buffer_views) - 1
+
+    view_pos = _add_view(positions_out.tobytes(), target_hint=34962)  # ARRAY_BUFFER
+    view_nrm = _add_view(normals_out.tobytes(), target_hint=34962)
+    view_uv = _add_view(uvs.tobytes(), target_hint=34962)
+    view_idx = _add_view(indices.tobytes(), target_hint=34963)  # ELEMENT_ARRAY_BUFFER
+
+    accessors: list[dict] = [
+        {
+            "bufferView": view_pos,
+            "componentType": _FLOAT32,
+            "count": len(vertices),
+            "type": "VEC3",
+            # `min`/`max` son **obligatorios** en POSITION por la spec, y no son
+            # decorativos: un visor los usa para encuadrar sin leer el binario.
+            "min": [float(v) for v in positions_out.min(axis=0)],
+            "max": [float(v) for v in positions_out.max(axis=0)],
+        },
+        {
+            "bufferView": view_nrm,
+            "componentType": _FLOAT32,
+            "count": len(vertices),
+            "type": "VEC3",
+        },
+        {"bufferView": view_uv, "componentType": _FLOAT32, "count": len(vertices), "type": "VEC2"},
+    ]
+
+    submesh_list = mesh.submeshes or ((0, len(indices), -1),)
+    primitives: list[dict] = []
+    for first, count, material in submesh_list:
+        accessors.append(
+            {
+                "bufferView": view_idx,
+                # En BYTES desde el principio del bufferView, no en elementos.
+                "byteOffset": int(first) * 4,
+                "componentType": _UINT32,
+                "count": int(count),
+                "type": "SCALAR",
+            }
+        )
+        prim: dict = {
+            "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2},
+            "indices": len(accessors) - 1,
+            "mode": 4,
+        }
+        if material >= 0:
+            prim["material"] = int(material)
+        primitives.append(prim)
+
+    gltf: dict = {
+        "asset": {"version": "2.0", "generator": "motor/engine.assets.gltf.export_glb"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": name, "mesh": 0}],
+        "meshes": [{"name": name, "primitives": primitives}],
+        "buffers": [{"byteLength": len(binary_data)}],
+        "bufferViews": buffer_views,
+        "accessors": accessors,
+    }
+    if materials:
+        gltf["materials"] = [
+            {
+                "name": m.name,
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [float(c) for c in m.base_color],
+                    "metallicFactor": float(m.metallic),
+                    "roughnessFactor": float(m.roughness),
+                },
+            }
+            for m in materials
+        ]
+
+    json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    json_bytes += b" " * (-len(json_bytes) % 4)
+    blob = bytes(binary_data) + b"\x00" * (-len(binary_data) % 4)
+    total = 12 + 8 + len(json_bytes) + 8 + len(blob)
+    return (
+        struct.pack("<4sII", _GLB_MAGIC, 2, total)
+        + struct.pack("<I4s", len(json_bytes), _CHUNK_JSON)
+        + json_bytes
+        + struct.pack("<I4s", len(blob), _CHUNK_BIN)
+        + blob
+    )

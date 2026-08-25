@@ -14,14 +14,25 @@ Por eso aquí cada subsistema publica un **observable con suelo distinto de cero
 y su umbral está escrito abajo, antes de correr. No basta con que el código se
 llame: tiene que producir algo.
 
+## El nivel viene del `.glb`, y con `--ventana` se ve
+
+**Subsistema 74 de la Fase 21.** Hasta entonces el nivel se construía en Python
+con `build_level()` y el importador de glTF no tocaba una línea del producto: los
+subsistemas 70, 71 y 72 estaban entregados y **sin usar**. Ahora el nivel se
+carga de `assets/nivel.glb`, y quien colisiona y quien dibuja usan **el mismo
+`MeshAsset`** — que es la condición (c) de `R5`, no una comodidad.
+
+Por omisión sigue corriendo **headless**, que es lo que el CI ejecuta: con la
+iGPU dibujando, la contención de bus multiplica la simulación por ~4 y los siete
+observables de física medirían la plataforma. Con `--ventana` se abre la ventana
+y se ve el nivel con sus tres materiales.
+
 ## Lo que este slice NO hace, y por qué
 
-**No dibuja.** La Fase 20 es superficies, no render: ninguno de sus seis
-subsistemas es de dibujo, y montar mallas de render, materiales y pases para
-enseñar el nivel sería trabajo de otra fase colado en ésta. El slice corre la
-simulación completa —colisión, movimiento, plataformas, cámara y sonido— y
-publica lo que cada pieza produjo. La cámara entrega `eye`/`target` de verdad;
-lo que falta es alguien que los use para pintar.
+**No usa el bucle del `Engine`.** Dibuja dentro de su propio bucle, que arrastra
+desde la Fase 20 con su ruta guionizada y sus observables recogidos en línea.
+Portarlo a los sistemas del `Engine` sería reescribirlo entero con los siete
+observables de física en el aire. Queda como deuda declarada de esta fase.
 
 **No usa `ScalarCollider`.** Es el camino de Python puro que salva el
 presupuesto a M pequeña —×21,7 a M=1— y aquí no tiene llamante, porque
@@ -51,7 +62,7 @@ from engine.collision import (
     find_walls,
     rigid,
 )
-from games.plataformas.nivel import EXTENT, build_level, build_platform
+from games.plataformas.nivel import EXTENT, build_platform
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -66,6 +77,11 @@ UMBRALES = {
     "66_metros_transportados": 1.0,
     "67_frames_camara_acortada": 20,
     "68_bloques_con_audio": 100,
+    # El nivel del slice tiene 680 triangulos. 600 deja margen a que el nivel
+    # se retoque sin que el umbral haya que rederivarlo, y sigue siendo
+    # imposible de alcanzar con el nivel procedimental, que da CERO: no pasa
+    # por el importador.
+    "74_triangulos_del_nivel_del_glb": 600,
 }
 
 #: **Tres de estos siete observables se reescribieron tras la revisión**, porque
@@ -153,9 +169,137 @@ def _pista_de_audio(carpeta: pathlib.Path) -> np.ndarray:
     return cargada
 
 
-def correr(frames: int, *, verbose: bool = True) -> dict:
+def _nivel_del_glb():
+    """El nivel, **importado del `.glb`**. Subsistema 74 de la Fase 21.
+
+    Devuelve el `MeshAsset` entero, y quien colisiona y quien dibuja usan **el
+    mismo objeto**. Eso no es comodidad: es la condición (c) de `R5`. Dos cargas
+    del mismo fichero producen dos mallas iguales hoy y divergentes el día que
+    una de las dos rutas transforme algo, y el sintoma seria que se choca contra
+    una geometria que no es la que se ve.
+
+    Si el `.glb` no está, se dice qué hacer en vez de caer al camino de Python:
+    volver a `build_level()` en silencio dejaría el observable del 74 en pie
+    —hay triángulos, hay nivel— con el importador entero sin ejercer.
+    """
+    from engine.assets import import_glb, import_materials, parse_glb
+    from games.plataformas.cocinar_nivel import DESTINO
+
+    if not DESTINO.exists():
+        raise SystemExit(
+            f"falta {DESTINO}. Cocínalo con:\n"
+            f"    .venv\\Scripts\\python.exe -m games.plataformas.cocinar_nivel"
+        )
+    datos = DESTINO.read_bytes()
+    gltf, binario = parse_glb(datos)
+    return import_glb(datos), gltf, binario, import_materials(gltf)
+
+
+class _Pintor:
+    """Dibuja el nivel en una ventana. Subsistema 74 de la Fase 21.
+
+    **Dibuja dentro del bucle del slice y no con `Engine`**, y eso es una
+    limitacion declarada, no un descuido. El slice lleva su propio bucle de
+    simulacion desde la Fase 20 -ruta guionizada, observables recogidos en
+    linea-, y portarlo a los sistemas del `Engine` seria reescribirlo entero con
+    los siete observables de fisica en el aire. Mover el slice al camino oficial
+    queda como deuda de esta fase.
+
+    Lo que si es el camino oficial: la malla, los materiales y el dibujo por
+    submalla salen de los subsistemas 70, 71 y 72 sin nada a mano, y la matriz de
+    vista de `follow_view_proj`, que es el 73.
+    """
+
+    def __init__(self, malla, gltf: dict, binario, materiales) -> None:
+        from engine.platform import Window, WindowConfig
+        from engine.render import (
+            LevelFeature,
+            MaterialTable,
+            RenderDestination,
+            load_gltf_textures,
+            register_gltf_materials,
+        )
+        from engine.rhi import TextureFormat, TextureUsage, create_graphics_context
+
+        self.ventana = Window(WindowConfig(title="Motor - plataformas", width=1280, height=720))
+        self.ventana.__enter__()
+        self.gfx = create_graphics_context(self.ventana)
+        self.gfx.__enter__()
+
+        self.tabla = MaterialTable(self.gfx)
+        # Las texturas salen del `.glb` por el camino del 71. Este nivel no trae
+        # ninguna —sus materiales son color base a secas—, así que la llamada
+        # devuelve `None` por material y se registran igual: un material sin
+        # textura se ve de su color desde esta fase, que es justo lo que antes no
+        # pasaba —salía blanco y lo que separaba los colores era la iluminación.
+        texturas = load_gltf_textures(gltf, binario, materiales)
+        slots = register_gltf_materials(
+            self.tabla, materiales, used=malla.materials_used, textures=texturas
+        )
+        self.feature = LevelFeature(self.gfx, malla, self.tabla, slots)
+        self.feature.build(None, RenderDestination.of_color(self.gfx.surface_format))
+        ancho, alto = self.ventana.framebuffer_size
+        self._depth = self.gfx.create_texture(
+            width=ancho,
+            height=alto,
+            format=TextureFormat.DEPTH32_FLOAT,
+            usage=TextureUsage.RENDER_TARGET,
+            label="slice-depth",
+        )
+        self._tam = (ancho, alto)
+        self.frames_dibujados = 0
+
+    def frame(self, camara) -> bool:
+        """Un frame. Devuelve `False` si la ventana se cerro."""
+        from engine.render import follow_view_proj
+        from engine.rhi import ColorAttachment, DepthAttachment
+
+        self.ventana.poll_events()
+        if self.ventana.should_close:
+            return False
+        ancho, alto = self._tam
+        self.feature.set_camera(follow_view_proj(camara, ancho / alto))
+        self.tabla.sync()
+        frame = self.gfx.begin_frame()
+        if frame is None:
+            # La superficie no esta lista -minimizada, redimensionando-. No es
+            # un error: se salta el frame y la simulacion sigue.
+            return True
+        self.feature.extract(frame)
+        rp = frame.render_pass(
+            colors=(
+                # `backbuffer` es del FRAME, no del contexto: se adquiere
+                # perezosamente, así que un frame que no lo pide no toca el
+                # swapchain y `finish()` no presenta.
+                ColorAttachment(target=frame.backbuffer, clear_value=(0.05, 0.07, 0.1, 1.0)),
+            ),
+            depth=DepthAttachment(texture=self._depth),
+            label="slice-nivel",
+        )
+        self.feature.render(rp)
+        rp.end()
+        frame.finish()
+        self.frames_dibujados += 1
+        return True
+
+    def cerrar(self) -> None:
+        self.feature.close()
+        self.tabla.close()
+        self.gfx.__exit__(None, None, None)
+        self.ventana.__exit__(None, None, None)
+
+
+def correr(frames: int, *, verbose: bool = True, dibujar: bool = False) -> dict:
     """Ejecuta el slice y devuelve los observables de `S10`."""
-    mundo_estatico = TriangleGrid(CollisionMesh(*build_level()), cell_size=1.5)
+    malla_del_nivel, gltf_del_nivel, binario_del_nivel, materiales_del_nivel = _nivel_del_glb()
+    pintor = (
+        _Pintor(malla_del_nivel, gltf_del_nivel, binario_del_nivel, materiales_del_nivel)
+        if dibujar
+        else None
+    )
+    mundo_estatico = TriangleGrid(
+        CollisionMesh(malla_del_nivel.vertices, malla_del_nivel.indices), cell_size=1.5
+    )
     plataforma_grid = TriangleGrid(CollisionMesh(*build_platform()), cell_size=1.25)
     plataforma = DynamicMesh(plataforma_grid, source_id=1, transform=rigid(None, PLATAFORMA_CENTRO))
 
@@ -181,6 +325,11 @@ def correr(frames: int, *, verbose: bool = True) -> dict:
     tramo = 0
     frames_en_tramo = 0
     suelo_min, suelo_max = float("inf"), float("-inf")
+    # Metros que el cuerpo recorre de verdad, sumados frame a frame desde su
+    # posicion. No es `frames x velocidad`: eso lo escribe el guion y saldria
+    # igual con el cuerpo clavado contra una pared.
+    metros_recorridos = 0.0
+    posicion_previa = p[0].copy()
 
     # Cebar el anillo antes de abrir el flujo: sin esto los primeros underruns
     # miden el arranque y no el motor. Medido en la Fase 10: 4 de 225 bloques.
@@ -245,8 +394,20 @@ def correr(frames: int, *, verbose: bool = True) -> dict:
             pares, _ = find_walls(mundo_estatico, p, BODY_RADIUS)
             obs["64_pares_de_pared"] += len(pares)
 
+            metros_recorridos += float(np.linalg.norm(p[0] - posicion_previa))
+            posicion_previa = p[0].copy()
+
             # --- cámara ---------------------------------------------------
             camara.update(p[0], yaw=t * 0.35, pitch=0.3, dt=DT, grid=mundo_estatico)
+
+            # --- dibujo, si hay ventana -----------------------------------
+            # Va **después** de la cámara y antes del audio: la matriz de vista
+            # sale de la cámara de este frame, no de la del anterior. Con el
+            # orden al revés el nivel se dibuja un frame por detrás del cuerpo,
+            # que se lee como cámara con retardo y no como bug de orden.
+            if pintor is not None and not pintor.frame(camara):
+                frames = frame + 1
+                break
 
             # --- audio ----------------------------------------------------
             # **Energía, no empujes.** Contar `push` con hueco medía ocupación
@@ -261,7 +422,10 @@ def correr(frames: int, *, verbose: bool = True) -> dict:
                 raise SystemExit(f"frame {frame}: la posición dejó de ser finita ({p})")
     finally:
         dispositivo.stop()
+        if pintor is not None:
+            pintor.cerrar()
 
+    obs["_frames_dibujados"] = pintor.frames_dibujados if pintor is not None else 0
     obs["67_frames_camara_acortada"] = camara.shortened_frames
     obs["_frames"] = frames
     obs["_posicion_final"] = tuple(float(c) for c in p[0])
@@ -269,6 +433,13 @@ def correr(frames: int, *, verbose: bool = True) -> dict:
     obs["_underruns"] = anillo.underruns
     obs["_camara_pegada"] = camara.close_frames
     obs["_relieve_recorrido"] = (suelo_max - suelo_min) if suelo_max > suelo_min else 0.0
+    obs["_metros_recorridos"] = metros_recorridos
+    # **El observable del 74.** Vale cero si el nivel se construye en Python,
+    # que es lo que pasaba hasta esta fase: sale de contar los triangulos del
+    # `MeshAsset` que el importador devolvio, no de `build_level()`.
+    obs["74_triangulos_del_nivel_del_glb"] = malla_del_nivel.triangle_count
+    obs["_submallas_del_nivel"] = len(malla_del_nivel.submeshes)
+    obs["_materiales_del_nivel"] = len(malla_del_nivel.materials_used)
     obs["_dentro_del_recinto"] = bool(
         -BODY_RADIUS <= p[0, 0] <= EXTENT + BODY_RADIUS
         and -BODY_RADIUS <= p[0, 2] <= EXTENT + BODY_RADIUS
@@ -293,10 +464,20 @@ def _publicar(obs: dict) -> None:
         f"underruns {obs['_underruns']} · cámara pegada {obs['_camara_pegada']} frames · "
         f"relieve recorrido {obs['_relieve_recorrido']:.2f} m"
     )
+    print(
+        f"  el nivel: {obs['_submallas_del_nivel']} submallas - "
+        f"{obs['_materiales_del_nivel']} materiales - "
+        f"{obs['_metros_recorridos']:.1f} m recorridos por el cuerpo"
+    )
+    if obs["_frames_dibujados"]:
+        print(f"  ventana: {obs['_frames_dibujados']} frames dibujados")
 
 
 def main() -> int:
-    obs = correr(_frames())
+    # `--ventana` dibuja; por omision el slice sigue corriendo headless, que es
+    # lo que el CI ejecuta y lo que los siete observables de fisica necesitan:
+    # con la iGPU dibujando, la contencion de bus multiplica la simulacion.
+    obs = correr(_frames(), dibujar="--ventana" in sys.argv)
     faltan = [k for k, umbral in UMBRALES.items() if obs[k] < umbral]
     if faltan:
         print(f"\nS10 NO SUPERADO: {len(faltan)} observables por debajo de su umbral: {faltan}")

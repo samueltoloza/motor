@@ -195,6 +195,42 @@ TRIANGULOS_DEL_NIVEL = 131_072
 LLAMADAS_POR_PASADA = 6 + SUBMALLAS_DEL_BANCO
 LLAMADAS_MAXIMAS = int(PASADAS_DE_GEOMETRIA * LLAMADAS_POR_PASADA * 1.5)
 
+#: El presupuesto del §4 **en unidades del suelo del regimen**, que es la forma
+#: que la Constitucion §4.2 admite para una puerta de tiempo.
+UMBRAL_EN_SUELOS = RENDER_CPU_MS / SUELO_R6_MS if SUELO_R6_MS else 0.0
+
+#: Lo que N1 exige a todo banco que publica veredicto: **declarar sus puertas**.
+#:
+#: Son DOS, y antes fueron tres. La tercera era el absoluto en milisegundos, y
+#: declararlo aparte lo dejaba siendo justo lo que N1 persigue: un tiempo
+#: comparado contra una constante sin denominador. La salida no fue apuntarlo en
+#: `ABSOLUTOS_HEREDADOS` -ese registro esta congelado a las cuatro de la Fase 15,
+#: y su test dice literalmente que una puerta nueva por absoluto **se arregla, no
+#: se apunta**- sino **colapsar los dos brazos en uno**.
+#:
+#: La conjuncion `delta_ms <= 1,5` Y `delta/suelo <= 1,5/referencia` es
+#: identica a un solo cociente contra `min(1,5/referencia, 1,5/suelo_medido)`. El
+#: segundo termino es el techo que impide que un suelo lento regale presupuesto
+#: -- expresado como cociente, o sea con denominador. Mismo veredicto, una
+#: puerta, y nada escondido: `publicar()` imprime cual de los dos terminos manda.
+PUERTAS = {
+    "incremental_sobre_el_suelo": {
+        "magnitud": "tiempo",
+        "denominador": (
+            "el suelo fijo de 5.760.000 flops medido EN EL REGIMEN -con la GPU "
+            "dibujando- y pareado por ronda con la medida"
+        ),
+        "umbral": UMBRAL_EN_SUELOS,
+        "constante": "UMBRAL_EN_SUELOS",
+    },
+    "llamadas_nativas": {
+        "magnitud": "conteo",
+        "denominador": None,
+        "umbral": LLAMADAS_MAXIMAS,
+        "constante": "LLAMADAS_MAXIMAS",
+    },
+}
+
 TAM = int(os.environ.get("R6_TAM", "512"))
 
 
@@ -489,20 +525,22 @@ def publicar(datos: dict, *, caracterizar: bool = False) -> int:
     # Conjunción. El cociente es la magnitud robusta —pareado por ronda, así que
     # la deriva térmica se cancela— y el absoluto es el techo que impide que un
     # suelo lento regale presupuesto: la puerta en ms es `umbral × suelo_medido`.
-    pasa_cociente = en_suelos["p50"] <= umbral_en_suelos
-    pasa_absoluto = delta["p50"] <= RENDER_CPU_MS
+    # El techo, en unidades del suelo MEDIDO: es el termino que impide que un
+    # suelo lento regale presupuesto, y expresado asi tiene denominador.
+    techo_medido = RENDER_CPU_MS / max(suelo["p50"], 1e-9)
+    umbral_efectivo = min(umbral_en_suelos, techo_medido)
+    manda = "la referencia" if umbral_en_suelos <= techo_medido else "el suelo medido"
+    pasa_cociente = en_suelos["p50"] <= umbral_efectivo
     pasa_llamadas = llamadas <= LLAMADAS_MAXIMAS
-    ok = pasa_cociente and pasa_absoluto and pasa_llamadas
+    ok = pasa_cociente and pasa_llamadas
 
-    print(f"{chr(10)}  puertas — conjunción de las tres, sobre el INCREMENTAL:")
+    print(f"{chr(10)}  puertas - las dos, sobre el INCREMENTAL:")
     print(
         f"    {'OK  ' if pasa_cociente else 'ROJO'} cociente sobre el suelo   "
-        f"{en_suelos['p50']:.4f} / {umbral_en_suelos:.4f}"
+        f"{en_suelos['p50']:.4f} / {umbral_efectivo:.4f}   (manda {manda}: "
+        f"referencia {umbral_en_suelos:.4f} - suelo medido {techo_medido:.4f})"
     )
-    print(
-        f"    {'OK  ' if pasa_absoluto else 'ROJO'} absoluto del §4           "
-        f"{delta['p50']:.4f} ms / {RENDER_CPU_MS:.2f} ms"
-    )
+    print(f"         equivale a {delta['p50']:.4f} ms de {RENDER_CPU_MS:.2f} del -4")
     print(
         f"    {'OK  ' if pasa_llamadas else 'ROJO'} llamadas nativas          "
         f"{llamadas} / {LLAMADAS_MAXIMAS}  (necesaria, NO suficiente)"
