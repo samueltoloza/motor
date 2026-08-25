@@ -644,7 +644,7 @@ marcado era simétrico y confundía *marcar de más* —que es legal y es lo que
 colonia hace— con *marcado roto*, así que habría apagado el subsistema 56 en
 producción con **cero entidades mal en el cliente**.
 
-## Fase 20 — Superficies 🔨 (abierta 2026-08-24 · [informe](fase20-informe.md) · [diseño v2](design/fase20-v2.md) · [panel](design/fase20-v1-panel.md) · [diseño v1](design/fase20-v1.md))
+## Fase 20 — Superficies ✅ (cerrada 2026-08-25 · [informe](fase20-informe.md) · [diseño v2](design/fase20-v2.md) · [panel](design/fase20-v1-panel.md) · [diseño v1](design/fase20-v1.md))
 
 **Los seis subsistemas y el slice están entregados; `S6` queda SIN VEREDICTO** y
 la deuda está declarada en el informe. Lo que la fase enseña no es el código —el
@@ -702,7 +702,52 @@ cuerpo se apoya sobre el eje de giro (0,0000 contra 0,0000); y a M=1 el camino d
 Python puro gana a numpy **×21,7**, que es lo que hace que el slice quepa — con la
 Constitución §2 Nivel B diciendo exactamente eso y el v1 citándola al revés.
 
-## Fase 21+ — Sin abrir
+## Fase 21 — Que se vea 🔨 (abierta 2026-08-25 · [diseño v2](design/fase21-v2.md) · [panel](design/fase21-v1-panel.md) · [diseño v1](design/fase21-v1.md))
+
+**El panel derribó el diseño v1**: seis de sus ocho criterios no arbitraban, cuatro
+de sus cinco sabotajes no separaban, y **los tres supuestos de reutilización que
+declaraba como «sin verificar» eran falsos**. Cero líneas de producción escritas.
+
+**Lo que cambió el alcance:** el material de `InstancedMeshFeature` viaja **por
+instancia**, `MeshAsset.submeshes` es un **campo muerto**, y el presupuesto de
+render no da por el camino propuesto —K=16 submallas cuestan **1,421 ms** contra
+1,5—. La salida está medida y probada en este adaptador: exponer `first_index` y
+`first_instance` baja el coste a **1,9 µs por submalla contra 15**, entre ×7,1 y
+×8,5. Eso mete una **enmienda a `engine.rhi` (L0)** en el alcance del 72, que el v1
+no contemplaba en ningún sitio.
+
+Y el importador crece: la **escala negativa invierte el winding** y `CollisionMesh`
+clasifica por orientación, así que un suelo autorado con espejo se vuelve techo —
+**4 de 4 mal**— mientras **los recuentos por clase salen idénticos**.
+
+**La fase que saca el contenido del código.** La Fase 20 entregó un motor que sabe
+qué es una pared y un slice que corre la simulación entera **sin dibujar nada**.
+Hoy quedan dos límites que bloquean a todos los géneros por igual: `import_glb`
+**ignora el grafo de nodos** —un `.glb` autorado llega con las mallas apiladas en
+el origen— y **no importa materiales**, que se avisan en WARNING y se asignan a
+mano desde el código.
+
+**Cinco subsistemas y el slice:** el grafo de nodos (70), los materiales desde el
+asset (71), dibujar la malla del nivel (72), la cámara conectada (73) y
+`games/plataformas` con ventana (74). El hito no admite matices: **un nivel hecho
+fuera del repositorio, cargado y visible**.
+
+**La cápsula NO entra**, aunque agrupe con esto de forma natural: invalida los
+números de la Fase 20 —`S4`, `S5` y `S7` están medidos con esfera— y obliga a
+re-medirlos. Mezclarla haría que un fallo no se pudiera atribuir. Va después,
+sola, con input y animación.
+
+**El panel se hace, y con siete cosas que atacar**: tres decisiones con
+alternativa real y **cuatro supuestos sin verificar** — si `InstancedMeshFeature`
+sirve para una malla grande, si `MaterialTable` admite materiales sin textura, si
+`MeshAsset.submeshes` llega hasta el renderer, y si el presupuesto de render CPU
+del §4 da para un nivel completo. La Fase 20 pagó caro dar por reutilizables tres
+piezas que no lo eran.
+
+Y esta fase **paga la deuda 7 de la anterior**: el meta-guardián de capas que hace
+fallar la batería cuando un paquete de `engine` no tiene comprobación propia.
+
+## Fase 22+ — Sin abrir
 
 Dos bloques: lo que la Fase 20 deja recién declarado, y lo que sigue acumulado de
 antes. El punto que no se ha movido en cuatro fases sigue siendo el primero de la
@@ -747,13 +792,10 @@ y su propia revisión demostró que una escondía dos corruptores de estado.
    entrada `assets`, `compute`, `jobs`, `native`, `physics`, `picking`,
    `platform`, `render`, `runtime` y `text`.
 
-### Los dos candidatos naturales para la Fase 21
+### El candidato para la Fase 22
 
-Ninguno es deuda: son capacidad, y la elección es del director.
+No es deuda: es capacidad, y la elección es del director.
 
-- **Render del nivel.** Es lo único que separa el slice de algo que se pueda
-  mirar. La cámara ya entrega `eye`/`target` de verdad; falta quien los use para
-  pintar. Se apoya en un renderer que lleva cerrado desde la Fase 10.
 - **Cápsula, input y animación.** Es lo que separa un cuerpo que rueda de un
   personaje. Las tres piezas existen sueltas —`Gamepad` y `ActionMap` desde la
   Fase 10, `AnimGraph` con skinning y root motion desde la 12— y **ninguna está
