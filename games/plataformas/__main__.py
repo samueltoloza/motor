@@ -211,6 +211,9 @@ class _Pintor:
     """
 
     def __init__(self, malla, gltf: dict, binario, materiales) -> None:
+        #: La malla que le dieron. Se guarda para que `R5` pueda comprobar que
+        #: es **el mismo objeto** que usa la colision, y no una copia igual.
+        self.malla = malla
         from engine.platform import Window, WindowConfig
         from engine.render import (
             LevelFeature,
@@ -289,17 +292,50 @@ class _Pintor:
         self.ventana.__exit__(None, None, None)
 
 
+#: Lado de celda de la rejilla del nivel, en metros.
+CELDA_DEL_NIVEL = 1.5
+
+
+def construir_mundo() -> dict:
+    """El mundo estatico del slice: **una sola malla** para colision y render.
+
+    Existe como funcion, y no en linea dentro de `correr()`, para que `R5` pueda
+    medir **lo que el producto arma** en vez de una replica del banco. Un
+    criterio que reconstruyera el par por su cuenta comprobaria que dos cargas
+    del mismo fichero coinciden -que coinciden siempre- en vez de que el slice
+    use la misma.
+
+    La identidad del objeto es la condicion (c) de `R5`: dos cargas producen
+    mallas iguales hoy y divergentes el dia que una de las dos rutas transforme
+    algo, y el sintoma seria chocarse contra una geometria que no es la que se
+    ve.
+    """
+    malla, gltf, binario, materiales = _nivel_del_glb()
+    grid = TriangleGrid(CollisionMesh(malla.vertices, malla.indices), cell_size=CELDA_DEL_NIVEL)
+    return {
+        "malla": malla,
+        "grid": grid,
+        "gltf": gltf,
+        "binario": binario,
+        "materiales": materiales,
+    }
+
+
 def correr(frames: int, *, verbose: bool = True, dibujar: bool = False) -> dict:
     """Ejecuta el slice y devuelve los observables de `S10`."""
-    malla_del_nivel, gltf_del_nivel, binario_del_nivel, materiales_del_nivel = _nivel_del_glb()
+    mundo_del_nivel = construir_mundo()
+    malla_del_nivel = mundo_del_nivel["malla"]
     pintor = (
-        _Pintor(malla_del_nivel, gltf_del_nivel, binario_del_nivel, materiales_del_nivel)
+        _Pintor(
+            malla_del_nivel,
+            mundo_del_nivel["gltf"],
+            mundo_del_nivel["binario"],
+            mundo_del_nivel["materiales"],
+        )
         if dibujar
         else None
     )
-    mundo_estatico = TriangleGrid(
-        CollisionMesh(malla_del_nivel.vertices, malla_del_nivel.indices), cell_size=1.5
-    )
+    mundo_estatico = mundo_del_nivel["grid"]
     plataforma_grid = TriangleGrid(CollisionMesh(*build_platform()), cell_size=1.25)
     plataforma = DynamicMesh(plataforma_grid, source_id=1, transform=rigid(None, PLATAFORMA_CENTRO))
 
