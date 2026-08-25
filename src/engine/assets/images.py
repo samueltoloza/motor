@@ -39,6 +39,9 @@ COOKED_RGBA8 = 0
 COOKED_BC1 = 1
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+# Los tres primeros bytes de un JFIF/EXIF: `SOI` más el arranque del marcador.
+# Solo para **nombrarlo al rechazarlo**, no para decodificarlo.
+_JPEG_MAGIC = b"\xff\xd8\xff"
 
 
 # --------------------------------------------------------------------- PNG
@@ -223,7 +226,72 @@ def decode_image(data: bytes) -> np.ndarray:
     """Detecta el formato por su firma y decodifica a RGBA."""
     if data.startswith(_PNG_MAGIC):
         return decode_png(data)
+    if data[:3] == _JPEG_MAGIC:
+        # **Se nombra en vez de caer en la rama de TGA.** TGA no tiene firma:
+        # `decode_tga` lee el byte 2 como tipo de imagen y con un JPEG saca
+        # «TGA de tipo 255», que manda a mirar el fichero equivocado. Y el JPEG
+        # es el formato que más sale de un exportador de glTF.
+        raise AssetError(
+            "JPEG no soportado: este motor decodifica PNG y TGA sin comprimir. "
+            "Reexporta la textura a PNG (en Blender: Archivo > Exportar > glTF, "
+            "Datos > Imágenes > PNG automático)."
+        )
     return decode_tga(data)
+
+
+def resize_rgba(rgba: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Reescala una RGBA a `(width, height)`. Corre en **importación**, no en frame.
+
+    Baja primero por la cadena de mips —filtro de caja, mitad a mitad— y solo
+    interpola bilinealmente el último tramo. Interpolar de 2048² a 256² de un
+    salto muestrea **uno de cada ocho téxeles** y lo que sale es aliasing, no una
+    textura pequeña: los detalles finos aparecen y desaparecen al moverse la
+    cámara, que se lee como «el mip está mal» y no como «la reducción está mal».
+
+    Sin acceso elemento a elemento: son cuatro tomas vectorizadas y dos mezclas,
+    que es lo que la Constitución §2 exige de un array de numpy.
+    """
+    if rgba.shape[0] == height and rgba.shape[1] == width:
+        return np.ascontiguousarray(rgba)
+
+    origen = rgba
+    if height <= rgba.shape[0] and width <= rgba.shape[1]:
+        for nivel in generate_mips(rgba):
+            if nivel.shape[0] < height or nivel.shape[1] < width:
+                break
+            origen = nivel
+
+    alto, ancho = origen.shape[:2]
+    ys = (np.arange(height, dtype=np.float32) + 0.5) * (alto / height) - 0.5
+    xs = (np.arange(width, dtype=np.float32) + 0.5) * (ancho / width) - 0.5
+    y0 = np.clip(np.floor(ys), 0, alto - 1).astype(np.int64)
+    x0 = np.clip(np.floor(xs), 0, ancho - 1).astype(np.int64)
+    y1 = np.minimum(y0 + 1, alto - 1)
+    x1 = np.minimum(x0 + 1, ancho - 1)
+    wy = np.clip(ys - np.floor(ys), 0.0, 1.0)[:, None, None]
+    wx = np.clip(xs - np.floor(xs), 0.0, 1.0)[None, :, None]
+
+    rows0 = origen[y0].astype(np.float32)
+    rows1 = origen[y1].astype(np.float32)
+    top = rows0[:, x0] + (rows0[:, x1] - rows0[:, x0]) * wx
+    bottom = rows1[:, x0] + (rows1[:, x1] - rows1[:, x0]) * wx
+    salida = top + (bottom - top) * wy
+    return np.ascontiguousarray(np.rint(salida).clip(0, 255).astype(np.uint8))
+
+
+def texture_from_rgba(rgba: np.ndarray) -> TextureAsset:
+    """Un `TextureAsset` en memoria, con su cadena de mips, sin pasar por disco.
+
+    Lo necesita el importador de glTF: las imágenes de un `.glb` vienen dentro
+    del fichero, así que no hay ruta que cocinar ni `.mtex` que leer.
+    """
+    niveles = generate_mips(np.ascontiguousarray(rgba))
+    return TextureAsset(
+        width=int(rgba.shape[1]),
+        height=int(rgba.shape[0]),
+        format=COOKED_RGBA8,
+        levels=tuple(np.ascontiguousarray(n).reshape(-1) for n in niveles),
+    )
 
 
 # ----------------------------------------------------------------- mipmaps

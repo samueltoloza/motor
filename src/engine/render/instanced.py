@@ -259,6 +259,15 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
 {ramas}
         default: {{}}
     }}
+    // **El `baseColorFactor` del material, multiplicando.** Va aquí y no dentro
+    // del `if (pbr_params.enabled)` de abajo a propósito: el color de un
+    // material no puede depender de si la escena tiene PBR encendido.
+    //
+    // Multiplica, no sustituye, porque eso es lo que glTF define — es un
+    // *factor*. Un material sin textura sale pintado del color a secas, y ése
+    // era el fallo mudo: hasta ahora salía blanco y lo que distinguía los
+    // colores del framebuffer era la iluminación, no el material.
+    base = base * material_pbr[2u * in.slot + 1u];
     let n = normalize(in.normal);
     // `1/in.clip.w` y no `in.clip.w`: en el FRAGMENT, `@builtin(position).w` es
     // el recíproco de la w de clip. Es la misma trampa que costó el subsistema
@@ -275,7 +284,10 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
         // misma instancia y el mismo draw: dos materiales con rugosidades
         // distintas se dibujan en la misma llamada, que es lo que hace que esto
         // sea una tabla y no dieciséis pases.
-        let declarado = material_pbr[in.slot];
+        // `2u * slot` porque la tabla lleva **dos** `vec4f` por material desde
+        // que el color base viaja en ella: [0] es (metálico, rugoso, declarado)
+        // y [1] el `baseColorFactor`, que ya se aplicó arriba.
+        let declarado = material_pbr[2u * in.slot];
         let usa_material = declarado.z > 0.5;
         let metallic = select(pbr_params.metallic, declarado.x, usa_material);
         let roughness = select(pbr_params.roughness, declarado.y, usa_material);

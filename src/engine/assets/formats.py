@@ -32,8 +32,17 @@ from engine.assets.errors import AssetError
 # cocinado es parte de su contrato y viaja con él.
 _MESH_MAGIC = b"MOTORMSH"
 _MESH_HEADER = struct.Struct("<8sIIIII")
-_SUBMESH = struct.Struct("<II")  # primer índice, cantidad
-MESH_VERSION = 3
+# primer índice, cantidad, **material** (−1 = sin material declarado).
+#
+# El material entra en la submalla y no en un array paralelo a propósito: dos
+# secuencias que hay que mantener alineadas se desalinean, y aquí el síntoma
+# sería que el nivel se dibuja con los materiales corridos un puesto — visible,
+# pero no como «faltan datos» sino como «el artista los puso mal».
+_SUBMESH = struct.Struct("<IIi")
+# **4 y no 3**: la submalla creció. `server.py` devuelve esta constante como
+# versión del cocinador, así que subirla invalida la caché cocinada y los
+# `.mmesh` viejos se rehacen en vez de leerse con el campo corrido.
+MESH_VERSION = 4
 
 # posición(3) + normal(3) + uv(2). **Este bump es la costura entre 5b y 5c**:
 # el panel de diseño demostró que hacer el arreglo de la caché cocinada y el
@@ -56,11 +65,27 @@ class MeshAsset:
 
     vertices: np.ndarray
     indices: np.ndarray
-    submeshes: tuple[tuple[int, int], ...] = ()
+    #: ``(primer índice, cantidad, material)`` por submalla. El material es el
+    #: índice en ``materials`` del glTF, o **−1** si la primitiva no declara uno.
+    submeshes: tuple[tuple[int, int, int], ...] = ()
 
     @property
     def triangle_count(self) -> int:
         return len(self.indices) // 3
+
+    @property
+    def materials_used(self) -> tuple[int, ...]:
+        """Los materiales que la malla usa, sin repetir y en orden de aparición.
+
+        Es lo que el subsistema 72 necesita para reservar slots: no la cuenta de
+        submallas —dos pueden compartir material— ni la de ``materials`` del
+        glTF, que incluye los que ninguna primitiva referencia.
+        """
+        seen: dict[int, None] = {}
+        for _first, _count, material in self.submeshes:
+            if material >= 0:
+                seen[material] = None
+        return tuple(seen)
 
     @property
     def nbytes(self) -> int:
@@ -86,8 +111,8 @@ def write_mesh(path: Path, mesh: MeshAsset) -> int:
                 len(mesh.submeshes),
             )
         )
-        for first, count in mesh.submeshes:
-            out.write(_SUBMESH.pack(first, count))
+        for first, count, material in mesh.submeshes:
+            out.write(_SUBMESH.pack(first, count, material))
         out.write(vertices.tobytes())
         out.write(indices.tobytes())
     tmp.replace(path)

@@ -74,6 +74,137 @@ class MaterialError(RuntimeError):
     """No se puede dar capa a un material (clases agotadas, techo de capas)."""
 
 
+def plan_size_classes(sizes, max_classes: int = MAX_SIZE_CLASSES) -> tuple[tuple[int, int], ...]:
+    """A qué tamaño va cada textura para que quepan en `max_classes` clases.
+
+    Devuelve un `(ancho, alto)` por entrada, en el mismo orden. Si los tamaños
+    distintos ya caben, **devuelve los originales sin tocar nada**: reescalar sin
+    necesidad es perder detalle a cambio de cero.
+
+    Cuando no caben, la política es:
+
+    1. se quedan las `max_classes` clases **más usadas** (a igualdad, la de más
+       área, para que el desempate no dependa del orden del fichero);
+    2. cada textura de una clase descartada va a la clase superviviente de
+       **área más próxima**, y a igualdad **a la más pequeña**.
+
+    El paso 2 no es «todo a la mayor» a propósito, y el número está en el
+    encabezado de este módulo: subir dieciséis materiales de mezcla realista a
+    2048² costó **512,6 MiB** de RSS contra **129,9** por clases. Una política
+    que unifique hacia arriba convierte el arreglo en el problema que las clases
+    de tamaño existían para evitar.
+
+    **Límite declarado, medido con un caso ejecutado.** Una clase más pequeña
+    que *todas* las supervivientes solo puede ir hacia arriba. Con
+    `[2048×3, 1024×4, 512×2, 256, 128, 64]` el plan deja
+    `{256, 512, 1024, 2048}` y manda **64² y 128² a 256²**: 16× y 4× los píxeles
+    de la original, sin un solo detalle nuevo. Es el precio de que las clases más
+    usadas se queden exactas, que es lo que se nota mirando el nivel. Quien
+    quiera la otra mitad del trato —mínima memoria, texturas grandes
+    sacrificadas— tiene que elegir supervivientes por área y no por uso, y eso
+    es otra función, no un parámetro de ésta.
+
+    Lo que se pierde se puede ver desde fuera —el tamaño devuelto es distinto del
+    pedido—, y quien llama es quien avisa: aquí no hay log porque esto es una
+    función pura y llamarla para consultar no debería escribir nada.
+    """
+    tamaños = [(int(w), int(h)) for w, h in sizes]
+    distintos: dict[tuple[int, int], int] = {}
+    for clave in tamaños:
+        distintos[clave] = distintos.get(clave, 0) + 1
+    if len(distintos) <= max_classes:
+        return tuple(tamaños)
+
+    supervivientes = sorted(distintos, key=lambda k: (-distintos[k], -(k[0] * k[1])))[:max_classes]
+    destino: dict[tuple[int, int], tuple[int, int]] = {}
+    for clave in distintos:
+        if clave in supervivientes:
+            destino[clave] = clave
+            continue
+        area = clave[0] * clave[1]
+        destino[clave] = min(supervivientes, key=lambda s: (abs(s[0] * s[1] - area), s[0] * s[1]))
+    return tuple(destino[clave] for clave in tamaños)
+
+
+def load_gltf_textures(gltf: dict, binary, materials, *, max_classes: int = MAX_SIZE_CLASSES):
+    """Las texturas de color base de un glTF, ya en clases de tamaño que caben.
+
+    Devuelve una tupla paralela a ``materials``: un ``TextureAsset`` por material
+    con textura, ``None`` por material sin ella. Un material sin textura es
+    legítimo y **ya no sale blanco**: su `baseColorFactor` llega al shader.
+
+    Dos imágenes distintas pueden compartir `source`, así que se decodifica
+    **una vez por imagen** y se reparte. Decodificar por material es cuadrático
+    en un nivel donde veinte materiales comparten un atlas.
+    """
+    from engine.assets.gltf import read_image_bytes
+    from engine.assets.images import decode_image, resize_rgba, texture_from_rgba
+
+    imagenes = sorted({m.base_color_image for m in materials if m.base_color_image >= 0})
+    if not imagenes:
+        return tuple(None for _ in materials)
+
+    raw = {i: decode_image(read_image_bytes(gltf, binary, i)) for i in imagenes}
+    plan = plan_size_classes([(raw[i].shape[1], raw[i].shape[0]) for i in imagenes], max_classes)
+
+    assets: dict[int, object] = {}
+    for imagen, (ancho, alto) in zip(imagenes, plan, strict=True):
+        cruda = raw[imagen]
+        if (cruda.shape[1], cruda.shape[0]) != (ancho, alto):
+            _log.warning(
+                "imagen %d reescalada de %dx%d a %dx%d: el glb pide más de %d clases de tamaño",
+                imagen,
+                cruda.shape[1],
+                cruda.shape[0],
+                ancho,
+                alto,
+                max_classes,
+            )
+            cruda = resize_rgba(cruda, ancho, alto)
+        assets[imagen] = texture_from_rgba(cruda)
+
+    return tuple(assets.get(m.base_color_image) for m in materials)
+
+
+def register_gltf_materials(table, materials, *, used=None, textures=None) -> tuple[int, ...]:
+    """Registra los materiales de un glTF y devuelve **el slot de cada uno**.
+
+    Devuelve una tupla indexada por el número de material del glTF, que es el
+    mismo que `MeshAsset.submeshes` guarda por submalla. Así el slot de una
+    submalla es `slots[material]` y **dos submallas que comparten material
+    comparten slot**, que es la mitad del criterio que el mapeo identidad no
+    cumple: repartir un slot por submalla también pasa la comprobación de «dos
+    materiales distintos no comparten slot» sin haber leído el asset.
+
+    ``used`` acota qué materiales se registran — normalmente
+    ``mesh.materials_used``. Los que no estén salen con **−1** y no gastan slot.
+    Importa más de lo que parece: un `.glb` de artista arrastra la biblioteca de
+    materiales entera del fichero de trabajo y la malla usa un puñado, así que
+    registrarlos todos gasta capas de textura —el techo son `MAX_LAYERS`— en
+    materiales que ninguna primitiva pide. Sin ``used`` se registran todos, que
+    es lo correcto solo cuando quien llama ya sabe que el `.glb` viene limpio.
+
+    ``textures`` es opcional y va en paralelo a ``materials``: el handle o el
+    ``TextureAsset`` de cada uno, o ``None``. Un material sin textura es
+    legítimo — con el color base llegando al shader se ve de su color, que es
+    justo lo que antes no pasaba.
+    """
+    from engine.render.pbr import PbrParams
+
+    pedidos = None if used is None else set(int(u) for u in used)
+    slots: list[int] = []
+    for i, material in enumerate(materials):
+        if pedidos is not None and i not in pedidos:
+            slots.append(-1)
+            continue
+        textura = textures[i] if textures is not None and i < len(textures) else None
+        slot = table.add(textura)
+        table.set_base_color(slot, material.base_color)
+        table.set_pbr(slot, PbrParams(metallic=material.metallic, roughness=material.roughness))
+        slots.append(slot)
+    return tuple(slots)
+
+
 @dataclass(slots=True)
 class _Slot:
     """Un material del juego: su textura y dónde acabó viviendo."""
@@ -204,23 +335,49 @@ class MaterialTable:
             usage=BufferUsage.STORAGE | BufferUsage.COPY_DST,
             label="tabla-materiales",
         )
-        # Tabla PARALELA de parámetros PBR: `(metalicidad, rugosidad, declarado,
-        # relleno)` por material lógico. Va aparte y no dentro del `u32` de
-        # `clase|capa` por dos razones, y ninguna es de espacio:
+        # Tabla PARALELA de parámetros declarados por material lógico, **dos
+        # `vec4f` por material**:
+        #
+        #     [0] (metalicidad, rugosidad, declarado, relleno)
+        #     [1] (r, g, b, a)  ← el `baseColorFactor` del glTF
+        #
+        # Va aparte y no dentro del `u32` de `clase|capa` por dos razones, y
+        # ninguna es de espacio:
         #
         # 1. Las dos entradas tienen **vidas distintas**. La de `clase|capa` la
         #    reescribe `sync()` cada vez que una textura termina de cargar o
-        #    cambia de tamaño en caliente; la de PBR la pone el juego una vez.
+        #    cambia de tamaño en caliente; ésta la pone el juego una vez.
         #    Compartir palabra significa que recolocar una textura pisa el
         #    material, y eso es un fallo que solo aparece con carga asíncrona.
-        # 2. `clase|capa` es **derivado** (lo calcula la tabla) y el PBR es
-        #    **declarado** (lo dice el juego). Mezclarlos borra esa frontera.
+        # 2. `clase|capa` es **derivado** (lo calcula la tabla) y esto es
+        #    **declarado** (lo dice el asset). Mezclarlos borra esa frontera.
         #
-        # Cuesta 16 B por material: 256 B para los dieciséis del criterio.
-        self._pbr_cpu = np.zeros((16, 4), dtype=np.float32)
+        # Y el color base va **aquí dentro** y no en un tercer buffer, que era
+        # la otra ruta que el diseño dejó abierta. Medido antes de elegir:
+        #
+        # - El argumento de «no queda hueco de binding» es **falso en esta
+        #   máquina**: `max-storage-buffers-per-shader-stage` vale **200**, no
+        #   los 8 del valor por defecto de la especificación. Retirado.
+        # - Una segunda escritura cuesta **+18,23 µs por sync** (40,11 contra
+        #   21,88, ×1,83). Real, pero **no por frame**: la marca de sucia solo
+        #   la pone un cambio declarado, así que se paga al cargar.
+        #
+        # Lo que decide es la razón 1 de arriba leída al derecho: el color base
+        # tiene **la misma vida y el mismo origen** que la metalicidad — lo dice
+        # el asset una vez. Separarlo no protege de nada.
+        #
+        # Cuesta 32 B por material: 512 B para los dieciséis del criterio.
+        self._pbr_cpu = np.zeros((16, 8), dtype=np.float32)
+        # Blanco por defecto: multiplicar por (1,1,1,1) deja el aspecto de antes
+        # **bit a bit**, que es lo que permite añadir esto sin migrar nada.
+        self._pbr_cpu[:, 4:] = 1.0
         self._pbr_buf = gfx.create_buffer(
             size=self._pbr_cpu.nbytes,
-            usage=BufferUsage.STORAGE | BufferUsage.COPY_DST,
+            # `COPY_SRC` para que el observable del 71 —los colores base
+            # distintos que hay en la tabla— se lea **del buffer que el shader
+            # lee** y no de la copia de CPU. Un observable que sale del mismo
+            # array que el banco escribe no mide que haya llegado a la GPU.
+            usage=BufferUsage.STORAGE | BufferUsage.COPY_DST | BufferUsage.COPY_SRC,
             label="tabla-materiales-pbr",
         )
         self._pbr_sucia = True
@@ -257,12 +414,19 @@ class MaterialTable:
             # Las dos tablas crecen **juntas**: el shader las indexa con el
             # mismo `slot`, y una que se quede corta es una lectura fuera de
             # rango en el fragment, no un error que alguien vea.
-            pbr_crecida = np.zeros((len(crecida), 4), dtype=np.float32)
+            pbr_crecida = np.zeros((len(crecida), 8), dtype=np.float32)
+            # Las filas nuevas nacen blancas, igual que en el constructor: un
+            # material recién registrado no puede salir negro por crecer.
+            pbr_crecida[:, 4:] = 1.0
             pbr_crecida[: len(self._pbr_cpu)] = self._pbr_cpu
             self._pbr_cpu = pbr_crecida
             self._pbr_buf = self._gfx.create_buffer(
                 size=pbr_crecida.nbytes,
-                usage=BufferUsage.STORAGE | BufferUsage.COPY_DST,
+                # **El mismo `usage` que en el constructor, `COPY_SRC` incluido.**
+                # Sin él, una tabla que pasa de 16 materiales pierde la lectura
+                # de vuelta y el observable del 71 deja de poderse medir justo en
+                # los niveles grandes, que son los que la necesitan.
+                usage=BufferUsage.STORAGE | BufferUsage.COPY_DST | BufferUsage.COPY_SRC,
                 label="tabla-materiales-pbr",
             )
             self._pbr_sucia = True
@@ -317,7 +481,10 @@ class MaterialTable:
         if not 0 <= slot < len(self._slots):
             raise MaterialError(f"material {slot} no registrado: hay {len(self._slots)}")
         if params is None:
-            self._pbr_cpu[slot] = 0.0
+            # **Solo las cuatro primeras columnas.** Poner la fila entera a cero
+            # apagaría el color base y el material saldría negro: quitar la
+            # metalicidad declarada no es decir que el material sea negro.
+            self._pbr_cpu[slot, :4] = 0.0
         else:
             self._pbr_cpu[slot, 0] = params.metallic
             self._pbr_cpu[slot, 1] = params.roughness
@@ -334,6 +501,39 @@ class MaterialTable:
         return PbrParams(
             metallic=float(self._pbr_cpu[slot, 0]), roughness=float(self._pbr_cpu[slot, 1])
         )
+
+    def set_base_color(self, slot: int, rgba=None) -> None:
+        """Declara el `baseColorFactor` de un material. `None` lo devuelve a blanco.
+
+        Multiplica al albedo muestreado de la textura, que es exactamente lo que
+        dice glTF: `baseColorFactor` es un factor, no un sustituto. Un material
+        **sin textura** queda pintado del color a secas, y ése es el caso que el
+        panel señaló como fallo mudo — hasta ahora salía blanco y lo que separaba
+        los colores del framebuffer era la iluminación, no el material.
+        """
+        if not 0 <= slot < len(self._slots):
+            raise MaterialError(f"material {slot} no registrado: hay {len(self._slots)}")
+        if rgba is None:
+            self._pbr_cpu[slot, 4:] = 1.0
+        else:
+            values = tuple(float(v) for v in rgba)
+            if len(values) != 4:
+                raise MaterialError(f"baseColorFactor tiene 4 componentes, llegaron {len(values)}")
+            # glTF define el rango [0, 1] y no da comportamiento fuera de él.
+            # Recortar aquí, y no en el shader, deja el valor recortado visible
+            # en `base_color_of` en vez de esconderlo en la GPU.
+            self._pbr_cpu[slot, 4:] = np.clip(values, 0.0, 1.0)
+        self._pbr_sucia = True
+
+    def base_color_of(self, slot: int) -> tuple:
+        """El color base de un material, **leído de la tabla que el shader lee**.
+
+        Es el observable del subsistema 71, y por eso sale de `_pbr_cpu` y no de
+        una copia aparte: un observable que escribe el propio banco no mide nada.
+        """
+        if not 0 <= slot < len(self._slots):
+            raise MaterialError(f"material {slot} no registrado: hay {len(self._slots)}")
+        return tuple(float(v) for v in self._pbr_cpu[slot, 4:])
 
     @property
     def sampler(self):

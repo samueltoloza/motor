@@ -71,7 +71,7 @@ banco.
 
 | constante | valor | de dónde sale |
 |---|---|---|
-| `EXTENSION_DEL_NIVEL_M` | **declarada por el asset**, publicada por el criterio | El umbral de `R1` es **relativo**: 1e-6 × extensión. Absoluto sobre float32 da ×1,01 de margen a 1.000 m y **suspende con la implementación correcta a 5.000** |
+| `EXTENSION_DEL_NIVEL_M` | **declarada por el asset**, publicada por el criterio | El umbral de `R1` es **relativo**: 1e-5 × extensión (el v2 dijo 1e-6 antes de medir; ver `R1`). Absoluto sobre float32 da ×1,01 de margen a 1.000 m y **suspende con la implementación correcta a 5.000** |
 | `TOLERANCIA_NORMAL_RAD` | **1e-3** | El defecto `M` vs `M⁻ᵀ` produce hasta 86,72°; 1e-3 rad deja el ruido de float32 fuera con margen |
 | `MATERIALES_DEL_NIVEL` | **5** | Con el camino nuevo caben ~128; con el viejo, 5 ya cuesta el 59 % del presupuesto. Es el número que se recorta si hay que recortar |
 | `MAX_SIZE_CLASSES` | **4**, heredada | Un nivel de artista la agota. El 71 declara política de reescalado a clase común |
@@ -181,8 +181,11 @@ El `.glb` trae **tres niveles de anidamiento con escala no uniforme en al menos 
 nodo**, una malla usada por **dos** nodos, otra por **ninguno**, y **un nodo con
 `scale=(−1,1,1)`**. La referencia lee el JSON con `json.loads` y **no importa nada
 de `engine.assets`** — ni `parse_glb`, ni `read_accessor`, ni un helper de TRS.
-*Falla si*: (a) la desviación de posición supera **1e-6 × la extensión declarada
-del nivel** —relativa, no absoluta—; (b) la desviación angular de una **normal**
+*Falla si*: (a) la desviación de posición supera **1e-5 × la extensión declarada
+del nivel** —relativa, no absoluta; el v2 escribió 1e-6 **antes de medir el suelo**,
+y medido resultó dejar la puerta a solo ×32 del ruido intrínseco de guardar
+vértices en float32 contra una referencia en float64. A 1e-5 hay **×322 sobre el
+ruido y ×108.000 bajo el defecto**, que es lo que se le pide a una puerta—; (b) la desviación angular de una **normal**
 supera `TOLERANCIA_NORMAL_RAD` contra la referencia `M⁻ᵀ`; (c) **la coherencia
 entre la normal geométrica y la del vértice** no es positiva en todos los
 triángulos; (d) el conjunto de instancias no coincide.

@@ -21,7 +21,14 @@ from engine.render.instanced import (
     cube_mesh,
     sphere_mesh,
 )
-from engine.render.materials import MAX_SIZE_CLASSES, MaterialError, MaterialTable
+from engine.render.materials import (
+    MAX_SIZE_CLASSES,
+    MaterialError,
+    MaterialTable,
+    load_gltf_textures,
+    plan_size_classes,
+    register_gltf_materials,
+)
 from engine.render.particles import ParticleFeature
 from engine.render.passes import (
     DeclaredPass,
@@ -137,13 +144,16 @@ __all__ = [
     "compose_sequence",
     "cube_mesh",
     "light_view_proj",
+    "load_gltf_textures",
     "look_at",
     "look_to",
     "needs_manual_encode",
     "normal_matrices",
     "orthographic",
     "perspective",
+    "plan_size_classes",
     "reference_for",
+    "register_gltf_materials",
     "shadow_wgsl",
     "skin_cpu",
     "sphere_mesh",

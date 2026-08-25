@@ -11,8 +11,10 @@ ignora con aviso, nunca con error: un modelo con animaciones debe cargar
 igual, simplemente sin ellas.
 """
 
+import base64
 import json
 import struct
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -200,8 +202,314 @@ def _check_extensions(gltf: dict) -> None:
         )
 
 
+def _local_matrix(node: dict) -> np.ndarray:
+    """Matriz local del nodo, en float64. **`matrix` manda sobre TRS.**
+
+    Un nodo que traiga los dos está prohibido por la spec y se exporta igual;
+    leerlo en el orden equivocado desplaza la geometría más de mil unidades. Y
+    `matrix` viene **column-major**: los dieciséis floats son columnas.
+    """
+    if "matrix" in node:
+        return np.array(node["matrix"], dtype=np.float64).reshape(4, 4).T
+
+    m = np.eye(4, dtype=np.float64)
+    if "scale" in node:
+        m[:3, :3] = np.diag(np.array(node["scale"], dtype=np.float64))
+    if "rotation" in node:
+        x, y, z, w = (float(v) for v in node["rotation"])  # glTF: xyzw
+        rot = np.array(
+            [
+                [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+            ],
+            dtype=np.float64,
+        )
+        m[:3, :3] = rot @ m[:3, :3]
+    if "translation" in node:
+        m[:3, 3] = np.array(node["translation"], dtype=np.float64)
+    return m
+
+
+def scene_instances(gltf: dict) -> list[tuple[int, int, np.ndarray]]:
+    """Una entrada `(nodo, malla, matriz de mundo)` por nodo con malla.
+
+    **Recorrido con pila explícita**, y no recursivo: el JSON admite ciclos
+    aunque la spec los prohíba, y una cadena de 1.000 nodos revienta el límite de
+    recursión de Python. Con pila y un conjunto de visitados **por camino**, el
+    ciclo se corta y un DAG legítimo —la misma malla colgando de dos padres—
+    sigue emitiendo sus dos instancias.
+
+    Devuelve lista vacía si el `.glb` no trae `scenes`. Eso **no es un error**:
+    los dos `.glb` del repositorio no lo traen, y hay tres consumidores.
+    """
+    nodes = gltf.get("nodes", [])
+    scenes = gltf.get("scenes")
+    if not scenes or not nodes:
+        return []
+    roots = scenes[gltf.get("scene", 0)].get("nodes", [])
+
+    out: list[tuple[int, int, np.ndarray]] = []
+    stack = [(int(r), np.eye(4, dtype=np.float64), ()) for r in reversed(roots)]
+    while stack:
+        index, parent, path = stack.pop()
+        if index in path:
+            _log.warning("ciclo en el grafo de nodos en el nodo %d: se corta la rama", index)
+            continue
+        node = nodes[index]
+        world = parent @ _local_matrix(node)
+        if "mesh" in node:
+            out.append((index, int(node["mesh"]), world))
+        deeper = (*path, index)
+        stack.extend((int(child), world, deeper) for child in reversed(node.get("children", ())))
+    return out
+
+
+def _normal_matrix(world: np.ndarray) -> np.ndarray:
+    """La inversa traspuesta, que es la que transforma normales.
+
+    Con `M` a secas, una escala no uniforme las tuerce: el panel de la Fase 21
+    midió hasta **86,72°** de separación y un **22,04 %** de normales cambiando
+    de clase de superficie — o sea suelos que pasan a pared sin que nada falle.
+
+    Si la matriz es singular —un nodo con escala 0 en un eje, que un artista
+    produce sin querer— se devuelve la identidad y se avisa, en vez de dejar que
+    `LinAlgError` **mate la importación del nivel entero**.
+    """
+    try:
+        return np.linalg.inv(world[:3, :3]).T
+    except np.linalg.LinAlgError:
+        _log.warning(
+            "nodo con transformada singular (escala 0 en algún eje): sus normales "
+            "se dejan sin transformar"
+        )
+        return np.eye(3, dtype=np.float64)
+
+
+def _read_primitive(gltf: dict, binary: memoryview, primitive: dict):
+    """Una primitiva en **espacio local**: `(bloque (n,8), índices)` o `None`.
+
+    Extraído del cuerpo de `import_glb` para que el aplanado pueda leer la misma
+    primitiva **una vez por nodo que la referencia** — el grafo de nodos es el
+    mecanismo de instanciación de glTF, y antes de esto una malla usada por
+    cuarenta nodos entraba una sola vez: el 97,5 % de la geometría de la escena
+    se perdía.
+    """
+    mode = primitive.get("mode", 4)
+    if mode != 4:  # 4 = TRIANGLES
+        _log.warning("primitiva con mode=%d ignorada (solo triángulos en v1)", mode)
+        return None
+    attributes = primitive.get("attributes", {})
+    if "POSITION" not in attributes:
+        _log.warning("primitiva sin POSITION ignorada")
+        return None
+
+    positions = read_accessor(gltf, binary, attributes["POSITION"]).astype(np.float32, copy=False)
+    n = len(positions)
+    if n == 0:
+        # Una primitiva sin vértices produce buffers de tamaño cero que la RHI
+        # rechaza DENTRO del frame, con el frame ya abierto y sin try/except
+        # alrededor de extract: mata el motor y lo repite en cada frame
+        # siguiente. Se descarta en importación, donde el fallo es recuperable.
+        _log.warning("primitiva con POSITION vacío ignorada")
+        return None
+
+    if "NORMAL" in attributes:
+        normals = read_accessor(gltf, binary, attributes["NORMAL"]).astype(np.float32, copy=False)
+    else:
+        normals = np.zeros((n, 3), dtype=np.float32)
+        normals[:, 1] = 1.0
+    uvs = _read_uv(gltf, binary, attributes, n)
+
+    block = np.empty((n, VERTEX_FLOATS), dtype=np.float32)
+    block[:, :3] = positions[:, :3]
+    block[:, 3:6] = normals[:, :3]
+    block[:, 6:8] = uvs
+
+    if "indices" in primitive:
+        accessor_index = primitive["indices"]
+        tipo = gltf["accessors"][accessor_index].get("componentType")
+        # Sin validar, un componentType con signo envolvía a uint32 y los índices
+        # fuera de rango llegaban a la GPU tal cual.
+        if tipo not in (5121, 5123, 5125):
+            raise AssetError(f"índices con componentType {tipo}: deben ser enteros sin signo")
+        indices = (
+            read_accessor(gltf, binary, accessor_index).reshape(-1).astype(np.uint32, copy=False)
+        )
+        if len(indices) == 0:
+            _log.warning("primitiva con accessor de índices vacío ignorada")
+            return None
+        if int(indices.max()) >= n:
+            raise AssetError(f"índice fuera de rango: {int(indices.max())} con {n} vértices")
+    else:
+        indices = np.arange(n, dtype=np.uint32)
+    return block, indices
+
+
+@dataclass(frozen=True, slots=True)
+class GltfMaterial:
+    """Un material del glTF, en los términos que `MaterialTable` entiende.
+
+    Solo lo que el motor sabe usar hoy. `emissiveFactor`, `normalTexture`,
+    `occlusionTexture` y las extensiones quedan fuera **y se avisan**: importar
+    la mitad de un material en silencio es peor que no importarlo, porque el
+    modelo se ve casi bien y nadie sabe cuánto es «casi».
+    """
+
+    name: str
+    #: `baseColorFactor`, ya recortado a [0, 1]. Blanco si el material no lo trae.
+    base_color: tuple[float, float, float, float]
+    metallic: float
+    roughness: float
+    #: Índice en `images` del glTF, o **−1** si el material no tiene textura de
+    #: color base. Un material sin textura es legítimo, y con el color base
+    #: llegando al shader ya se ve de su color en vez de blanco.
+    base_color_image: int = -1
+
+
+def import_materials(gltf: dict) -> tuple[GltfMaterial, ...]:
+    """Los materiales del glTF, **en su orden y con su numeración**.
+
+    No se renumeran ni se compactan los que nadie usa: el índice que devuelve
+    esta lista es el mismo que `MeshAsset.submeshes` guarda por submalla, y
+    renumerar aquí desalinearía las dos cosas sin un solo mensaje.
+
+    Los valores por defecto son los de glTF 2.0, que **no** son los del motor:
+    `metallicFactor` y `roughnessFactor` valen **1,0** si faltan, no 0. Un
+    material sin declarar metalicidad es metal rugoso, no plástico pulido.
+    """
+    out: list[GltfMaterial] = []
+    for i, material in enumerate(gltf.get("materials", ())):
+        pbr = material.get("pbrMetallicRoughness", {})
+        factor = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
+        if len(factor) != 4:
+            raise AssetError(
+                f"material {i}: baseColorFactor con {len(factor)} componentes, deben ser 4"
+            )
+        textura = pbr.get("baseColorTexture")
+        imagen = -1
+        if textura is not None:
+            index = int(textura.get("index", -1))
+            texturas = gltf.get("textures", ())
+            if not 0 <= index < len(texturas):
+                raise AssetError(f"material {i}: baseColorTexture apunta a la textura {index}")
+            if textura.get("texCoord", 0) != 0:
+                # El vértice del motor lleva **un** juego de UV. Cargar el
+                # material con el segundo UV pintaría con coordenadas del
+                # primero: mismo aspecto que una textura mal mapeada.
+                _log.warning(
+                    "material %d: usa TEXCOORD_%d y el motor solo lleva el 0",
+                    i,
+                    textura["texCoord"],
+                )
+            imagen = int(texturas[index].get("source", -1))
+        for clave in ("normalTexture", "occlusionTexture", "emissiveTexture"):
+            if clave in material:
+                _log.info("material %d: %s ignorada (fuera del subconjunto)", i, clave)
+        out.append(
+            GltfMaterial(
+                name=str(material.get("name", f"material_{i}")),
+                base_color=tuple(min(1.0, max(0.0, float(v))) for v in factor),
+                metallic=float(pbr.get("metallicFactor", 1.0)),
+                roughness=float(pbr.get("roughnessFactor", 1.0)),
+                base_color_image=imagen,
+            )
+        )
+    return tuple(out)
+
+
+def read_image_bytes(gltf: dict, binary: memoryview, image_index: int) -> bytes:
+    """Los bytes crudos de una imagen del glTF, por `bufferView` o `data:`.
+
+    **El JPEG se rechaza por `mimeType`, antes de mirar los bytes.** Sin esto,
+    un JPEG embebido llega a `decode_image`, que no tiene firma que consultar
+    para TGA y saca «TGA de tipo 255»: un mensaje que manda a revisar el
+    fichero equivocado. Y el JPEG es lo que un exportador de glTF produce por
+    defecto.
+    """
+    imagenes = gltf.get("images", ())
+    if not 0 <= image_index < len(imagenes):
+        raise AssetError(f"imagen {image_index} fuera de rango: hay {len(imagenes)}")
+    imagen = imagenes[image_index]
+    mime = imagen.get("mimeType", "")
+    if mime == "image/jpeg":
+        raise AssetError(
+            f"imagen {image_index} ({imagen.get('name', 'sin nombre')}) es JPEG y este motor "
+            "decodifica PNG y TGA sin comprimir. Reexporta las texturas a PNG."
+        )
+
+    if "bufferView" in imagen:
+        vista = gltf["bufferViews"][imagen["bufferView"]]
+        start = vista.get("byteOffset", 0)
+        return bytes(binary[start : start + vista["byteLength"]])
+
+    uri = imagen.get("uri")
+    if uri is None:
+        raise AssetError(f"imagen {image_index} sin bufferView ni uri")
+    if not uri.startswith("data:"):
+        # Un `.glb` con URI externa depende de ficheros que el `.glb` no lleva,
+        # y este importador recibe **bytes**, no una ruta: no tiene desde dónde
+        # resolverla. Se dice, en vez de intentarlo y fallar al abrir.
+        raise AssetError(
+            f"imagen {image_index} referencia el fichero externo «{uri}»: este importador solo "
+            "lee imágenes embebidas (bufferView o data:). Reexporta el glb con las texturas dentro."
+        )
+    cabecera, _, payload = uri.partition(",")
+    if "image/jpeg" in cabecera:
+        raise AssetError(
+            f"imagen {image_index} es un data: JPEG y este motor decodifica PNG y TGA. "
+            "Reexporta las texturas a PNG."
+        )
+    if not cabecera.endswith(";base64"):
+        raise AssetError(f"imagen {image_index}: data: sin base64 no soportado ({cabecera!r})")
+    return base64.b64decode(payload)
+
+
+def _place(block: np.ndarray, indices: np.ndarray, world: np.ndarray):
+    """Lleva una primitiva local a mundo. Devuelve `(bloque, índices)` nuevos.
+
+    Tres cosas, y las tres las midió el panel:
+
+    1. Las **posiciones** por `M`.
+    2. Las **normales** por `M⁻ᵀ`, no por `M`.
+    3. Y si `det(M) < 0` —un nodo con espejo—, **el orden de los índices se
+       invierte**. `CollisionMesh` clasifica suelo, pared y techo por la
+       orientación de los triángulos, no por la normal del asset, así que sin
+       esto un suelo autorado con espejo se clasifica como **techo**: medido, 4
+       de 4. Y lo que lo hace peligroso es que **los recuentos por clase salen
+       idénticos** —24 suelos, 48 paredes, 24 techos con el defecto y sin él—,
+       así que ningún criterio que cuente clases lo ve. El que sí lo ve es la
+       coherencia entre la normal geométrica y la del vértice: **12 de 96**.
+    """
+    linear = world[:3, :3]
+    out = block.copy()
+    out[:, :3] = (block[:, :3].astype(np.float64) @ linear.T + world[:3, 3]).astype(np.float32)
+
+    normals = block[:, 3:6].astype(np.float64) @ _normal_matrix(world).T
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    out[:, 3:6] = np.where(length > 0, normals / np.where(length > 0, length, 1.0), 0.0)
+
+    if np.linalg.det(linear) < 0:
+        indices = indices.reshape(-1, 3)[:, ::-1].reshape(-1)
+    return out, np.ascontiguousarray(indices)
+
+
 def import_glb(data: bytes) -> MeshAsset:
-    """Convierte un .glb en una malla cocinada lista para el runtime."""
+    """Convierte un .glb en una malla cocinada lista para el runtime.
+
+    **Aplana el grafo de nodos** (subsistema 70 de la Fase 21): la geometría sale
+    en espacio de mundo, que es lo que `CollisionMesh` necesita —no acepta
+    transformada— y lo que evita que colisión y render la apliquen cada uno por
+    su lado.
+
+    Antes de esto, `import_glb` recorría `meshes` directamente y **una escena con
+    nodos llegaba apilada en el origen y sin escala ni rotación**: 96 de 96
+    vértices mal, con la caja de la escena 126 veces mayor que la importada.
+
+    **Si el `.glb` no trae `scenes`, se conserva el comportamiento de antes.** No
+    es un caso raro: los dos `.glb` del repositorio no lo traen y tienen tres
+    consumidores.
+    """
     gltf, binary = parse_glb(data)
     _check_extensions(gltf)
     meshes = gltf.get("meshes", ())
@@ -210,78 +518,41 @@ def import_glb(data: bytes) -> MeshAsset:
 
     _warn_unsupported(gltf)
 
+    instances = scene_instances(gltf)
+    if instances:
+        trabajo = [(mesh_index, world) for _node, mesh_index, world in instances]
+        usadas = {m for _n, m, _w in instances}
+        huerfanas = len(meshes) - len(usadas)
+        if huerfanas:
+            # Recorrer `meshes` metía las no referenciadas como geometría
+            # fantasma: colisión contra algo que la escena no contiene.
+            _log.info("%d malla(s) del glb no las referencia ningún nodo: fuera", huerfanas)
+    else:
+        trabajo = [(i, None) for i in range(len(meshes))]
+
     vertex_blocks: list[np.ndarray] = []
     index_blocks: list[np.ndarray] = []
-    submeshes: list[tuple[int, int]] = []
+    submeshes: list[tuple[int, int, int]] = []
     vertex_base = 0
     index_base = 0
 
-    for mesh in meshes:
-        for primitive in mesh.get("primitives", ()):
-            mode = primitive.get("mode", 4)
-            if mode != 4:  # 4 = TRIANGLES
-                _log.warning("primitiva con mode=%d ignorada (solo triángulos en v1)", mode)
+    for mesh_index, world in trabajo:
+        for primitive in meshes[mesh_index].get("primitives", ()):
+            leido = _read_primitive(gltf, binary, primitive)
+            if leido is None:
                 continue
-            attributes = primitive.get("attributes", {})
-            if "POSITION" not in attributes:
-                _log.warning("primitiva sin POSITION ignorada")
-                continue
-
-            positions = read_accessor(gltf, binary, attributes["POSITION"]).astype(
-                np.float32, copy=False
-            )
-            n = len(positions)
-            if n == 0:
-                # Una primitiva sin vértices produce buffers de tamaño cero que
-                # la RHI rechaza DENTRO del frame, con el frame ya abierto y sin
-                # try/except alrededor de extract: mata el motor y lo repite en
-                # cada frame siguiente. Se descarta en importación, donde el
-                # fallo es recuperable y el handle acaba en FAILED.
-                _log.warning("primitiva con POSITION vacío ignorada")
-                continue
-            if "NORMAL" in attributes:
-                normals = read_accessor(gltf, binary, attributes["NORMAL"]).astype(
-                    np.float32, copy=False
-                )
-            else:
-                normals = np.zeros((n, 3), dtype=np.float32)
-                normals[:, 1] = 1.0
-            uvs = _read_uv(gltf, binary, attributes, n)
-
-            block = np.empty((n, VERTEX_FLOATS), dtype=np.float32)
-            block[:, :3] = positions[:, :3]
-            block[:, 3:6] = normals[:, :3]
-            block[:, 6:8] = uvs
+            block, indices = leido
+            if world is not None:
+                block, indices = _place(block, indices, world)
             vertex_blocks.append(block)
-
-            if "indices" in primitive:
-                accessor_index = primitive["indices"]
-                tipo = gltf["accessors"][accessor_index].get("componentType")
-                # Sin validar, un componentType con signo envolvía a uint32 y
-                # los índices fuera de rango llegaban a la GPU tal cual.
-                if tipo not in (5121, 5123, 5125):
-                    raise AssetError(
-                        f"índices con componentType {tipo}: deben ser enteros sin signo"
-                    )
-                indices = read_accessor(gltf, binary, accessor_index).reshape(-1)
-                indices = indices.astype(np.uint32, copy=False)
-                if len(indices) == 0:
-                    # El bloque de vértices YA se añadió: retirarlo es
-                    # imprescindible o `vertex_base` se desalinea y las
-                    # primitivas siguientes referencian vértices equivocados.
-                    vertex_blocks.pop()
-                    _log.warning("primitiva con accessor de índices vacío ignorada")
-                    continue
-                if int(indices.max()) >= n:
-                    raise AssetError(
-                        f"índice fuera de rango: {int(indices.max())} con {n} vértices"
-                    )
-            else:
-                indices = np.arange(n, dtype=np.uint32)
-            indices = indices + np.uint32(vertex_base)
-            index_blocks.append(indices)
-            submeshes.append((index_base, len(indices)))
-            vertex_base += n
+            index_blocks.append(indices + np.uint32(vertex_base))
+            # `material` es el índice en `materials` del glTF, **tal cual**, sin
+            # renumerar: dos primitivas que comparten material tienen que salir
+            # con el mismo número, y ése es justo el sentido que el mapeo
+            # identidad no distingue. Renumerar por orden de aparición lo
+            # rompería sin decir nada.
+            submeshes.append((index_base, len(indices), int(primitive.get("material", -1))))
+            vertex_base += len(block)
             index_base += len(indices)
 
     if not vertex_blocks:
@@ -302,15 +573,24 @@ def _warn_unsupported(gltf: dict) -> None:
     ):
         if gltf.get(key):
             _log.info("el glb trae %s: ignoradas en v1", what)
-    # Los materiales del glTF sí se avisan aparte, y en WARNING: la malla ya
-    # trae UV, así que el modelo se ve con la geometría correcta y una textura
-    # que no es la suya. Las tres formas de referenciar imagen del estándar
-    # (URI externa, data: embebido y bufferView) están soportadas al 0 %, y sin
-    # este aviso las tres importan sin un solo mensaje.
-    if gltf.get("materials") or gltf.get("images"):
+    # Los materiales **ya se importan** desde la Fase 21: `import_materials`
+    # devuelve el color base, la metalicidad y la rugosidad, y `submeshes` dice
+    # qué material usa cada primitiva. El aviso de antes decía «v1 NO los
+    # importa» y decirlo ahora sería mentir en el log.
+    #
+    # Lo que sigue fuera es la **URI externa**: `read_image_bytes` lee
+    # `bufferView` y `data:`, y un `.glb` que apunte a un `.png` de al lado no
+    # se puede resolver desde bytes sueltos. Se avisa aquí porque el modelo
+    # carga igual, solo que con esa textura sin resolver.
+    externas = [
+        i
+        for i, imagen in enumerate(gltf.get("images", ()))
+        if "uri" in imagen and not str(imagen["uri"]).startswith("data:")
+    ]
+    if externas:
         _log.warning(
-            "el glb declara %d materiales y %d imágenes: v1 NO los importa. "
-            "La textura se asigna desde el código con MaterialTable.",
-            len(gltf.get("materials", ())),
-            len(gltf.get("images", ())),
+            "%d imagen(es) del glb referencian ficheros externos %s: sin resolver. "
+            "Reexporta el glb con las texturas embebidas.",
+            len(externas),
+            externas,
         )

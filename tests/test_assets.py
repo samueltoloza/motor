@@ -201,7 +201,9 @@ class TestGltf:
     def test_submallas_por_primitiva(self) -> None:
         mesh = import_glb(make_glb(2))
         assert len(mesh.submeshes) == 1
-        assert mesh.submeshes[0] == (0, 12)
+        # La submalla es un TRIPLE desde la Fase 21: el tercer campo es el
+        # material, y -1 dice «esta primitiva no declara ninguno».
+        assert mesh.submeshes[0] == (0, 12, -1)
 
     def test_fichero_invalido(self) -> None:
         with pytest.raises(AssetError, match=r"no es un \.glb"):
