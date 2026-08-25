@@ -173,6 +173,24 @@ _CHECK_COLLISION = (
 )
 
 
+# `engine.camera` es **L3** (subsistema 67 de la Fase 20): consume
+# `engine.collision` para acortar el brazo, así que no puede ser L2. Lo que sí
+# tiene prohibido es `engine.render`, y ahí está la razón de que este paquete
+# exista en vez de meter la cámara en el de render, que es lo intuitivo:
+# `import engine.render` mete `engine.rhi` en `sys.modules`, y entonces el
+# criterio `S8` pasaría a ser un test de hardware que el CI por omisión se salta.
+#
+# Es también lo que fija el contrato del módulo: la cámara devuelve **puntos**
+# —`eye`, `target`, `up`—, nunca matrices. Componer la vista es trabajo de quien
+# ya puede importar render.
+_CHECK_CAMERA = (
+    "import sys; import engine.camera; import engine.camera.follow; "
+    "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform', "
+    "'engine.render', 'engine.runtime') if m in sys.modules]; "
+    "sys.exit(1 if leaked else 0)"
+)
+
+
 def _run(code: str) -> int:
     return subprocess.run([sys.executable, "-c", code], check=False).returncode
 
@@ -249,6 +267,18 @@ class TestLayering:
         assert _run(_CHECK_COLLISION) == 0, (
             "engine.collision (L2) importó L0 o L3: las consultas de superficie "
             "dejarían de poder medirse headless, o la capa quedaría invertida"
+        )
+
+    def test_camera_no_carga_el_render(self) -> None:
+        """`engine.camera` (L3) no puede arrastrar `engine.render` ni L0.
+
+        Si lo hiciera, el criterio `S8` dejaría de poder medirse headless — y con
+        la iGPU dibujando, la contención de bus multiplica la simulación por ~4:
+        se mediría la plataforma en vez del motor.
+        """
+        assert _run(_CHECK_CAMERA) == 0, (
+            "engine.camera importó render o L0: la cámara dejaría de poder "
+            "probarse sin adaptador gráfico"
         )
 
     def test_serial_no_importa_l0_ni_l3(self) -> None:

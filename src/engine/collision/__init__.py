@@ -19,16 +19,64 @@ nuevo sin comprobación de capas no dispara ningún test: su capa sería una
 afirmación de la documentación y nadie se enteraría hasta romperla.
 """
 
+from engine.collision.dynamic import (
+    STATIC_SOURCE,
+    SUPPORT_NY,
+    SUPPORT_SKIN,
+    DynamicMesh,
+    DynamicWorld,
+    rigid,
+    rotation_y,
+)
+from engine.collision.grid import MAX_CELL_OCCUPANCY, TriangleGrid, suggest_cell_size
 from engine.collision.mesh import (
     NORMAL_Y_FLOOR,
     CollisionMesh,
     InconsistentClassification,
     SurfaceClass,
 )
+from engine.collision.queries import find_ceiling, find_floor, find_walls
+from engine.collision.resolve import (
+    BODY_RADIUS,
+    DT,
+    M_CROSSOVER,
+    RESOLVE_PASSES,
+    V_MAX,
+    V_MAX_FALL,
+    ScalarCollider,
+    move_and_slide,
+    residual_penetration,
+    rho,
+    substeps_for,
+)
 
 __all__ = [
+    "BODY_RADIUS",
+    "DT",
+    "MAX_CELL_OCCUPANCY",
+    "M_CROSSOVER",
     "NORMAL_Y_FLOOR",
+    "RESOLVE_PASSES",
+    "STATIC_SOURCE",
+    "SUPPORT_NY",
+    "SUPPORT_SKIN",
+    "V_MAX",
+    "V_MAX_FALL",
     "CollisionMesh",
+    "DynamicMesh",
+    "DynamicWorld",
     "InconsistentClassification",
+    "ScalarCollider",
     "SurfaceClass",
+    "TriangleGrid",
+    "find_ceiling",
+    "find_floor",
+    "find_walls",
+    "move_and_slide",
+    "residual_penetration",
+    "rho",
+    "rigid",
+    "rotation_y",
+    "substeps_for",
+    "suggest_cell_size",
 ]

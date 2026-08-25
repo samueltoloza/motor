@@ -215,3 +215,66 @@ def find_walls(grid: TriangleGrid, points: np.ndarray, radius: float, *, stats: 
     delta = q - points[pairs]
     hit = np.einsum("ij,ij->i", delta, delta) <= np.float32(radius) ** 2
     return pairs[hit].astype(np.int32), tri[hit]
+
+
+def raycast(
+    grid: TriangleGrid,
+    origins: np.ndarray,
+    directions: np.ndarray,
+    max_distance: float,
+    *,
+    stats: dict | None = None,
+):
+    """Primer impacto de cada rayo contra la malla. `(t, index)`, `inf` si no hay.
+
+    Möller–Trumbore **sin descarte de caras traseras**: un rayo de cámara que
+    arranca dentro de una columna tiene que chocar con su cara interior, y
+    descartarla dejaría a la cámara atravesándola sin enterarse.
+
+    ## La recolección es conservadora a propósito
+
+    Los candidatos salen de la caja que envuelve el segmento, no de un recorrido
+    DDA celda a celda. Es **exacto** —no pierde ningún triángulo— y toca más
+    celdas de las necesarias: para un brazo de cámara de unos metros sobre celda
+    de 2 son del orden de dieciséis, y ese es todo el coste. Un DDA como el de
+    `engine.native.ray` sería más barato para rayos largos, y el día que haga
+    falta disparar armas o trazar visibilidad a distancia habrá que escribirlo;
+    para acortar un brazo de cámara, escribirlo hoy sería optimizar sin banco.
+    """
+    origins = np.ascontiguousarray(origins, dtype=np.float32)
+    directions = np.ascontiguousarray(directions, dtype=np.float32)
+    n = len(origins)
+    mesh = grid.mesh
+
+    ends = origins + directions * np.float32(max_distance)
+    center_x = (origins[:, 0] + ends[:, 0]) * 0.5
+    center_z = (origins[:, 2] + ends[:, 2]) * 0.5
+    half = np.maximum(np.abs(ends[:, 0] - origins[:, 0]), np.abs(ends[:, 2] - origins[:, 2])) * 0.5
+    reach = float(np.max(half)) if n else 0.0
+
+    pairs, tri = grid.candidates_in_box(center_x, center_z, reach)
+    if stats is not None:
+        stats["candidates"] = len(tri)
+    out_t = np.full(n, np.inf, dtype=np.float32)
+    out_i = np.full(n, -1, dtype=np.int32)
+    if len(tri) == 0:
+        return out_t, out_i
+
+    e1 = mesh.v1[tri] - mesh.v0[tri]
+    e2 = mesh.v2[tri] - mesh.v0[tri]
+    d = directions[pairs]
+    pv = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, pv)
+    parallel = np.abs(det) < 1e-9
+    inv = np.where(parallel, 0.0, 1.0 / np.where(parallel, 1.0, det))
+
+    tv = origins[pairs] - mesh.v0[tri]
+    u = np.einsum("ij,ij->i", tv, pv) * inv
+    qv = np.cross(tv, e1)
+    v = np.einsum("ij,ij->i", d, qv) * inv
+    t = np.einsum("ij,ij->i", e2, qv) * inv
+
+    hit = ~parallel & (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0) & (t >= 0.0) & (t <= max_distance)
+    if not np.any(hit):
+        return out_t, out_i
+    return _reduce_extreme(n, pairs[hit], tri[hit], t[hit].astype(np.float32), want_max=False)

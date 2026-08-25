@@ -1,0 +1,370 @@
+"""S28 — el presupuesto de las superficies. Criterio `S6` de la Fase 20.
+
+    uv run python benchmarks/s28_presupuesto_superficies.py [rondas]
+
+## Por qué esto es un banco y no un test
+
+Porque mide tiempo, y en esta máquina un absoluto de tiempo mide la máquina. La
+Fase 17 lo dejó con número: dispersión intrínseca del suelo **1,041**,
+sensibilidad a contención ajena **×3,09**, y la conclusión de fondo —«a estas
+escalas, la puerta del presupuesto no la decide el motor»—.
+
+Por eso las puertas de aquí son **cocientes contra un suelo de trabajo fijo**, no
+milisegundos sueltos. El suelo es el mismo bloque declarado que usa la colonia
+desde la Fase 16: `SUELO_ITERACIONES × 2 × SUELO_MUESTRA` flops por muestra, con
+la identidad comprobada en el arranque para que subir el trabajo sin declararlo
+rompa el banco en vez de regalar presupuesto.
+
+## Lo que `S6` mide, y lo que el diseño v1 medía mal
+
+El v1 pedía «1.000 cuerpos consultando suelo y paredes en ≤ 1,0 ms»: **una ronda
+de consulta por cuerpo y frame**. El panel levantó que el producto no hace eso —
+`move_and_slide` con k subpasos hace k rondas *de otra cosa*, y una sola ronda
+suya cuesta **5,63× una consulta**. El criterio certificaba un presupuesto que el
+producto excede por un factor que nadie medía.
+
+Aquí se mide `move_and_slide` completo, con el k de `S4`, incluyendo suelo y
+paredes, y sobre `M_MOVE = 16`, que es la escala que el director declaró — un
+plataformas mueve al jugador y un puñado de cuerpos contra malla, no mil.
+
+## Y lo que este banco NO puede prometer
+
+**Que la máquina esté quieta.** No hay forma de garantizarlo desde dentro, así
+que en vez de suponerlo se **mide**: la dispersión del propio suelo es el
+detector. Con la máquina sola, la Fase 17 midió 1,041 de dispersión intrínseca;
+bajo contención, ×3,09. Si el suelo de esta corrida dispersa por encima de
+`DISPERSION_LIMPIA`, el banco lo dice y sus absolutos quedan marcados como no
+publicables — los cocientes pareados siguen valiendo, que es la lección de las
+tres rondas del panel.
+"""
+
+import json
+import statistics
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from engine.collision import (
+    BODY_RADIUS,
+    DT,
+    CollisionMesh,
+    ScalarCollider,
+    TriangleGrid,
+    find_floor,
+    find_walls,
+    move_and_slide,
+    substeps_for,
+)
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+RAIZ = Path(__file__).resolve().parent.parent
+
+# --- el suelo, idéntico al de la colonia -----------------------------------
+#: Mismo bloque declarado que `games/colonia`. **No se reinventa**: si cada banco
+#: tuviera su unidad, dos cocientes de dos bancos no se podrían comparar y la
+#: palabra «presupuesto» dejaría de significar lo mismo en dos sitios.
+SUELO_ITERACIONES = 96
+SUELO_MUESTRA = 30_000
+SUELO_FLOPS = 5_760_000
+SUELO_DTYPE = np.float32
+
+#: Lo que el suelo mide en esta máquina, de la Fase 17 (subsistema 62). Se
+#: publica junto al medido de la corrida: si se separan, la máquina cambió y los
+#: umbrales derivados hay que rederivarlos, no ignorarlos.
+SUELO_DE_REFERENCIA_MS = 0.8817
+
+#: Por encima de esto, el suelo dispersa más de lo que dispersa solo y la máquina
+#: no estaba quieta. La Fase 17 midió 1,041 de dispersión intrínseca y ×3,09 de
+#: sensibilidad a contención; 1,30 deja sitio a la primera y caza la segunda.
+DISPERSION_LIMPIA = 1.30
+
+# --- los presupuestos, del §4 de la Constitución ----------------------------
+#: Gameplay tiene 1,5 ms. Se pide menos, porque el gameplay hace algo más que
+#: preguntar dónde está el suelo.
+MOVIMIENTO_MS = 1.0
+CONSULTA_MS = 0.3
+
+#: Los mismos presupuestos **en unidades del suelo**, que es la forma que la
+#: Constitución §4.2 admite para una puerta de tiempo. No se aflojan: es el mismo
+#: número dividido por la unidad que sigue a la máquina.
+MOVIMIENTO_SOBRE_SUELO = round(MOVIMIENTO_MS / SUELO_DE_REFERENCIA_MS, 4)
+CONSULTA_SOBRE_SUELO = round(CONSULTA_MS / SUELO_DE_REFERENCIA_MS, 4)
+
+PUERTAS = {
+    "movimiento_16_cuerpos": {
+        "magnitud": "tiempo",
+        "denominador": f"el suelo fijo de {SUELO_FLOPS} flops, intercalado con la medida",
+        "umbral": MOVIMIENTO_SOBRE_SUELO,
+        "constante": "MOVIMIENTO_SOBRE_SUELO",
+    },
+    "consulta_1000_cuerpos": {
+        "magnitud": "tiempo",
+        "denominador": f"el suelo fijo de {SUELO_FLOPS} flops, intercalado con la medida",
+        "umbral": CONSULTA_SOBRE_SUELO,
+        "constante": "CONSULTA_SOBRE_SUELO",
+    },
+}
+
+#: La escala declarada por el director al abrir la implementación.
+M_MOVE = 16
+#: El objetivo publicado, sin puerta.
+M_OBJETIVO = 32
+
+
+def _bloque_de_suelo(a, b) -> float:
+    t0 = time.perf_counter()
+    for _ in range(SUELO_ITERACIONES):
+        np.multiply(a, SUELO_DTYPE(1.000001), out=b)
+        np.add(b, SUELO_DTYPE(1.0), out=a)
+    return (time.perf_counter() - t0) * 1e3
+
+
+def _nivel():
+    """El nivel del slice: la geometría que el producto visita de verdad."""
+    sys.path.insert(0, str(RAIZ))
+    from games.plataformas.nivel import build_level
+
+    malla = CollisionMesh(*build_level())
+    return TriangleGrid(malla, cell_size=1.5), malla
+
+
+def _malla_grande(cells: int = 160, cell: float = 1.0):
+    """Terreno teselado de ~50.000 triángulos.
+
+    `S6` pide la consulta sobre **≥ 50.000 triángulos** y el nivel del slice
+    tiene 680: medir solo sobre él certificaría una escala que el criterio no
+    declaró. Se miden las dos — el nivel real, que es lo que el producto visita,
+    y esta, que es lo que el criterio pide.
+    """
+    rng = np.random.default_rng(3)
+    h = rng.uniform(0.0, 1.5, (cells + 1, cells + 1))
+    v: list = []
+    for i in range(cells):
+        for j in range(cells):
+            x0, x1 = i * cell, (i + 1) * cell
+            z0, z1 = j * cell, (j + 1) * cell
+            v += [
+                [x0, h[i, j], z0],
+                [x0, h[i, j + 1], z1],
+                [x1, h[i + 1, j + 1], z1],
+                [x0, h[i, j], z0],
+                [x1, h[i + 1, j + 1], z1],
+                [x1, h[i + 1, j], z0],
+            ]
+    malla = CollisionMesh(np.array(v, dtype=np.float32), np.arange(len(v), dtype=np.uint32))
+    return TriangleGrid(malla, cell_size=2.0), malla
+
+
+def _cuerpos(n: int, seed: int = 4) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    p = np.stack(
+        (rng.uniform(3.0, 37.0, n), rng.uniform(1.0, 3.0, n), rng.uniform(3.0, 37.0, n)),
+        axis=1,
+    ).astype(np.float32)
+    d = rng.normal(size=(n, 3))
+    d /= np.linalg.norm(d, axis=1)[:, None]
+    return p, (d * 6.0).astype(np.float32)
+
+
+def medir(rondas: int = 41) -> dict:
+    grid, malla = _nivel()
+    k = substeps_for()
+
+    a = np.ones(SUELO_MUESTRA, dtype=SUELO_DTYPE)
+    b = np.empty_like(a)
+
+    grande, malla_grande = _malla_grande()
+
+    p16, v16 = _cuerpos(M_MOVE)
+    p32, v32 = _cuerpos(M_OBJETIVO)
+    p1k, _ = _cuerpos(1000, seed=9)
+    p1, v1 = _cuerpos(1)
+    escalar = ScalarCollider(grid)
+    p16_lista = [tuple(map(float, r)) for r in p16]
+    v16_lista = [tuple(map(float, r)) for r in v16]
+    p1_lista = [tuple(map(float, p1[0]))]
+    v1_lista = [tuple(map(float, v1[0]))]
+
+    def ciclo_escalar(pl, vl):
+        """El ciclo por el camino que el diseño manda para `M < M_CROSSOVER`.
+
+        **Medir M=16 por el camino de numpy era medir el régimen equivocado.**
+        El §3.3 declara camino doble con cruce en M≈64, así que a 16 cuerpos el
+        producto usa el escalar; cronometrar el de numpy y llamarlo presupuesto
+        es el defecto F14-N4 que el panel encontró en el `S6` del v1 — medir en
+        el régimen donde la conclusión conviene.
+        """
+        find_floor(grid, np.asarray(pl, dtype=np.float32), max_drop=4.0)
+        find_walls(grid, np.asarray(pl, dtype=np.float32), BODY_RADIUS)
+        escalar.move_and_slide(pl, vl, dt=DT, substeps=k, gravity=-18.0)
+
+    def ciclo_completo(p, v):
+        """Lo que un cuerpo hace de verdad en un frame: moverse y preguntar.
+
+        Las tres consultas van dentro **porque `S6` las pide**: el v1 medía solo
+        la de suelo y el panel señaló que su 5,63× era cota inferior por eso.
+        """
+        find_floor(grid, p, max_drop=4.0)
+        find_walls(grid, p, BODY_RADIUS)
+        move_and_slide(grid, p, v, substeps=k, gravity=-18.0)
+
+    variantes = {
+        "suelo": lambda: _bloque_de_suelo(a, b),
+        "movimiento_16": lambda: _cronometrar(lambda: ciclo_escalar(p16_lista, v16_lista)),
+        "movimiento_16_numpy": lambda: _cronometrar(lambda: ciclo_completo(p16, v16)),
+        "movimiento_32": lambda: _cronometrar(lambda: ciclo_completo(p32, v32)),
+        "consulta_1000": lambda: _cronometrar(lambda: find_floor(grande, p1k, max_drop=4.0)),
+        "consulta_1000_nivel": lambda: _cronometrar(lambda: find_floor(grid, p1k, max_drop=4.0)),
+        "movimiento_1_numpy": lambda: _cronometrar(lambda: ciclo_completo(p1, v1)),
+        "movimiento_1_escalar": lambda: _cronometrar(
+            lambda: escalar.move_and_slide(p1_lista, v1_lista, dt=DT, substeps=k, gravity=-18.0)
+        ),
+    }
+
+    # Rueda round-robin con rotación e inversión intra-ronda: la generalización
+    # del pareado del §4.2 a más de dos variantes. Cualquier cociente entre dos
+    # columnas de la misma tabla es un cociente pareado válido.
+    muestras: dict[str, list[float]] = {nombre: [] for nombre in variantes}
+    nombres = list(variantes)
+    for ronda in range(rondas):
+        orden = nombres[ronda % len(nombres) :] + nombres[: ronda % len(nombres)]
+        if ronda % 2:
+            orden = list(reversed(orden))
+        for nombre in orden:
+            muestras[nombre].append(variantes[nombre]())
+
+    return {
+        "rondas": rondas,
+        "subpasos": k,
+        "triangulos": malla.count,
+        "triangulos_grande": malla_grande.count,
+        "celda": grid.cell_size,
+        "ocupacion_maxima": grid.max_occupancy,
+        "muestras": muestras,
+    }
+
+
+def _cronometrar(fn) -> float:
+    t0 = time.perf_counter()
+    fn()
+    return (time.perf_counter() - t0) * 1e3
+
+
+def _resumen(valores: list[float]) -> dict:
+    orden = sorted(valores)
+    return {
+        "p50": statistics.median(orden),
+        "p10": orden[max(0, int(0.10 * len(orden)) - 1)],
+        "p90": orden[min(len(orden) - 1, int(0.90 * len(orden)))],
+        "min": orden[0],
+        "max": orden[-1],
+    }
+
+
+def publicar(datos: dict) -> int:
+    res = {n: _resumen(v) for n, v in datos["muestras"].items()}
+    suelo = res["suelo"]["p50"]
+    dispersion = res["suelo"]["p90"] / max(res["suelo"]["p10"], 1e-9)
+    limpia = dispersion <= DISPERSION_LIMPIA
+
+    print(f"\nS28 — presupuesto de superficies · {datos['rondas']} rondas")
+    print(
+        f"  nivel: {datos['triangulos']} triángulos (malla grande: "
+        f"{datos['triangulos_grande']}) · celda {datos['celda']:.2f} · "
+        f"ocupación máxima {datos['ocupacion_maxima']} · k={datos['subpasos']}"
+    )
+    print(
+        f"  suelo fijo ({SUELO_FLOPS} flops): p50 {suelo:.4f} ms · "
+        f"referencia {SUELO_DE_REFERENCIA_MS:.4f} · dispersión p90/p10 {dispersion:.3f}"
+    )
+    if not limpia:
+        print(
+            f"  *** MÁQUINA NO QUIETA: la dispersión del suelo ({dispersion:.3f}) supera "
+            f"{DISPERSION_LIMPIA}. Los absolutos de abajo NO son publicables; los "
+            f"cocientes sí."
+        )
+
+    print("\n  medida                 p50 ms    [p10..p90]        × suelo")
+    for nombre in (
+        "movimiento_16",
+        "movimiento_16_numpy",
+        "movimiento_32",
+        "consulta_1000",
+        "consulta_1000_nivel",
+        "movimiento_1_numpy",
+        "movimiento_1_escalar",
+    ):
+        r = res[nombre]
+        print(
+            f"    {nombre:<20} {r['p50']:8.4f}  [{r['p10']:6.4f}..{r['p90']:6.4f}]  "
+            f"{r['p50'] / suelo:8.4f}"
+        )
+
+    cruce = res["movimiento_1_numpy"]["p50"] / max(res["movimiento_1_escalar"]["p50"], 1e-9)
+    print(
+        f"\n  camino doble a M=1: numpy / escalar = {cruce:.2f}× "
+        f"(el panel midió 21,7×; el slice usa el de numpy — deuda declarada del 69)"
+    )
+
+    veredicto = {
+        "movimiento_16_cuerpos": res["movimiento_16"]["p50"] / suelo,
+        "consulta_1000_cuerpos": res["consulta_1000"]["p50"] / suelo,
+    }
+    print("\n  puertas (cociente contra el suelo fijo):")
+    fallos = []
+    for nombre, valor in veredicto.items():
+        umbral = PUERTAS[nombre]["umbral"]
+        ok = valor <= umbral
+        equivalente = valor * suelo
+        print(
+            f"    {'OK  ' if ok else 'ROJO'} {nombre:<22} {valor:7.4f} / {umbral:.4f}  "
+            f"(= {equivalente:.4f} ms contra el absoluto del §4)"
+        )
+        if not ok:
+            fallos.append(nombre)
+
+    salida = RAIZ / "docs" / "fase20-s28.json"
+    salida.write_text(
+        json.dumps(
+            {
+                "rondas": datos["rondas"],
+                "triangulos": datos["triangulos"],
+                "subpasos": datos["subpasos"],
+                "suelo_p50_ms": suelo,
+                "suelo_referencia_ms": SUELO_DE_REFERENCIA_MS,
+                "suelo_dispersion": dispersion,
+                "maquina_quieta": limpia,
+                "resumen": res,
+                "cocientes": veredicto,
+                "puertas": {n: p["umbral"] for n, p in PUERTAS.items()},
+                "cruce_numpy_sobre_escalar": cruce,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    print(f"\n  JSON en {salida.relative_to(RAIZ)}")
+
+    if fallos:
+        print(f"\nS6 NO SUPERADO: {fallos}")
+        return 1
+    print("\nS6 superado: el movimiento y la consulta caben en el presupuesto.")
+    return 0
+
+
+def main() -> int:
+    assert SUELO_ITERACIONES * 2 * SUELO_MUESTRA == SUELO_FLOPS, (
+        "la identidad del suelo no cuadra: subir el trabajo sin declararlo "
+        "inflaría el denominador y con él el presupuesto efectivo de las dos puertas"
+    )
+    rondas = int(sys.argv[1]) if len(sys.argv) > 1 else 41
+    return publicar(medir(rondas))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
