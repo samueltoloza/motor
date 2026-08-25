@@ -704,10 +704,62 @@ Constitución §2 Nivel B diciendo exactamente eso y el v1 citándola al revés.
 
 ## Fase 21+ — Sin abrir
 
-Lo que la deuda acumulada pide, por orden de peso. **La Fase 18 cerró tres de los
-puntos de la lista anterior y dejó dos a medias**, así que el orden cambia otra
-vez. Lo que no se ha movido en tres fases es el punto 1, y sigue siendo el
-primero.
+Dos bloques: lo que la Fase 20 deja recién declarado, y lo que sigue acumulado de
+antes. El punto que no se ha movido en cuatro fases sigue siendo el primero de la
+lista vieja — y la Fase 20 acaba de **confirmarlo por segunda vía**: su `S6`
+tampoco pudo arbitrar en esta máquina.
+
+### Lo que la Fase 20 deja, con su número
+
+Todo esto está en [su informe](fase20-informe.md) y **ninguna entrada se cierra
+por declaración**: la Fase 19 ya enseñó lo que cuesta hacerlo — cerró 24 en bloque
+y su propia revisión demostró que una escondía dos corruptores de estado.
+
+1. **El lote por instancia del subsistema 66: medido y no implementado.** El panel
+   midió **×39,81** con 64 plataformas (7,8205 ms → 0,2144). El código consulta
+   una vez por instancia. La primera versión traía un `by_grid` que agrupaba y
+   luego iteraba el grupo llamando una vez por cada una —código muerto con un
+   docstring que afirmaba la ganancia, cazado por dos revisores por separado—; se
+   **retiró**, y el docstring lo dice como deuda en vez de fingirla.
+2. **`ScalarCollider` no tiene variante dinámica**, así que el slice —con **un
+   solo cuerpo**— corre por el camino de numpy: **0,61 ms donde podría pagar
+   0,019**, un factor **×32,6** medido, y un 40 % del presupuesto de gameplay
+   gastado en lanzar numpy sobre arrays de un elemento.
+3. **El listón de `consulta_1000` de `S6` está mal puesto, y es decisión del
+   director.** Se escribió 0,3 ms cuando el panel ya había medido **0,73** para esa
+   misma consulta en su ventana limpia: la única medida disponible contradecía el
+   listón. Hay que **rederivarlo con base o retirarlo con motivo**; no se ha tocado
+   para que pase.
+4. **`import_glb` ignora las transformadas de nodo.** Un nivel autorado se
+   importaría con todas las mallas apiladas en el origen, y el oráculo de fuerza
+   bruta comería la misma malla equivocada sin poder verlo. Por eso **toda** la
+   geometría de la Fase 20 es procedimental. Es la puerta de entrada a cualquier
+   contenido hecho fuera del código.
+5. **El cuerpo es esfera, no cápsula.** Todo lo medido —incluido el umbral de 2 mm
+   a partir del cual el contacto doble deja de existir— es de esfera y **no se
+   extrapola**.
+6. **Solo transformadas rígidas** en las plataformas. Ahora con guarda (`NotRigid`)
+   en vez de supuesto mudo —la revisión midió 6 m de error de ida y vuelta con una
+   escala de 2×—, pero la capacidad sigue fuera.
+7. **`test_layering` no tiene meta-guardián.** `S11` se cerró añadiendo dos
+   entradas a mano, y el agujero que el propio criterio nombra —«un paquete nuevo
+   sin su comprobación no dispara ningún test»— sigue abierto: hoy están sin
+   entrada `assets`, `compute`, `jobs`, `native`, `physics`, `picking`,
+   `platform`, `render`, `runtime` y `text`.
+
+### Los dos candidatos naturales para la Fase 21
+
+Ninguno es deuda: son capacidad, y la elección es del director.
+
+- **Render del nivel.** Es lo único que separa el slice de algo que se pueda
+  mirar. La cámara ya entrega `eye`/`target` de verdad; falta quien los use para
+  pintar. Se apoya en un renderer que lleva cerrado desde la Fase 10.
+- **Cápsula, input y animación.** Es lo que separa un cuerpo que rueda de un
+  personaje. Las tres piezas existen sueltas —`Gamepad` y `ActionMap` desde la
+  Fase 10, `AnimGraph` con skinning y root motion desde la 12— y **ninguna está
+  atada al movimiento**.
+
+### Lo que sigue acumulado de antes
 
 1. **La puerta del presupuesto no la decide el motor, y eso es una decisión de
    dirección antes que de código.** El brazo del cociente no arbitró en **48 de 48
