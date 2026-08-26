@@ -169,6 +169,23 @@ class TestElDetectorSepara:
                 "    assert b / a > 5.0\n",
                 "un cociente de dos tiempos es adimensional",
             ),
+            (
+                # **El cociente ACUMULADO en una lista.** Lo destapó el propio
+                # guardián sobre un banco de la Fase 22: `append` propagaba la
+                # marca de «temporal» pero no la de «cociente», así que la
+                # mediana de una lista de cocientes salía como puerta por
+                # absoluto. Falso positivo, y el arreglo fue del detector.
+                "import time\nimport statistics\ndef f():\n"
+                "    cocientes = []\n"
+                "    for _ in range(5):\n"
+                "        t0 = time.perf_counter()\n"
+                "        a = time.perf_counter() - t0\n"
+                "        t1 = time.perf_counter()\n"
+                "        b = time.perf_counter() - t1\n"
+                "        cocientes.append(b / a)\n"
+                "    assert statistics.median(cocientes) < 2.0\n",
+                "una lista de cocientes sigue siendo adimensional",
+            ),
         ],
     )
     def test_los_tres_descartes_son_los_declarados(self, fuente, por_que) -> None:

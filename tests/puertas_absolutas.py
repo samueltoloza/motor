@@ -179,7 +179,19 @@ def _rastrear(fn, devuelve_tiempo, devuelve_cociente):
                 _es_temporal(n, temporales, devuelve_tiempo)
                 or any(_es_temporal(a, temporales, devuelve_tiempo) for a in n.args)
             ):
-                temporales.add(n.func.value.id)
+                base = n.func.value.id
+                temporales.add(base)
+                # **La condicion de COCIENTE tambien se propaga al acumulador.**
+                # Sin esto, `cocientes.append(a / b)` marcaba la lista como
+                # temporal pero no como adimensional, y su mediana comparada
+                # contra una constante salia como puerta por absoluto. Lo cazo
+                # el propio guardian sobre un banco de la Fase 22 cuyo `p50` es
+                # un cociente pareado: un falso positivo, y el arreglo va aqui
+                # y no en el banco.
+                if n.args and all(
+                    _es_cociente(a, temporales, cocientes, devuelve_cociente) for a in n.args
+                ):
+                    cocientes.add(base)
             if isinstance(n, (ast.For, ast.comprehension)) and _es_temporal(
                 n.iter, temporales, devuelve_tiempo
             ):
