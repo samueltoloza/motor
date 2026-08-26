@@ -879,9 +879,13 @@ cierra por declaración**.
    `pytest.approx` o dentro de un helper que lanza es invisible, un umbral que sea
    una **llamada** (`t < presupuesto()`) lo descarta por no-constante, y no ve
    tiempos leídos de un JSON en vez de un reloj.
-8. **`docs/03-ESTADO-DEL-MOTOR.md` está congelado en la Fase 19** —«Fases 0–19
-   cerradas · 1.668 tests»— y la Fase 20 tampoco lo actualizó. Van **dos fases de
-   retraso** en el único documento transversal del repositorio.
+8. ~~**`docs/03-ESTADO-DEL-MOTOR.md` está congelado en la Fase 19.**~~
+   **CERRADA el 2026-08-25**: remedido entero contra el repositorio —motor 36.981
+   líneas, 1.894 tests, la proporción instrumento/motor del 34 % al **38 %**— con
+   la serie de capacidad completada (18–21), `R6` y `S6` en el §4, los ocho
+   criterios de la 21 en el §5, y catorce entradas de deuda nuevas. De paso
+   corrigió dos números míos: la unidad mezclada en la serie de hallazgos del §7
+   y el «+2.125 líneas netas» del informe de la 21, que eran inserciones.
 
 ### El candidato para la Fase 22
 
