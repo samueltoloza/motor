@@ -191,3 +191,77 @@ class TestReescalado:
         asset = texture_from_rgba(decode_image(_png_solido(16, (1, 2, 3, 255))))
         assert asset.mip_levels == 5, asset.mip_levels  # 16, 8, 4, 2, 1
         assert asset.width == 16 and asset.height == 16
+
+
+class TestGuardasDeImagen:
+    """Las tres guardas que `read_accessor` tenía y `read_image_bytes` no.
+
+    Están en el mismo fichero, en la función de al lado, y la primera es
+    literalmente el defecto que aquel docstring llama «el peor fallo posible».
+    Medido por la revisión adversarial antes del arreglo:
+
+        bufferView del buffer 1  -> 75 B que NO son el PNG, sin error
+        byteLength 10x el real   -> 196 B de 10^6 pedidos, sin error
+        bufferView negativo      -> otra imagen, sin error
+        data: base64 corrupto    -> binascii.Error, no AssetError
+    """
+
+    def _glb(self, imagen: dict, binario: bytes = b"") -> bytes:
+        import json
+        import struct
+
+        gltf = {
+            "asset": {"version": "2.0"},
+            "images": [imagen],
+            "buffers": [{"byteLength": len(binario)}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": len(binario)},
+                {"buffer": 1, "byteOffset": 0, "byteLength": len(binario)},
+                {"buffer": 0, "byteOffset": 0, "byteLength": len(binario) + 1_000_000},
+            ],
+        }
+        js = json.dumps(gltf).encode("utf-8")
+        js += b" " * (-len(js) % 4)
+        blob = binario + b"\x00" * (-len(binario) % 4)
+        total = 12 + 8 + len(js) + 8 + len(blob)
+        return (
+            struct.pack("<4sII", b"glTF", 2, total)
+            + struct.pack("<I4s", len(js), b"JSON")
+            + js
+            + struct.pack("<I4s", len(blob), b"BIN\x00")
+            + blob
+        )
+
+    def test_el_multibuffer_no_devuelve_bytes_de_otro_sitio(self) -> None:
+        """El fallo mudo: leía del chunk BIN igualmente y devolvía otra cosa."""
+        png = _png_solido(4, (1, 2, 3, 255))
+        gltf, binario = parse_glb(self._glb({"bufferView": 1}, png))
+        with pytest.raises(AssetError, match="buffer 1"):
+            read_image_bytes(gltf, binario, 0)
+
+    def test_un_bufferview_mas_largo_que_el_binario_no_se_recorta_en_silencio(self) -> None:
+        """El rebanado de Python recortaba y nadie se enteraba del truncamiento."""
+        png = _png_solido(4, (1, 2, 3, 255))
+        gltf, binario = parse_glb(self._glb({"bufferView": 2}, png))
+        with pytest.raises(AssetError, match="binario tiene"):
+            read_image_bytes(gltf, binario, 0)
+
+    @pytest.mark.parametrize("indice", [-1, 99])
+    def test_un_bufferview_fuera_de_rango_lo_dice_el_motor(self, indice) -> None:
+        """Negativo indexaba desde el final; fuera de rango daba `IndexError`."""
+        png = _png_solido(4, (1, 2, 3, 255))
+        gltf, binario = parse_glb(self._glb({"bufferView": indice}, png))
+        with pytest.raises(AssetError, match="fuera de rango"):
+            read_image_bytes(gltf, binario, 0)
+
+    def test_un_data_base64_corrupto_es_un_AssetError(self) -> None:
+        """Salía `binascii.Error`, que atraviesa la frontera de `AssetError`."""
+        gltf, binario = parse_glb(self._glb({"uri": "data:image/png;base64,@@no-es-base64@@"}))
+        with pytest.raises(AssetError, match="base64"):
+            read_image_bytes(gltf, binario, 0)
+
+    def test_el_camino_bueno_sigue_funcionando(self) -> None:
+        """El control: sin él, las cuatro guardas pasarían rechazándolo todo."""
+        png = _png_solido(4, (10, 20, 30, 255))
+        gltf, binario = parse_glb(self._glb({"bufferView": 0}, png))
+        assert read_image_bytes(gltf, binario, 0)[: len(png)] == png

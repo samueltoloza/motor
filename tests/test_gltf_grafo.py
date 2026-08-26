@@ -29,7 +29,13 @@ import pytest
 
 from engine.assets.gltf import import_glb, scene_instances
 from engine.collision.mesh import CollisionMesh
-from glb_escenas import escena_con_ciclo, escena_con_grafo, escena_sin_grafo, escena_singular
+from glb_escenas import (
+    escena_con_ciclo,
+    escena_con_grafo,
+    escena_con_rombos,
+    escena_sin_grafo,
+    escena_singular,
+)
 from gltf_oraculo import geometria_en_mundo, leer_glb
 
 #: Desviación angular admitida en una normal.
@@ -335,3 +341,68 @@ class TestR1Grafo:
         malla = import_glb(escena_singular())
         assert len(malla.vertices) == 4
         assert np.all(np.isfinite(malla.vertices))
+
+
+class TestGrafoLineal:
+    """El recorrido del grafo es **lineal**, no exponencial.
+
+    Lo destapó la revisión adversarial: los visitados eran **por camino**, así
+    que un nodo alcanzable por *k* caminos se recorría *k* veces. Con una cadena
+    de rombos —cada nivel con dos hijos que apuntan al mismo nodo— eso da `2ⁿ`:
+
+        nodos 25 -> 256 instancias -> 7,3 ms
+        nodos 37 -> 4.096          -> 104,8 ms
+        nodos 43 -> 16.384         -> 392,4 ms
+
+    Un `.glb` de **3,3 KB** colgaba el importador. Y el defecto estaba **también
+    en el oráculo**, así que `R1` —que compara los dos— no podía arbitrarlo:
+    un punto ciego compartido es justo lo que una referencia independiente
+    existe para evitar.
+    """
+
+    def test_un_grafo_compartido_no_explota(self) -> None:
+        import time
+
+        from engine.assets.gltf import scene_instances
+
+        datos = escena_con_rombos(niveles=14)
+        gltf, _ = leer_glb(datos)
+        inicio = time.perf_counter()
+        instancias_motor = scene_instances(gltf)
+        ms = (time.perf_counter() - inicio) * 1000.0
+
+        print(
+            f"{chr(10)}grafo · {len(gltf['nodes'])} nodos, {len(datos)} B · "
+            f"{len(instancias_motor)} instancia(s) en {ms:.2f} ms"
+        )
+        # Con el defecto salían 16.384. La cota es estructural, no de reloj: un
+        # nodo se visita **una vez**, así que las instancias no pueden pasar del
+        # número de nodos con malla.
+        con_malla = sum(1 for n in gltf["nodes"] if "mesh" in n)
+        assert len(instancias_motor) <= con_malla, (
+            f"{len(instancias_motor)} instancias para {con_malla} nodos con malla: "
+            f"el recorrido está repitiendo ramas"
+        )
+        # Rango dinámico: si el asset no compartiera nodos, el criterio no
+        # ejercería nada. Aquí 2^14 es lo que salía antes.
+        assert len(gltf["nodes"]) >= 40, "la escena no tiene profundidad suficiente"
+
+    def test_el_oraculo_tampoco_explota(self) -> None:
+        """El mismo límite sobre la referencia. **Compartían el defecto.**"""
+        from gltf_oraculo import instancias as instancias_oraculo
+
+        gltf, _ = leer_glb(escena_con_rombos(niveles=14))
+        del_oraculo = instancias_oraculo(gltf)
+        con_malla = sum(1 for n in gltf["nodes"] if "mesh" in n)
+        print(f"{chr(10)}grafo · el oráculo emite {len(del_oraculo)} instancia(s)")
+        assert len(del_oraculo) <= con_malla
+
+    def test_motor_y_oraculo_coinciden_en_el_grafo_compartido(self) -> None:
+        """Y coinciden: es lo que hace que este régimen quede arbitrado."""
+        from engine.assets.gltf import scene_instances
+        from gltf_oraculo import instancias as instancias_oraculo
+
+        gltf, _ = leer_glb(escena_con_rombos(niveles=10))
+        motor = [(n, m) for n, m, _w in scene_instances(gltf)]
+        oraculo = [(i["nodo"], i["mesh"]) for i in instancias_oraculo(gltf)]
+        assert motor == oraculo, f"motor {motor} contra oráculo {oraculo}"

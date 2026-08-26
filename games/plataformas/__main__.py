@@ -235,7 +235,7 @@ class _Pintor:
         # devuelve `None` por material y se registran igual: un material sin
         # textura se ve de su color desde esta fase, que es justo lo que antes no
         # pasaba —salía blanco y lo que separaba los colores era la iluminación.
-        texturas = load_gltf_textures(gltf, binario, materiales)
+        texturas = load_gltf_textures(gltf, binario, materiales, used=malla.materials_used)
         slots = register_gltf_materials(
             self.tabla, materiales, used=malla.materials_used, textures=texturas
         )

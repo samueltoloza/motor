@@ -98,9 +98,20 @@ def matriz_de_nodo(nodo: dict) -> np.ndarray:
 def instancias(gltf: dict) -> list[dict]:
     """Recorre la escena y devuelve una entrada por (nodo con malla).
 
-    Pila explícita, con conjunto de visitados por **camino**: el JSON admite
-    ciclos aunque la spec los prohíba, y un recorrido recursivo revienta a los
-    1.000 nodos.
+    Pila explícita y **visitados globales**: el JSON admite ciclos aunque la spec
+    los prohíba, y un recorrido recursivo revienta a los 1.000 nodos.
+
+    Los visitados eran por camino, **igual que en el importador**, y ése era el
+    problema de fondo: un nodo alcanzable por *k* caminos se recorría *k* veces,
+    así que una cadena de rombos daba 2ⁿ. Como el defecto estaba en los dos
+    lados, `R1` no podía arbitrarlo jamás — un punto ciego compartido es
+    exactamente lo que una referencia independiente existe para evitar, y aquí
+    la referencia lo compartía.
+
+    Global es además lo correcto por la spec: glTF exige que la jerarquía sea un
+    **árbol**, y lo que instancia es varios nodos apuntando a la misma malla. En
+    un árbol de verdad global y por camino coinciden, así que esto no cambia
+    ninguna escena legítima.
     """
     nodes = gltf.get("nodes", [])
     escenas = gltf.get("scenes")
@@ -109,17 +120,18 @@ def instancias(gltf: dict) -> list[dict]:
     raices = escenas[gltf.get("scene", 0)].get("nodes", [])
 
     salida: list[dict] = []
-    pila = [(int(r), np.eye(4, dtype=np.float64), ()) for r in reversed(raices)]
+    vistos: set[int] = set()
+    pila = [(int(r), np.eye(4, dtype=np.float64)) for r in reversed(raices)]
     while pila:
-        indice, padre, camino = pila.pop()
-        if indice in camino:
-            continue  # ciclo: se corta y no se vuelve a entrar
+        indice, padre = pila.pop()
+        if indice in vistos:
+            continue  # ciclo o segundo padre: los dos están prohibidos
+        vistos.add(indice)
         nodo = nodes[indice]
         mundo = padre @ matriz_de_nodo(nodo)
         if "mesh" in nodo:
             salida.append({"nodo": indice, "mesh": int(nodo["mesh"]), "mundo": mundo})
-        nuevo = (*camino, indice)
-        pila.extend((int(hijo), mundo, nuevo) for hijo in reversed(nodo.get("children", [])))
+        pila.extend((int(hijo), mundo) for hijo in reversed(nodo.get("children", [])))
     return salida
 
 

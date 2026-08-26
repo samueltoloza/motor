@@ -177,7 +177,9 @@ def plan_size_classes(sizes, max_classes: int = MAX_SIZE_CLASSES) -> tuple[tuple
     return tuple(destino[clave] for clave in tamaños)
 
 
-def load_gltf_textures(gltf: dict, binary, materials, *, max_classes: int = MAX_SIZE_CLASSES):
+def load_gltf_textures(
+    gltf: dict, binary, materials, *, used=None, max_classes: int = MAX_SIZE_CLASSES
+):
     """Las texturas de color base de un glTF, ya en clases de tamaño que caben.
 
     Devuelve una tupla paralela a ``materials``: un ``TextureAsset`` por material
@@ -191,7 +193,28 @@ def load_gltf_textures(gltf: dict, binary, materials, *, max_classes: int = MAX_
     from engine.assets.gltf import read_image_bytes
     from engine.assets.images import decode_image, resize_rgba, texture_from_rgba
 
-    imagenes = sorted({m.base_color_image for m in materials if m.base_color_image >= 0})
+    # **`used` acota qué materiales cuentan**, igual que en
+    # `register_gltf_materials`. Sin él, la biblioteca muerta del `.glb` —los
+    # materiales que ninguna primitiva pide— entraba en el reparto de clases de
+    # tamaño y **rebajaba la resolución de la textura que sí se dibuja**.
+    #
+    # Medido por la revisión adversarial: un `.glb` con un solo material usado
+    # (256²) más dieciséis de biblioteca dejaba esa única textura en **128²**, y
+    # costaba **46,29 ms contra 4,56** — ×10,2. El mecanismo es que
+    # `plan_size_classes` cuenta frecuencia sobre las imágenes del FICHERO: la
+    # clase 256² tiene frecuencia 1 y pierde el voto contra cuatro clases que
+    # nadie usa.
+    #
+    # Es el mismo defecto que se arregló para los slots, dejado sin arreglar un
+    # nivel más abajo.
+    pedidos = None if used is None else {int(u) for u in used}
+    imagenes = sorted(
+        {
+            m.base_color_image
+            for i, m in enumerate(materials)
+            if m.base_color_image >= 0 and (pedidos is None or i in pedidos)
+        }
+    )
     if not imagenes:
         return tuple(None for _ in materials)
 
@@ -715,7 +738,28 @@ class MaterialTable:
         )
 
     def _colocar(self, slot: int, asset) -> None:
-        """Asigna clase y capa a un material y encola su subida."""
+        """Asigna clase y capa a un material y encola su subida.
+
+        **Deuda declarada de la Fase 21, con número.** La capa es *por material*,
+        así que N materiales que compartan la misma imagen gastan N capas.
+        `load_gltf_textures` ya deduplica la **decodificación** —devuelve el
+        mismo objeto para todos— pero aquí no se mira la identidad. Medido por la
+        revisión adversarial con 8 materiales sobre una 256² única: **8,0× de
+        VRAM** (2.731 KiB contra los 349.524 B de una capa con sus 9 mips) y 72
+        subidas en vez de 9. Y el techo de `MAX_LAYERS` se agota con el número de
+        materiales en vez de con el de imágenes.
+
+        Duele porque es el caso que el encabezado de este módulo pone como
+        motivación —«veinte materiales comparten un atlas»—, en el eje que las
+        clases de tamaño no cubren.
+
+        No se arregla aquí a propósito: compartir capa exige **contar
+        referencias** en `_liberar`, que hoy hace `ocupantes[capa] = None` sin
+        preguntar, y eso vive en el camino de recarga en caliente de la Fase 5c
+        — el único trozo de este fichero que la revisión declaró no haber
+        auditado. Meterle un cambio de propiedad sin revisión, al cierre de una
+        fase, es como se rompen las cosas silenciosamente.
+        """
         entrada = self._slots[slot]
         clase_idx = self._clase_para(asset)
         clase = self._clases[clase_idx]

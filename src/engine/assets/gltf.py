@@ -12,6 +12,7 @@ igual, simplemente sin ellas.
 """
 
 import base64
+import binascii
 import json
 import struct
 from dataclasses import dataclass
@@ -236,9 +237,30 @@ def scene_instances(gltf: dict) -> list[tuple[int, int, np.ndarray]]:
 
     **Recorrido con pila explícita**, y no recursivo: el JSON admite ciclos
     aunque la spec los prohíba, y una cadena de 1.000 nodos revienta el límite de
-    recursión de Python. Con pila y un conjunto de visitados **por camino**, el
-    ciclo se corta y un DAG legítimo —la misma malla colgando de dos padres—
-    sigue emitiendo sus dos instancias.
+    recursión de Python.
+
+    Los visitados son **globales, no por camino**, y la diferencia es de orden de
+    magnitud. Por camino, un nodo alcanzable por *k* caminos se recorre *k*
+    veces, así que una cadena de «rombos» —cada nivel con dos hijos que apuntan
+    al mismo nodo— da 2ⁿ con 3n+1 nodos. Medido antes del arreglo:
+
+    | nodos | instancias | tiempo |
+    |---|---|---|
+    | 25 | 256 | 7,3 ms |
+    | 37 | 4.096 | 104,8 ms |
+    | 43 | **16.384** | **392,4 ms** |
+
+    ×4 cada dos niveles: un `.glb` de **3,3 KB** colgaba el importador. No hacía
+    falta malicia — basta con que un exportador emita un grafo compartido.
+
+    El arreglo es global porque **glTF exige que la jerarquía sea un árbol**: un
+    nodo tiene un padre como mucho, y lo que instancia es *varios nodos
+    apuntando a la misma malla*, no un nodo con dos padres. La versión anterior
+    justificaba el recorrido por camino con «un DAG legítimo sigue emitiendo sus
+    dos instancias», y eso era una lectura equivocada del formato: ese DAG no es
+    legítimo. Con visitados globales el recorrido es lineal, los ciclos se cortan
+    igual, y un árbol de verdad se comporta exactamente como antes —en un árbol
+    ningún nodo se alcanza dos veces, así que global y por camino coinciden—.
 
     Devuelve lista vacía si el `.glb` no trae `scenes`. Eso **no es un error**:
     los dos `.glb` del repositorio no lo traen, y hay tres consumidores.
@@ -250,18 +272,29 @@ def scene_instances(gltf: dict) -> list[tuple[int, int, np.ndarray]]:
     roots = scenes[gltf.get("scene", 0)].get("nodes", [])
 
     out: list[tuple[int, int, np.ndarray]] = []
-    stack = [(int(r), np.eye(4, dtype=np.float64), ()) for r in reversed(roots)]
+    seen: set[int] = set()
+    repetidos = 0
+    stack = [(int(r), np.eye(4, dtype=np.float64)) for r in reversed(roots)]
     while stack:
-        index, parent, path = stack.pop()
-        if index in path:
-            _log.warning("ciclo en el grafo de nodos en el nodo %d: se corta la rama", index)
+        index, parent = stack.pop()
+        if index in seen:
+            # Segunda visita: o es un ciclo o es un nodo con dos padres. Las dos
+            # cosas están prohibidas por la spec y las dos se cortan igual.
+            repetidos += 1
             continue
+        seen.add(index)
         node = nodes[index]
         world = parent @ _local_matrix(node)
         if "mesh" in node:
             out.append((index, int(node["mesh"]), world))
-        deeper = (*path, index)
-        stack.extend((int(child), world, deeper) for child in reversed(node.get("children", ())))
+        stack.extend((int(child), world) for child in reversed(node.get("children", ())))
+    if repetidos:
+        _log.warning(
+            "%d nodo(s) del grafo se alcanzan por más de un camino: la jerarquía de glTF "
+            "es un árbol y esas ramas se cortan. Para instanciar, cuelga varios nodos de "
+            "la misma malla",
+            repetidos,
+        )
     return out
 
 
@@ -439,9 +472,42 @@ def read_image_bytes(gltf: dict, binary: memoryview, image_index: int) -> bytes:
         )
 
     if "bufferView" in imagen:
-        vista = gltf["bufferViews"][imagen["bufferView"]]
+        # **Las tres guardas que `read_accessor` tiene y ésta no tenía.** Están
+        # en el mismo fichero, en la función de al lado, y la primera es el
+        # defecto que aquel docstring llama «el peor fallo posible».
+        view_index = int(imagen["bufferView"])
+        buffer_views = gltf.get("bufferViews", ())
+        if not 0 <= view_index < len(buffer_views):
+            # Negativo indexaba desde el final y devolvía **otra imagen** sin un
+            # solo error; fuera de rango salía un `IndexError` pelado que ni
+            # nombra el fichero.
+            raise AssetError(
+                f"imagen {image_index}: bufferView {view_index} fuera de rango "
+                f"(hay {len(buffer_views)})"
+            )
+        vista = buffer_views[view_index]
+
+        buffer_index = vista.get("buffer", 0)
+        if buffer_index != 0:
+            # Se leía del chunk BIN igualmente y devolvía bytes que **no son la
+            # imagen**, sin error. Es el mismo fallo mudo que `read_accessor`
+            # bloquea para la geometría.
+            raise AssetError(
+                f"imagen {image_index}: su bufferView referencia el buffer {buffer_index}; "
+                f"v1 solo soporta .glb con un único buffer embebido. Reexporta el modelo "
+                f"como .glb autocontenido."
+            )
+
         start = vista.get("byteOffset", 0)
-        return bytes(binary[start : start + vista["byteLength"]])
+        largo = int(vista["byteLength"])
+        if start < 0 or start + largo > len(binary):
+            # El rebanado de Python recorta en silencio: pedir 10⁶ B devolvía los
+            # 196 que había y nadie se enteraba de que la imagen venía truncada.
+            raise AssetError(
+                f"imagen {image_index}: su bufferView pide {largo} B desde {start} y el "
+                f"binario tiene {len(binary)} B"
+            )
+        return bytes(binary[start : start + largo])
 
     uri = imagen.get("uri")
     if uri is None:
@@ -462,7 +528,14 @@ def read_image_bytes(gltf: dict, binary: memoryview, image_index: int) -> bytes:
         )
     if not cabecera.endswith(";base64"):
         raise AssetError(f"imagen {image_index}: data: sin base64 no soportado ({cabecera!r})")
-    return base64.b64decode(payload)
+    try:
+        return base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        # Salía un `binascii.Error` crudo, que atraviesa la frontera de
+        # `AssetError` y llega al llamante como un fallo de librería en vez de
+        # como un asset malo. `validate=True` además rechaza la basura en vez de
+        # ignorarla en silencio.
+        raise AssetError(f"imagen {image_index}: el data: no es base64 válido ({exc})") from exc
 
 
 def _place(block: np.ndarray, indices: np.ndarray, world: np.ndarray):

@@ -623,3 +623,43 @@ def escena_con_materiales_compartidos() -> bytes:
         for i, c in enumerate(COLORES_R2)
     )
     return export_glb(malla, materials=materiales, name="compartiendo-accessors")
+
+
+def escena_con_rombos(niveles: int = 14) -> bytes:
+    """Cadena de «rombos»: cada nivel, dos hijos que apuntan al MISMO nodo.
+
+    Con `3n+1` nodos, un recorrido de visitados **por camino** emite `2ⁿ`
+    instancias. Medido antes del arreglo: 43 nodos daban **16.384 instancias en
+    392,4 ms**, y ×4 cada dos niveles — un `.glb` de 3,3 KB colgaba el
+    importador, sin malicia ninguna.
+
+    glTF exige que la jerarquía sea un árbol, así que este fichero está
+    malformado; lo que el criterio comprueba no es que se importe «bien», sino
+    que **no explote** y que lo diga.
+    """
+    blob = _Blob()
+    pos, nrm, idx = _quad_horizontal(1.0)
+    prim = {
+        "attributes": {"POSITION": blob.vec3(pos), "NORMAL": blob.vec3(nrm)},
+        "indices": blob.escalar_u32(idx),
+    }
+    nodes: list[dict] = []
+    i = 0
+    for _ in range(niveles):
+        nodes.append({"children": [i + 1, i + 2]})
+        nodes.append({"children": [i + 3]})
+        nodes.append({"children": [i + 3]})  # <- el mismo nodo que el hermano
+        i += 3
+    nodes.append({"name": "hoja", "mesh": 0})
+
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": nodes,
+        "meshes": [{"primitives": [prim]}],
+        "buffers": [{"byteLength": len(blob.datos)}],
+        "bufferViews": blob.views,
+        "accessors": blob.accessors,
+    }
+    return empaquetar(gltf, blob.datos)
