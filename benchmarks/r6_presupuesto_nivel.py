@@ -31,11 +31,12 @@ El panel de esta fase midió los cuatro como rotos en el banco heredado:
    fijo cuesta otra cosa. Comparar una medida de un régimen contra un suelo de
    otro no mide el motor, mide la diferencia de régimen. El suelo sale de las
    mismas rondas que la medida y pareado con ellas.
-3. **`CONSULTA_MS` no se hereda.** Vale 0,3 en `S6` mientras el panel midió
-   **0,73 ms** para esa misma consulta, y esa contradicción sigue esperando
-   decisión del director. Este banco **no importa nada de `s28`**: heredar una
-   constante que se sabe rota es propagarla, y arreglarla aquí de tapadillo sería
-   tomar la decisión sin decirlo.
+3. **`CONSULTA_MS` no se hereda.** Valía 0,3 en `S6` mientras el panel había
+   medido **0,73 ms** para esa misma consulta. La dirección **retiró el 0,3 el
+   2026-08-25** y `s28` usa hoy el 0,73 medido. Este banco sigue **sin importar
+   nada de `s28`**, y la razón no cambia con la constante arreglada: heredar un
+   número caracterizado en otro régimen es propagar el error de régimen, no
+   ahorrarse una medida.
 4. **El número de llamadas RHI lleva su puerta, y no basta.** Con K=64 son 462
    llamadas —«centenares», que cumple el ADR-0003— y **6 ms**. Un contador de
    llamadas detecta el patrón por-objeto y no detecta el coste, así que aquí van

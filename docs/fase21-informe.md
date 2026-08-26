@@ -252,7 +252,8 @@ del **fichero** y la clase 256² perdía el voto contra cuatro clases que nadie 
 | **El nodo dinámico se aplana como estático** | — | El cocinado colapsa el grafo; un nodo que quiera moverse en tiempo de ejecución no tiene dónde. |
 | **El slice no corre sobre el bucle de `Engine`** | — | `correr()` conduce su propio bucle. |
 | **`read_texture_region` y `_read_backbuffer`, alineación** | preexistente | Defecto anterior a esta fase, confirmado por la revisión y no tocado. |
-| **`CONSULTA_MS` de `S6`** | **0,3 declarado contra 0,73 medido** por el panel de la Fase 20 | **Sigue esperando decisión del director.** `R6` no importa nada de `s28` a propósito: heredar una constante que se sabe rota es propagarla, y arreglarla de tapadillo sería tomar la decisión sin decirlo. |
+| **`CONSULTA_MS` de `S6`** | **RESUELTA.** 0,3 retirado, 0,73 medido en su lugar | Decisión de la dirección del **2026-08-25**; ver §7. |
+| **La suma de los subpresupuestos de `S6` se pasa del §4** | 1,0 + 0,73 = **1,73 ms contra 1,5** | Hueco abierto por la decisión anterior. Los dos brazos miden escalas distintas y el banco no los suma, así que no es una puerta que falte — es un hueco declarado. §7. |
 
 ---
 
@@ -276,3 +277,65 @@ pasado su batería en verde. La Fase 21 las tenía en el §5 de su propio diseñ
 la primera línea, y **las incumplió las cuatro**. Una norma escrita no sustituye a
 un sabotaje ejecutado. Lo único que ha atrapado algo en este proyecto es ejecutar
 el defecto y mirar cuánto separa.
+
+---
+
+## 7. Decisión de la dirección: `CONSULTA_MS` pasa de 0,3 a 0,73
+
+**Tomada el 2026-08-25, y cierra una deuda abierta desde la Fase 20.**
+
+El 0,3 lo escribí yo en el v2 de la Fase 20 **con la medida que lo contradecía ya
+sobre la mesa**: el panel había medido **0,73 ms** para esa misma consulta
+—`find_floor` a M=1.000 sobre 50.000 triángulos— en la ventana limpia del juez 1.
+Escribir un listón contra la única evidencia disponible es inventarlo.
+
+**De dónde sale el 0,73, con su procedencia entera.** Es el ancla del juez 1, y
+las tres ventanas del panel se anclaron entre sí con ella: el juez 2 dio 1,41 ms
+(inflación ×1,93) y el juez 3 dio 0,80 (×1,14). Es el menos contaminado de los
+tres, no uno cualquiera. **Y lo que el acta advierte de sí misma va con el
+número, no aparte:** «todo absoluto de este acta está inflado en un factor de 1,1
+a 1,9 y hay que remedirlo con la máquina quieta antes de convertirlo en puerta».
+El 0,73 entra como **cota indicativa ascendida a listón por decisión**, no como
+número caracterizado en este banco. Sustituye a un número peor —uno inventado— y
+no pretende ser el definitivo.
+
+### Lo que había que comprobar antes de subir un listón: que no indulte nada
+
+Subir una puerta que deja pasar lo que antes no pasaba es un auto-indulto, y este
+proyecto ya se ha pillado uno esta misma fase (§3.5). **Éste no lo es, y va con
+el número:**
+
+Ejecutado con la constante ya cambiada, `consulta_1000` sobre la malla grande:
+
+| | puerta | mide | resultado |
+|---|---|---|---|
+| cociente sobre el suelo, contra 0,3 | 0,3036 | 2,5549 | falla ×8,4 |
+| cociente sobre el suelo, **contra 0,73** | **0,7387** | **2,5549** | **falla ×3,46** |
+
+**La consulta sigue roja.** La decisión corrige una constante inventada; no
+rescata una medida. El absoluto de esa corrida —1,8416 ms contra 0,73— apunta a
+lo mismo, pero **no se publica como evidencia**: la dispersión del suelo salió
+1,696 y el banco declara sus absolutos no publicables por encima de 1,30. La
+corrida entera salió S/V por eso, como la de la Fase 20 y por la misma razón.
+
+### Dónde cae el 0,73 respecto del juego
+
+El brazo con puerta consulta sobre una malla de **51.200 triángulos**. Sobre el
+nivel del slice —**680 triángulos**— la misma consulta cuesta **0,7083 ms**: el
+listón nuevo queda casi exactamente encima de lo que la consulta cuesta de verdad
+en el producto. No es una puerta y no se usa como tal, pero es la razón por la
+que 0,73 se parece a un presupuesto y 0,3 no se parecía a nada.
+
+### El hueco que la decisión abre, declarado
+
+`MOVIMIENTO_MS` vale 1,0. Con la consulta en 0,73 los dos subpresupuestos suman
+**1,73 ms contra los 1,5 que el §4 le da a gameplay**. El comentario que
+justificaba el par —«se pide menos, porque el gameplay hace algo más que
+preguntar dónde está el suelo»— **ya no es cierto** y está reescrito en el código
+diciendo esto mismo.
+
+No se cierra aquí inventando una tercera constante. Los dos brazos miden escalas
+distintas —16 cuerpos moviéndose, 1.000 consultando— y el banco no los suma, así
+que **no es una puerta que falte: es un hueco declarado**. Quien lo cierre tendrá
+que decidir de dónde sale la diferencia, y eso es otra decisión de dirección, no
+un ajuste.

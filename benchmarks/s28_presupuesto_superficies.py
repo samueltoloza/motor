@@ -103,10 +103,55 @@ DERIVA_MAXIMA = 1.10
 DISPERSION_LIMPIA = 1.30
 
 # --- los presupuestos, del §4 de la Constitución ----------------------------
-#: Gameplay tiene 1,5 ms. Se pide menos, porque el gameplay hace algo más que
-#: preguntar dónde está el suelo.
+#: Gameplay tiene 1,5 ms, y cada uno de estos dos cabe por separado dentro de él.
+#:
+#: **Lo que ya NO se puede decir es que se pide menos.** Ese era el argumento
+#: mientras la consulta valía 0,3: 1,0 + 0,3 = 1,3 dejaba 0,2 ms de holgura para
+#: todo lo demás que hace el gameplay. Con la consulta en 0,73 la suma es
+#: **1,73 ms contra 1,5**, así que un frame que mueva 16 cuerpos y consulte 1.000
+#: tiene permiso para pasarse del techo de gameplay sin que ninguna de las dos
+#: puertas se ponga roja. Los dos brazos miden escalas distintas y este banco no
+#: los suma, así que **no es una puerta que falte: es un hueco declarado**, y
+#: quien lo cierre tendrá que decidir de dónde sale la diferencia.
 MOVIMIENTO_MS = 1.0
-CONSULTA_MS = 0.3
+
+#: **0,73, y el 0,3 está retirado por decisión de la dirección (2026-08-25).**
+#:
+#: El 0,3 lo escribí yo en el v2 de la Fase 20 **con la medida que lo contradecía
+#: ya sobre la mesa**: el panel había medido 0,73 ms para esta misma consulta
+#: —`find_floor` a M=1.000 sobre 50.000 triángulos— en la ventana limpia del
+#: juez 1. Escribir un listón contra la única evidencia disponible es inventarlo,
+#: y el informe de la Fase 20 ya lo dejó dicho sin tocarlo, para no arreglarlo
+#: de tapadillo en la fase que lo descubría.
+#:
+#: **De dónde sale el 0,73, exactamente.** Es el ancla del juez 1, y las tres
+#: ventanas del panel se anclaron entre sí con ella: el juez 2 dio 1,41 ms
+#: (inflación ×1,93) y el juez 3 dio 0,80 (×1,14). O sea que 0,73 es el menos
+#: contaminado de los tres, no uno cualquiera.
+#:
+#: **Y lo que el acta advierte de sí misma, que va junto al número y no aparte:**
+#: «todo absoluto de este acta está inflado en un factor de 1,1 a 1,9 y hay que
+#: remedirlo con la máquina quieta antes de convertirlo en puerta». El 0,73 entra
+#: como **cota indicativa ascendida a listón por decisión**, no como número
+#: caracterizado en este banco. Sustituye a un número peor —uno inventado— y no
+#: pretende ser el número definitivo.
+#:
+#: **Y no indulta nada, que es la comprobación que hacía falta antes de subirlo.**
+#: Ejecutado con la constante ya cambiada: `consulta_1000` da cociente **2,5549**
+#: contra una puerta de 0,7387 — **roja por ×3,46**, donde contra 0,3036 fallaba
+#: por ×8,4. Subir un listón que deja pasar lo que antes no pasaba es un
+#: auto-indulto; éste no lo es, y se dice con el número medido. (El absoluto de
+#: esa corrida —1,8416 ms contra 0,73— apunta a lo mismo, pero **no se publica
+#: como evidencia**: la dispersión del suelo salió 1,696 y este banco declara sus
+#: absolutos no publicables por encima de 1,30.)
+#:
+#: **Dónde cae el 0,73 respecto del juego, que es el dato que más dice.** El
+#: brazo con puerta consulta sobre la malla grande de 51.200 triángulos. Sobre el
+#: nivel del slice —680 triángulos— la misma consulta cuesta **0,7083 ms**, o sea
+#: que el listón nuevo queda casi exactamente encima de lo que la consulta cuesta
+#: de verdad en el producto. No es una puerta y no se usa como tal; es la razón
+#: por la que 0,73 se parece a un presupuesto y 0,3 no se parecía a nada.
+CONSULTA_MS = 0.73
 
 #: Los mismos presupuestos **en unidades del suelo**, que es la forma que la
 #: Constitución §4.2 admite para una puerta de tiempo. No se aflojan: es el mismo
