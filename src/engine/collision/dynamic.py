@@ -95,6 +95,7 @@ from engine.collision.resolve import (
     RESOLVE_PASSES,
     V_MAX,
     V_MAX_FALL,
+    ScalarCollider,
     clamp_velocity,
     rho,
     substeps_for,
@@ -613,7 +614,21 @@ class DynamicWorld:
         # un empate: sin ello, dos placas coplanarias separadas por el ruido de
         # float32 eligen ganador distinto en frames idénticos.
         rank = -np.floor(point[:, 1] / SUPPORT_EPS_Y)
-        order = np.lexsort((source, rank, rows))
+        # **La distancia entra en el desempate, y entra desde la Fase 22.** Sin
+        # ella, dos contactos de la MISMA fuente a la MISMA altura empataban en
+        # las tres claves y el ganador lo decidia el orden del array. Sobre una
+        # plataforma en marcha eso elegia el contacto de ARISTA de un triangulo
+        # en vez del de CARA del vecino: medido, el punto publicado caia en la
+        # diagonal del quad -0,016668 m por delante del cuerpo, medio frame de
+        # plataforma- con distancia 0,500555 en vez de 0,500000, y el angulo de
+        # apoyo salia **2,6991 grados sobre suelo perfectamente plano**.
+        #
+        # Un juego que lea `slope_deg` para decidir si una pendiente se anda
+        # creeria estar en una rampa estando en el suelo. Lo encontro el camino
+        # escalar del subsistema 75 al discrepar del vectorizado: es lo que un
+        # criterio diferencial existe para cazar, y ningun criterio de posicion
+        # podia verlo -- la posicion sale identica.
+        order = np.lexsort((source, dist_h, rank, rows))
         r = rows[order]
         first = np.empty(len(r), dtype=bool)
         first[0] = True
@@ -848,3 +863,446 @@ class DynamicWorld:
         if np.any(incoming):
             idx = rows[incoming]
             v[idx] -= direction[incoming] * into[incoming, None]
+
+
+# --- el camino escalar con plataformas moviles (subsistema 75) ---------------
+#
+# **El algebra de la rigida se reescribe en Python puro sobre 12 floats**, y no
+# es una preferencia de estilo: el panel de la Fase 22 midio que consumir
+# `DynamicMesh` tal cual -`.delta()`, `invert_rigid`, matrices 4x4 de numpy- le
+# cuesta al camino escalar el **273,6 % de su propio presupuesto con cuatro
+# plataformas** y el **1041 % con dieciseis**. El objeto que existe para no tocar
+# numpy lo tocaria antes de mirar un triangulo.
+#
+# Con el paquete rigido en Python puro se mide **x3,2 a favor** frente a numpy, y
+# el paso completo sale a x1,27 sobre el estatico.
+#
+# La representacion es `(r00,r01,r02, r10,r11,r12, r20,r21,r22, tx,ty,tz)`.
+
+
+def _rigid12(matrix) -> tuple[float, ...]:
+    """De una 4x4 a los doce floats. **Fuera del camino caliente**, a proposito.
+
+    Solo corre cuando la plataforma cambia de sitio, no cada frame por cuerpo.
+    """
+    m = np.asarray(matrix, dtype=np.float64)
+    _require_rigid(m)
+    return (
+        float(m[0, 0]),
+        float(m[0, 1]),
+        float(m[0, 2]),
+        float(m[1, 0]),
+        float(m[1, 1]),
+        float(m[1, 2]),
+        float(m[2, 0]),
+        float(m[2, 1]),
+        float(m[2, 2]),
+        float(m[0, 3]),
+        float(m[1, 3]),
+        float(m[2, 3]),
+    )
+
+
+def _inv12(t):
+    """Inversa de una rigida: `[R|t]` a `[R^T | -R^T t]`. Exacta, no numerica."""
+    a, b, c, d, e, f, g, h, i, tx, ty, tz = t
+    return (
+        a,
+        d,
+        g,
+        b,
+        e,
+        h,
+        c,
+        f,
+        i,
+        -(a * tx + d * ty + g * tz),
+        -(b * tx + e * ty + h * tz),
+        -(c * tx + f * ty + i * tz),
+    )
+
+
+def _mul12(u, v):
+    """Composicion `u . v`."""
+    a, b, c, d, e, f, g, h, i, tx, ty, tz = u
+    p0, p1, p2, p3, p4, p5, p6, p7, p8, sx, sy, sz = v
+    return (
+        a * p0 + b * p3 + c * p6,
+        a * p1 + b * p4 + c * p7,
+        a * p2 + b * p5 + c * p8,
+        d * p0 + e * p3 + f * p6,
+        d * p1 + e * p4 + f * p7,
+        d * p2 + e * p5 + f * p8,
+        g * p0 + h * p3 + i * p6,
+        g * p1 + h * p4 + i * p7,
+        g * p2 + h * p5 + i * p8,
+        a * sx + b * sy + c * sz + tx,
+        d * sx + e * sy + f * sz + ty,
+        g * sx + h * sy + i * sz + tz,
+    )
+
+
+def _point12(t, x, y, z):
+    a, b, c, d, e, f, g, h, i, tx, ty, tz = t
+    return (a * x + b * y + c * z + tx, d * x + e * y + f * z + ty, g * x + h * y + i * z + tz)
+
+
+def _dir12(t, x, y, z):
+    """Una direccion no lleva traslacion: solo la parte rotacional."""
+    a, b, c, d, e, f, g, h, i, _tx, _ty, _tz = t
+    return (a * x + b * y + c * z, d * x + e * y + f * z, g * x + h * y + i * z)
+
+
+class _ScalarSource:
+    """Una fuente del mundo escalar: su malla en local y su rigida del frame."""
+
+    __slots__ = ("collider", "previous", "source_id", "transform")
+
+    def __init__(self, collider: ScalarCollider, source_id: int, transform) -> None:
+        self.collider = collider
+        self.source_id = source_id
+        self.transform = transform
+        self.previous = transform
+
+
+class ScalarDynamicWorld:
+    """Mundo estatico mas plataformas, **en Python puro**. Subsistema 75.
+
+    Es a `DynamicWorld` lo que `ScalarCollider` es a `move_and_slide`: el mismo
+    contrato por el camino que no lanza numpy. Y aqui esa diferencia no es una
+    optimizacion, es el presupuesto: el panel de la Fase 22 midio el frame real
+    del producto -`step` con plataforma movil mas las tres consultas- en el
+    **153,1 % del presupuesto de gameplay**, con `DynamicWorld.step` llevandose
+    el 76,9 %. Con el camino escalar el frame baja al **33,0 %**.
+
+    ## El contrato que se reproduce, y que cuesta 3,3 cm ignorar
+
+    El transporte va **primero, una sola vez, y con el soporte del frame
+    ANTERIOR**. Un escalar ingenuo que transporte desde el frame 1 diverge del
+    vectorizado **3,3 cm -un frame de delta exacto-**, y el panel midio que eso
+    no es ruido de float: ninguna tolerancia honesta lo cubre, porque es una
+    diferencia de contrato disfrazada de tolerancia.
+
+    ## Que NO cruza el camino caliente
+
+    Ningun `ndarray`. Las posiciones y las velocidades son listas de tuplas, las
+    rigidas son doce floats, y la conversion desde numpy solo ocurre en
+    `set_transform`, que corre cuando la plataforma se mueve y no por cuerpo.
+    """
+
+    __slots__ = (
+        "_dynamic",
+        "_static",
+        "_support",
+        "_support_contact",
+        "_support_ny",
+        "_transported",
+    )
+
+    def __init__(
+        self,
+        static_grid: TriangleGrid | None = None,
+        *,
+        support_ny: float = SUPPORT_NY,
+    ) -> None:
+        self._static = None if static_grid is None else ScalarCollider(static_grid)
+        self._dynamic: list[_ScalarSource] = []
+        self._support: list[int] | None = None
+        self._support_contact: list[SupportContact | None] | None = None
+        self._support_ny = float(support_ny)
+        self._transported = 0.0
+
+    def add(self, grid: TriangleGrid, source_id: int, transform=None) -> None:
+        if source_id < 0:
+            raise ValueError(
+                f"el identificador {source_id} choca con STATIC_SOURCE: los empates "
+                "de soporte se rompen por identificador y el estatico tiene el menor"
+            )
+        if any(s.source_id == source_id for s in self._dynamic):
+            raise ValueError(f"identificador de fuente {source_id} repetido")
+        rigid12 = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+        if transform is not None:
+            rigid12 = transform if len(transform) == 12 else _rigid12(transform)
+        self._dynamic.append(_ScalarSource(ScalarCollider(grid), int(source_id), rigid12))
+
+    def set_transform(self, source_id: int, matrix) -> None:
+        """Mueve la plataforma. **Fuera del camino caliente**: la conversion de
+        la 4x4 de numpy a los doce floats ocurre aqui y no por cuerpo y frame."""
+        for source in self._dynamic:
+            if source.source_id == source_id:
+                source.previous = source.transform
+                source.transform = matrix if len(matrix) == 12 else _rigid12(matrix)
+                return
+        raise KeyError(f"no hay ninguna fuente con identificador {source_id}")
+
+    @property
+    def support(self) -> list[int] | None:
+        """Que fuente sostiene a cada cuerpo. Mismo contrato que el vectorizado."""
+        return self._support
+
+    @property
+    def support_contacts(self) -> tuple[SupportContact | None, ...]:
+        """El contacto de apoyo de cada cuerpo. Ver `SupportContact`."""
+        if self._support_contact is None:
+            return ()
+        return tuple(self._support_contact)
+
+    def _closest_over_sources(self, px, py, pz, radius):
+        """El contacto mas cercano **entre todas las fuentes**, en mundo.
+
+        Unificado y no secuencial, igual que el vectorizado: resolver fuente a
+        fuente deja 12,6 cm de dependencia del orden con penetracion residual
+        cero, y eso ningun criterio de penetracion puede verlo.
+        """
+        best = None
+        if self._static is not None:
+            found = self._static.closest_contact(px, py, pz, radius)
+            if found is not None:
+                d2, tri, qx, qy, qz = found
+                best = (d2, STATIC_SOURCE, tri, qx, qy, qz, self._static)
+        for source in self._dynamic:
+            inverse = _inv12(source.transform)
+            lx, ly, lz = _point12(inverse, px, py, pz)
+            found = source.collider.closest_contact(lx, ly, lz, radius)
+            if found is None:
+                continue
+            _d2_local, tri, qlx, qly, qlz = found
+            qx, qy, qz = _point12(source.transform, qlx, qly, qlz)
+            dx, dy, dz = px - qx, py - qy, pz - qz
+            d2 = dx * dx + dy * dy + dz * dz
+            # El desempate es el del modulo: distancia, luego fuente, luego
+            # triangulo. El estatico tiene el identificador menor y gana el
+            # empate exacto, que es lo que declara `STATIC_SOURCE`.
+            if best is None or (d2, source.source_id, tri) < (best[0], best[1], best[2]):
+                best = (d2, source.source_id, tri, qx, qy, qz, source)
+        return best
+
+    def _exit_direction(self, contact, px, py, pz):
+        """`(p - q)/|p - q|`, y la normal del triangulo solo si el centro cae
+        exactamente encima y aquella es indefinida."""
+        d2, _source_id, tri, qx, qy, qz, owner = contact
+        dist = math.sqrt(d2)
+        if dist > 0.0:
+            return (px - qx) / dist, (py - qy) / dist, (pz - qz) / dist, dist
+        if owner is self._static or isinstance(owner, ScalarCollider):
+            nx, ny, nz = owner.triangle_normals[tri]
+        else:
+            nx, ny, nz = _dir12(owner.transform, *owner.collider.triangle_normals[tri])
+        return nx, ny, nz, 0.0
+
+    def _transport(self, points: list[list[float]]) -> None:
+        """Aplica el delta rigido de la fuente que sostiene a cada cuerpo.
+
+        **Con el soporte del frame ANTERIOR**, que es el contrato del
+        vectorizado. Transportar desde el soporte del frame actual diverge
+        3,3 cm -un frame de delta exacto- y ninguna tolerancia lo cubre.
+        """
+        moved = 0.0
+        support = self._support
+        if support is not None and len(support) == len(points):
+            for source in self._dynamic:
+                delta = _mul12(source.transform, _inv12(source.previous))
+                for row, owner in enumerate(support):
+                    if owner != source.source_id:
+                        continue
+                    px, py, pz = points[row]
+                    nx, ny, nz = _point12(delta, px, py, pz)
+                    moved += abs(nx - px) + abs(ny - py) + abs(nz - pz)
+                    points[row][0], points[row][1], points[row][2] = nx, ny, nz
+        self._transported = moved
+        self._consume()
+
+    def _consume(self) -> None:
+        """Cierra el frame: el delta ya aplicado deja de existir.
+
+        Sin esto el delta es **pegajoso** y se reaplica cada frame mientras la
+        plataforma no se mueva. Es el mismo defecto que dos revisores cazaron
+        por separado en el camino vectorizado.
+        """
+        for source in self._dynamic:
+            source.previous = source.transform
+
+    def _pick_support(self, points, radius):
+        """La fuente que sostiene a cada cuerpo, y su contacto.
+
+        Sostiene el contacto dentro de `radius + SUPPORT_SKIN` cuya direccion de
+        salida apunta suficientemente hacia arriba. Entre los que sostienen gana
+        el de **punto de contacto mas alto**; empate por debajo de
+        `SUPPORT_EPS_Y`, gana el identificador menor.
+        """
+        reach = radius + SUPPORT_SKIN
+        support: list[int] = []
+        contacts: list[SupportContact | None] = []
+        for px, py, pz in points:
+            best = None
+            for source_id, owner in self._iter_sources():
+                found = self._contact_from(owner, source_id, px, py, pz, reach)
+                if found is None:
+                    continue
+                dist, dx, dy, dz, qx, qy, qz = found
+                if dy < self._support_ny:
+                    continue
+                # Cuantizar la altura antes de comparar es lo que hace que el
+                # empate sea un empate: sin ello dos placas coplanarias
+                # separadas por el ruido de float eligen ganador distinto en
+                # frames identicos.
+                rank = -math.floor(qy / SUPPORT_EPS_Y)
+                key = (rank, source_id)
+                if best is None or key < best[0]:
+                    best = (key, source_id, (dx, dy, dz), (qx, qy, qz), dist)
+            if best is None:
+                support.append(STATIC_SOURCE - 1)
+                contacts.append(None)
+            else:
+                _key, source_id, normal, point, dist = best
+                support.append(source_id)
+                contacts.append(
+                    SupportContact(source=source_id, normal=normal, point=point, distance=dist)
+                )
+        self._support = support
+        self._support_contact = contacts
+
+    def _iter_sources(self):
+        if self._static is not None:
+            yield STATIC_SOURCE, self._static
+        for source in self._dynamic:
+            yield source.source_id, source
+
+    def _contact_from(self, owner, source_id, px, py, pz, reach):
+        """El contacto de una fuente contra un punto, en mundo. `None` si no llega."""
+        if source_id == STATIC_SOURCE:
+            found = owner.closest_contact(px, py, pz, reach)
+            if found is None:
+                return None
+            d2, tri, qx, qy, qz = found
+            normals = owner.triangle_normals
+        else:
+            inverse = _inv12(owner.transform)
+            lx, ly, lz = _point12(inverse, px, py, pz)
+            found = owner.collider.closest_contact(lx, ly, lz, reach)
+            if found is None:
+                return None
+            _d2l, tri, qlx, qly, qlz = found
+            qx, qy, qz = _point12(owner.transform, qlx, qly, qlz)
+            dx, dy, dz = px - qx, py - qy, pz - qz
+            d2 = dx * dx + dy * dy + dz * dz
+            normals = None
+        dist = math.sqrt(d2)
+        if dist > reach:
+            return None
+        if dist > 0.0:
+            return dist, (px - qx) / dist, (py - qy) / dist, (pz - qz) / dist, qx, qy, qz
+        if normals is not None:
+            nx, ny, nz = normals[tri]
+        else:
+            nx, ny, nz = _dir12(owner.transform, *owner.collider.triangle_normals[tri])
+        return 0.0, nx, ny, nz, qx, qy, qz
+
+    def step(
+        self,
+        positions,
+        velocities,
+        *,
+        dt: float,
+        radius: float = BODY_RADIUS,
+        gravity: float = 0.0,
+        transport: bool = True,
+        passes: int = RESOLVE_PASSES,
+        substeps: int | None = None,
+        v_limit: float = V_MAX,
+        v_max_fall: float = V_MAX_FALL,
+        stats: dict | None = None,
+    ):
+        """Un frame: transportar, integrar en subpasos, resolver y recalcular.
+
+        **Mismo orden que `DynamicWorld.step`, y el orden es el contrato.** El
+        transporte va primero y una sola vez -el delta que se aplica es el del
+        frame, no el de un subpaso, asi que aplicarlo k veces moveria la
+        plataforma k veces-.
+
+        Acepta y devuelve listas de tuplas `(x, y, z)`: convertir a numpy en la
+        frontera anularia la ventaja entera, porque el impuesto que este camino
+        evita es justamente el de crear arrays diminutos.
+        """
+        k = (
+            substeps
+            if substeps is not None
+            else substeps_for(v_limit=v_limit, radius=radius, dt=dt)
+        )
+        sub_dt = dt / k
+        points = []
+        speeds = []
+        for p0, v0 in zip(positions, velocities, strict=True):
+            px, py, pz = float(p0[0]), float(p0[1]), float(p0[2])
+            vx, vy, vz = float(v0[0]), float(v0[1]), float(v0[2])
+            if vy < -v_max_fall:
+                vy = -v_max_fall
+            speed = math.sqrt(vx * vx + vy * vy + vz * vz)
+            if speed > v_limit:
+                scale = v_limit / speed
+                vx, vy, vz = vx * scale, vy * scale, vz * scale
+            points.append([px, py, pz])
+            speeds.append([vx, vy, vz])
+
+        if transport:
+            self._transport(points)
+        else:
+            # `transport=False` deja el transporte al llamante y **sigue
+            # consumiendo los deltas**: es lo que impide que un banco que
+            # sustituya el transporte por una version saboteada lo aplique dos
+            # veces. Un sabotaje que separa por transportar doble no mide lo que
+            # dice medir.
+            self._consume()
+
+        resolved = 0
+        for _ in range(k):
+            for row in range(len(points)):
+                point = points[row]
+                speed = speeds[row]
+                if gravity:
+                    speed[1] += gravity * sub_dt
+                    if speed[1] < -v_max_fall:
+                        speed[1] = -v_max_fall
+                point[0] += speed[0] * sub_dt
+                point[1] += speed[1] * sub_dt
+                point[2] += speed[2] * sub_dt
+
+                for _ in range(passes):
+                    contact = self._closest_over_sources(point[0], point[1], point[2], radius)
+                    if contact is None:
+                        break
+                    nx, ny, nz, dist = self._exit_direction(contact, point[0], point[1], point[2])
+                    push = radius - dist
+                    point[0] += nx * push
+                    point[1] += ny * push
+                    point[2] += nz * push
+                    into = speed[0] * nx + speed[1] * ny + speed[2] * nz
+                    if into < 0.0:
+                        speed[0] -= nx * into
+                        speed[1] -= ny * into
+                        speed[2] -= nz * into
+                    resolved += 1
+
+        self._pick_support(points, radius)
+
+        # **El segundo deslizamiento, contra el contacto que SOSTIENE.** Sin el,
+        # un cuerpo posado y pegado a una pared no pierde nunca su componente
+        # vertical -la pared esta mas cerca que el suelo- y acumula gravedad
+        # hasta el tope: -30 m/s con la posicion identica a la del caso sano.
+        for row, contact in enumerate(self._support_contact or ()):
+            if contact is None:
+                continue
+            speed = speeds[row]
+            nx, ny, nz = contact.normal
+            into = speed[0] * nx + speed[1] * ny + speed[2] * nz
+            if into < 0.0:
+                speed[0] -= nx * into
+                speed[1] -= ny * into
+                speed[2] -= nz * into
+
+        if stats is not None:
+            stats["substeps"] = k
+            stats["transported"] = self._transported
+            stats["contacts_resolved"] = resolved
+
+        return [tuple(p) for p in points], [tuple(v) for v in speeds]

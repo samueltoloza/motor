@@ -454,6 +454,35 @@ class ScalarCollider:
         w = vc * inv
         return (a[0] + abx * v + acx * w, a[1] + aby * v + acy * w, a[2] + abz * v + acz * w)
 
+    def closest_contact(self, x: float, y: float, z: float, radius: float):
+        """El contacto mas cercano al punto, o `None`. `(dist2, tri, qx, qy, qz)`.
+
+        **Primitivo compartido, y esa es su razon de ser.** El camino escalar
+        con plataformas moviles necesita exactamente esta consulta en espacio
+        local de cada malla, y escribirla dos veces habria dejado dos cascadas
+        de Voronoi que pueden divergir. La Constitucion §1 llama costura a eso.
+
+        El desempate es el mismo del modulo: con `<` y no `<=` gana el indice
+        menor, que es lo que hace comparable este camino con el de numpy.
+        """
+        best_d2 = radius * radius
+        best_t = -1
+        best_q = None
+        for t in self._candidates(x, z, y, radius):
+            q = self._closest((x, y, z), t)
+            dx, dy, dz = x - q[0], y - q[1], z - q[2]
+            d2 = dx * dx + dy * dy + dz * dz
+            if d2 < best_d2:
+                best_d2, best_t, best_q = d2, t, q
+        if best_t < 0:
+            return None
+        return best_d2, best_t, best_q[0], best_q[1], best_q[2]
+
+    @property
+    def triangle_normals(self):
+        """Las normales, para el caso degenerado en que el centro cae encima."""
+        return self._normal
+
     def move_and_slide(
         self,
         positions,
