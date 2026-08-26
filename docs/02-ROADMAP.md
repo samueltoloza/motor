@@ -784,6 +784,38 @@ piezas que no lo eran.
 Y esta fase **paga la deuda 7 de la anterior**: el meta-guardián de capas que hace
 fallar la batería cuando un paquete de `engine` no tiene comprobación propia.
 
+## Fase 22 — El cuerpo, el apoyo y la semántica del nivel 🔨 (abierta 2026-08-26 · [diseño v2](design/fase22-v2.md) · [panel](design/fase22-v1-panel.md) · [diseño v1](design/fase22-v1.md))
+
+**Los cinco huecos de MOTOR que separan la Fase 21 de un plataformas jugable.** El
+resto —máquina de estados de movimiento, coleccionables, HUD, enemigos— es código
+de juego y queda fuera con su razón escrita.
+
+**El panel derribó el v1 entero**, y con más daño que en las dos fases
+anteriores: su frase organizadora era falsa en las dos direcciones, **ninguno de
+sus siete criterios arbitraba**, tres de sus cinco supuestos de reutilización
+eran falsos y su orden de prioridades estaba invertido. Cinco jueces y tres
+refutadores, todos ejecutando; la refutación **tumbó siete afirmaciones de los
+propios jueces**.
+
+**La inversión, medida sobre el bucle real del producto:** el frame está al
+**153,1 % del presupuesto de gameplay**, de los cuales `DynamicWorld.step` es el
+76,9 % y las tres consultas el 20,4 %. La plataforma móvil multiplica `step` por
+**×3,77**. Poner el camino escalar lo deja en **33,0 %**. Así que el
+`ScalarCollider` dinámico **no es una optimización: es lo único medido que
+devuelve el frame al presupuesto**, y pasa a ser el primer subsistema. La cápsula
+—el plato fuerte del v1— va la última, y es el recorte elegido de antemano.
+
+**El hallazgo de fondo:** el motor tenía **cuatro nociones de apoyo** y el juego
+usaba la peor —`abs(v[1]) < 0.6`, que dice «apoyado» en el vértice del salto y
+durante 9 frames de caída por un voladizo—. `find_floor` devuelve FLOOR **hasta
+89,43°**, y **el motor no tiene ninguna regla de pendiente andable**, que es justo
+lo que el v1 daba por hecho que sí tenía. Y `SUPPORT_NY`, exportado en `__all__`,
+**no se podía cambiar**: el nombre público es una copia del enlace.
+
+**Seis subsistemas:** 75 `ScalarCollider` dinámico · 76 consultas escalares con
+radio · 77 el contacto de apoyo publicado · 78 `extras` de glTF · 79 nodo
+dinámico vivo · 80 cápsula.
+
 ## Fase 22+ — Sin abrir
 
 Tres bloques: lo que deja la Fase 21, lo que dejó la Fase 20 —con **tres entradas

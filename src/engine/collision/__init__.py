@@ -25,6 +25,8 @@ from engine.collision.dynamic import (
     SUPPORT_SKIN,
     DynamicMesh,
     DynamicWorld,
+    SupportContact,
+    invert_rigid,
     rigid,
     rotation_y,
 )
@@ -35,7 +37,7 @@ from engine.collision.mesh import (
     InconsistentClassification,
     SurfaceClass,
 )
-from engine.collision.queries import find_ceiling, find_floor, find_walls
+from engine.collision.queries import find_ceiling, find_floor, find_walls, raycast
 from engine.collision.resolve import (
     BODY_RADIUS,
     DT,
@@ -67,12 +69,15 @@ __all__ = [
     "DynamicWorld",
     "InconsistentClassification",
     "ScalarCollider",
+    "SupportContact",
     "SurfaceClass",
     "TriangleGrid",
     "find_ceiling",
     "find_floor",
     "find_walls",
+    "invert_rigid",
     "move_and_slide",
+    "raycast",
     "residual_penetration",
     "rho",
     "rigid",

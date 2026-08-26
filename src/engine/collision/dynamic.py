@@ -83,6 +83,9 @@ de ser esfera en espacio local y toda la equivalencia de este módulo se rompe. 
 supuesto declarado del panel, no hallazgo: nadie lo midió.
 """
 
+import dataclasses
+import math
+
 import numpy as np
 
 from engine.collision.brute import closest_point_triangle
@@ -104,6 +107,20 @@ SUPPORT_SKIN = 0.02
 
 #: Componente Y mínima de la dirección de salida para que un contacto sostenga.
 #: Una pared no transporta: empuja.
+#:
+#: **Es el valor POR DEFECTO, no una constante del motor**, y esa distinción la
+#: obligó el panel de la Fase 22. El símbolo estaba exportado en `__all__` y
+#: reasignarlo **no hacía nada** —el nombre público es una copia del enlace—, así
+#: que prometía un mando que no estaba conectado: la misma clase de defecto que
+#: el `by_grid` muerto que la Fase 20 retiró. Hoy el mando existe y es
+#: `DynamicWorld(support_ny=...)`.
+#:
+#: **Lo que este número NO decide, medido:** si una pendiente te sostiene para
+#: andar. Cruzar los 60° mueve el desplazamiento de un cuerpo de 4,2986 a
+#: 4,4122 m en 60 frames, o sea nada. Lo que gobierna es **quién te transporta**
+#: en una plataforma móvil y contra qué contacto desliza `step` la velocidad.
+#: El motor no tiene regla de pendiente andable, y el juego la escribe encima
+#: del ángulo que `SupportContact` publica.
 SUPPORT_NY = 0.5
 
 #: Por debajo de esta diferencia de altura, dos soportes empatan y decide el
@@ -114,6 +131,47 @@ SUPPORT_EPS_Y = 1e-4
 #: Identificador de la fuente estática. Menor que cualquier plataforma, así que
 #: en un empate exacto gana el mundo, que es el que no se mueve.
 STATIC_SOURCE = -1
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class SupportContact:
+    """El contacto que sostiene a un cuerpo. **Una definición, no cuatro.**
+
+    El panel de la Fase 22 midió que el motor tenía cuatro nociones de apoyo
+    distintas y que el juego usaba la peor:
+
+    - `find_floor` — punto, contención XZ, y devuelve FLOOR **hasta 89,43°**.
+    - `DynamicWorld.support` — geométrica y correcta, pero publicaba solo el
+      identificador de la fuente y **nunca el ángulo**.
+    - `_deepest_contact` — geométrica pura, sin clase ni ángulo.
+    - `abs(v[1]) < 0.6` en el slice — el que de verdad decidía si se podía
+      saltar, y que dice «apoyado» **en el vértice del salto** y durante 9
+      frames de caída por un voladizo.
+
+    El motor **ya calculaba** este contacto y lo tiraba. Esto lo publica.
+
+    `normal` es la **dirección de salida** normalizada, que para un contacto que
+    sostiene apunta hacia arriba; es la misma que `step` usa para deslizar la
+    velocidad, no una normal de triángulo recalculada aparte.
+    """
+
+    source: int
+    normal: tuple[float, float, float]
+    point: tuple[float, float, float]
+    distance: float
+
+    @property
+    def slope_deg(self) -> float:
+        """Inclinación de la superficie de apoyo, en grados desde la horizontal.
+
+        **El motor la reporta; el umbral de lo andable lo pone el juego.** Esa
+        frontera es la del §0 del diseño de la Fase 22 y aquí es donde vive.
+        """
+        return math.degrees(math.acos(max(-1.0, min(1.0, self.normal[1]))))
+
+    @property
+    def is_static(self) -> bool:
+        return self.source == STATIC_SOURCE
 
 
 def rigid(rotation: np.ndarray | None = None, translation=(0.0, 0.0, 0.0)) -> np.ndarray:
@@ -359,10 +417,20 @@ class DynamicWorld:
         "_static",
         "_support",
         "_support_contact",
+        "_support_ny",
         "_transported",
     )
 
-    def __init__(self, static_grid: TriangleGrid | None = None) -> None:
+    def __init__(
+        self,
+        static_grid: TriangleGrid | None = None,
+        *,
+        support_ny: float = SUPPORT_NY,
+    ) -> None:
+        #: El mando que `SUPPORT_NY` prometia y no estaba conectado. Ver la
+        #: constante: reasignar el modulo no hacia nada porque el nombre publico
+        #: es una copia del enlace.
+        self._support_ny = float(support_ny)
         self._static = static_grid
         self._dynamic: list[DynamicMesh] = []
         self._support: np.ndarray | None = None
@@ -392,6 +460,34 @@ class DynamicWorld:
         correcta de una casualidad.
         """
         return self._support
+
+    @property
+    def support_contacts(self) -> tuple[SupportContact | None, ...]:
+        """El contacto de apoyo de cada cuerpo, o `None` si no lo sostiene nada.
+
+        **Lo que el motor ya calculaba y tiraba.** `support` publica el
+        identificador de la fuente y nunca el angulo, asi que un juego que
+        quiera saber si la superficie bajo los pies es andable no tenia de donde
+        sacarlo: el panel de la Fase 22 midio que el slice acabo decidiendolo con
+        `abs(v[1]) < 0.6`, que dice «apoyado» en el vertice del salto.
+
+        Se construye **bajo demanda** y no en `step`: un frame que no pregunte no
+        paga los objetos. Fuera del camino caliente a proposito.
+        """
+        n = 0 if self._support is None else len(self._support)
+        fuera: list[SupportContact | None] = [None] * n
+        if self._support_contact is None:
+            return tuple(fuera)
+        rows, direccion, point, dist, source = self._support_contact
+        for i in range(len(rows)):
+            row = int(rows[i])
+            fuera[row] = SupportContact(
+                source=int(source[i]),
+                normal=(float(direccion[i][0]), float(direccion[i][1]), float(direccion[i][2])),
+                point=(float(point[i][0]), float(point[i][1]), float(point[i][2])),
+                distance=float(dist[i]),
+            )
+        return tuple(fuera)
 
     def _all_contacts(self, positions: np.ndarray, reach: float) -> list[_Contacts]:
         """Contactos contra todas las fuentes, agrupando por malla compartida.
@@ -502,7 +598,7 @@ class DynamicWorld:
         dist = np.sqrt(dist2)
         with np.errstate(invalid="ignore", divide="ignore"):
             ny = np.where(dist > 0, out[:, 1] / np.where(dist > 0, dist, 1.0), 1.0)
-        holds = (dist <= radius + SUPPORT_SKIN) & (ny >= SUPPORT_NY)
+        holds = (dist <= radius + SUPPORT_SKIN) & (ny >= self._support_ny)
         if not np.any(holds):
             return support
         out = out.astype(np.float32)
@@ -537,7 +633,13 @@ class DynamicWorld:
                 out_h[sel] / np.where(seguro, dist_h[sel], 1.0)[:, None],
                 0.0,
             )
-        self._support_contact = (rows[sel], direccion.astype(np.float32))
+        self._support_contact = (
+            rows[sel],
+            direccion.astype(np.float32),
+            point[sel].astype(np.float32),
+            dist_h[sel].astype(np.float32),
+            source[sel],
+        )
         return support
 
     def transport(self, positions: np.ndarray, *, policy: str = "single") -> np.ndarray:
@@ -734,7 +836,11 @@ class DynamicWorld:
         """
         if contacto is None:
             return
-        rows, direction = contacto
+        # Indexado y no desempaquetado: aqui llegan DOS formas -la de
+        # `_direccion_de`, de dos elementos, y la del contacto de soporte, que
+        # desde la Fase 22 lleva ademas punto, distancia y fuente para poder
+        # publicarse-. Desempaquetar ataria este metodo a una de las dos.
+        rows, direction = contacto[0], contacto[1]
         if len(rows) == 0:
             return
         into = np.einsum("ij,ij->i", v[rows], direction)
