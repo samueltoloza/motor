@@ -99,7 +99,18 @@ def _frame(engine, f: ParticleFeature, target, *, dt: float = DT):
     f.render(rp)
     rp.end()
     stats = frame.finish()
-    return stats, target.read()
+    # **La lectura de verificacion es del BANCO, no del motor**, y no puede
+    # entrar en `readback_bytes` — que es justo el estadistico de C15.
+    #
+    # Antes daba igual porque el contador solo veia `read_buffer` y esto es un
+    # `read_texture`. Desde la Fase 21 tambien cuenta las texturas, y con razon:
+    # la enmienda de leer profundidad volvio barato ese camino, y una regresion
+    # que leyera por frame dejaba C15 en verde. Pero el precio es que el banco
+    # tiene que devolver lo que gasta mirando, o mediria su propio instrumento.
+    antes = engine.gfx.readback_bytes
+    imagen = target.read()
+    engine.gfx.readback_bytes = antes
+    return stats, imagen
 
 
 @pytest.mark.gpu

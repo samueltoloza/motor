@@ -18,6 +18,7 @@ import pytest
 
 from engine.assets.gltf import import_glb, import_materials, parse_glb
 from engine.render import LevelFeature, MaterialTable, RenderDestination
+from engine.render.level import SIN_MATERIAL
 from engine.render.materials import register_gltf_materials
 from engine.rhi import ColorAttachment, DepthAttachment, TextureFormat, TextureUsage
 from glb_escenas import COLORES_R2, escena_bandas
@@ -81,7 +82,6 @@ def _dibujar(gfx, feature, tabla):
         usage=TextureUsage.RENDER_TARGET,
         label="level-depth",
     )
-    tabla.sync()
     frame = gfx.begin_frame()
     assert frame is not None
     subidos = feature.extract(frame)
@@ -120,7 +120,37 @@ class TestSinHardware:
         feature = LevelFeature.__new__(LevelFeature)
         feature._submeshes = tuple(mesh.submeshes)
         feature._slots = slots
+        feature._default_slot = SIN_MATERIAL
         assert [feature.slot_of(i) for i in range(3)] == [0, 1, 2]
+
+    def test_una_submalla_sin_material_no_se_pinta_con_el_material_0(self) -> None:
+        """El fallo mudo que la revision adversarial midio.
+
+        `SLOT_POR_DEFECTO = 0` venia con el comentario «el slot 0 es blanco
+        mientras nadie lo registre», y esa condicion **nunca se cumple**:
+        `register_gltf_materials` le da el 0 al primer material usado. Medido por
+        la revision sobre una escena de tres bandas con la del medio sin
+        material: salia `(204, 25, 25)`, el color del material 0, bit a bit y sin
+        un solo log. Es el caso de autoria mas comun que existe.
+
+        Ahora no se adivina: o el llamante dice con que se pinta, o se lanza.
+        """
+        from engine.assets.formats import MeshAsset
+
+        malla = MeshAsset(
+            vertices=np.zeros((6, 8), dtype=np.float32),
+            indices=np.arange(6, dtype=np.uint32),
+            submeshes=((0, 3, 0), (3, 3, -1)),
+        )
+        with pytest.raises(ValueError, match="no declaran material"):
+            LevelFeature(None, malla, None, (0,))
+
+        # Y con el slot declarado, la submalla sin material lo usa.
+        feature = LevelFeature.__new__(LevelFeature)
+        feature._submeshes = tuple(malla.submeshes)
+        feature._slots = (0,)
+        feature._default_slot = 7
+        assert [feature.slot_of(i) for i in range(2)] == [0, 7]
 
     def test_una_malla_sin_submallas_no_se_construye(self) -> None:
         """Sin submallas no hay rangos que dibujar, y el silencio sería peor.
@@ -217,24 +247,66 @@ class TestEnLaGpu:
         assert stats.draws == 3, "los rangos siguen siendo tres: el sabotaje es solo del slot"
         assert len(set(vistos)) == 1, f"el sabotaje no separó: {vistos}"
 
+    def test_extract_sincroniza_la_tabla_de_materiales(self, gfx) -> None:
+        """El fallo mudo que la revision adversarial midio: el nivel salia NEGRO.
+
+        `LevelFeature.extract` no llamaba a `MaterialTable.sync()`
+        —`InstancedMeshFeature` si—, asi que el buffer PBR nunca se escribia, la
+        GPU lo leia a ceros y `base * material_pbr[...]` daba cero. Tres draws
+        emitidos, cero excepciones, cero logs, todos los pixeles a `(0,0,0)`.
+
+        Y este banco pasaba en verde **porque el propio banco llamaba a `sync()`
+        a mano** antes de abrir el frame. Ese `sync()` externo ya no esta: si la
+        feature deja de sincronizar, el resto de tests de este fichero se caen.
+
+        Lo que ata aqui es la otra mitad: que el PRIMER frame suba la tabla y el
+        segundo no. Sin la primera parte el nivel sale negro; sin la segunda,
+        estariamos subiendo la tabla en cada frame sin decirlo.
+        """
+        feature, tabla = _montar(gfx)
+        _, _, primero = _dibujar(gfx, feature, tabla)
+        _, _, segundo = _dibujar(gfx, feature, tabla)
+        uniforme = 80
+        print(
+            f"{chr(10)}72 · bytes de extract: primer frame {primero} "
+            f"(uniforme {uniforme} + tabla {primero - uniforme}) · segundo {segundo}"
+        )
+        assert primero > uniforme, (
+            "el primer frame no subio la tabla de materiales: el nivel saldria negro"
+        )
+        assert segundo == uniforme, (
+            f"el segundo frame subio {segundo} B: la tabla se esta re-subiendo por frame"
+        )
+
     def test_no_se_sube_geometria_por_frame(self, gfx) -> None:
         """La afirmación del diseño, medida en vez de escrita.
 
         El nivel entero cabe en un buffer de vértices, uno de índices y dos
-        streams por instancia, **los cuatro escritos en `build`**. Lo único que
-        `extract` puede subir es el uniforme de cámara: 20 floats.
+        streams por instancia, **los cuatro escritos en `build`**. En régimen
+        permanente lo único que `extract` sube es el uniforme de cámara: 20
+        floats.
+
+        Se mide **a partir del segundo frame** a propósito. El primero sube
+        además la tabla de materiales, y eso es correcto —lo ata
+        `test_extract_sincroniza_la_tabla_de_materiales`—; medir el primero
+        confundiría la carga inicial con una subida por frame, que es justo la
+        distinción que este brazo existe para hacer.
 
         Es lo que separa este camino del de grupos instanciados, donde el coste
         no venía de los bytes sino de las llamadas — una `write_buffer` cuesta
         ~10 µs escriba 4 bytes o 12.
         """
         feature, tabla = _montar(gfx)
+        _, _, primero = _dibujar(gfx, feature, tabla)
         _, _, subidos = _dibujar(gfx, feature, tabla)
         _, _, otra_vez = _dibujar(gfx, feature, tabla)
 
-        print(f"{chr(10)}72 · bytes subidos por frame: {subidos} y {otra_vez}")
+        print(
+            f"{chr(10)}72 · bytes de extract: carga inicial {primero} · "
+            f"régimen permanente {subidos} y {otra_vez}"
+        )
         assert subidos == 80, f"extract subió {subidos} B y el uniforme son 80"
-        assert otra_vez == subidos, "el segundo frame subió algo distinto del primero"
+        assert otra_vez == subidos, "el tercer frame subió algo distinto del segundo"
         # Y que la geometría del nivel es mucho mayor que eso, o el criterio no
         # ejerce nada: 12 vértices de 32 B más 18 índices.
         assert feature._mesh.vertices.nbytes + feature._mesh.indices.nbytes > 4 * subidos

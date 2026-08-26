@@ -74,10 +74,16 @@ from engine.rhi import (
 #: numeren igual y una lectura cruzada de los dos no confunda.
 SLOT_PBR_TABLE = 3 + MAX_SIZE_CLASSES
 
-#: Material de una submalla que el asset no declara. Cae en el slot 0, que es
-#: blanco mientras nadie lo registre — el mismo aspecto que una malla sin
-#: material, que es lo que es.
-SLOT_POR_DEFECTO = 0
+#: Marca de «esta submalla no declara material». **No es un slot.**
+#:
+#: Antes esto valía `0`, con el comentario «el slot 0 es blanco mientras nadie
+#: lo registre». Esa condición **nunca se cumple en el camino real**:
+#: `register_gltf_materials` le da el slot 0 al primer material usado, así que
+#: una primitiva sin material salía pintada **con el color del material 0**, bit
+#: a bit y sin un solo log. Es el caso de autoría más común que existe —un trozo
+#: de nivel que en Blender se quedó sin material— y el síntoma se lee como error
+#: del artista, no del importador.
+SIN_MATERIAL = -1
 
 
 def _shader() -> str:
@@ -178,6 +184,7 @@ class LevelFeature(RenderFeature):
     __slots__ = (
         "_bind",
         "_camera",
+        "_default_slot",
         "_geometry",
         "_gfx",
         "_layout",
@@ -193,8 +200,9 @@ class LevelFeature(RenderFeature):
         "uploaded_bytes",
     )
 
-    def __init__(self, gfx, mesh, materials, slots=()) -> None:
+    def __init__(self, gfx, mesh, materials, slots=(), *, default_slot=None) -> None:
         self._gfx = gfx
+        self._default_slot = SIN_MATERIAL if default_slot is None else int(default_slot)
         self._mesh = mesh
         self._materials = materials
         self._slots = tuple(int(s) for s in slots)
@@ -204,6 +212,24 @@ class LevelFeature(RenderFeature):
             # importada siempre trae al menos una. Llegar aquí con cero significa
             # que quien construye pasó un `MeshAsset` armado a mano.
             raise ValueError("el MeshAsset no trae submallas: no hay rangos que dibujar")
+
+        # **Ninguna submalla puede quedarse sin slot en silencio.** Pintarla con
+        # el material 0 —lo que pasaba antes— produce una superficie con el
+        # material de al lado, que se lee como fallo del asset. Si el `.glb`
+        # trae primitivas sin material, quien construye tiene que decir con qué
+        # se pintan: el material por defecto de glTF es blanco, y este objeto no
+        # puede registrarlo porque la tabla no es suya.
+        if self._default_slot < 0:
+            sin_resolver = [
+                i for i in range(len(self._submeshes)) if self.slot_of(i) == SIN_MATERIAL
+            ]
+            if sin_resolver:
+                raise ValueError(
+                    f"las submallas {sin_resolver} no declaran material y no se dio "
+                    f"`default_slot`. glTF dice que su material es blanco (1,1,1,1); "
+                    f"registra uno en la MaterialTable y pásalo, o el nivel saldría "
+                    f"pintado con el material 0 sin que nada lo diga"
+                )
         self._pipeline = None
         self._bind = None
         self._layout = None
@@ -236,10 +262,15 @@ class LevelFeature(RenderFeature):
         return len(self._mesh.indices) // 3
 
     def slot_of(self, submesh: int) -> int:
-        """El slot de material de una submalla. Observable, no comentario."""
+        """El slot de material de una submalla. Observable, no comentario.
+
+        Si la submalla no resuelve a un slot devuelve `SIN_MATERIAL`, y quien
+        construye la feature ya se encontró el error: `__init__` no deja pasar
+        una submalla sin resolver salvo que le hayan dicho con qué pintarla.
+        """
         material = self._submeshes[submesh][2]
         if material < 0 or material >= len(self._slots) or self._slots[material] < 0:
-            return SLOT_POR_DEFECTO
+            return self._default_slot
         return self._slots[material]
 
     def set_camera(self, view_proj) -> None:
@@ -342,15 +373,31 @@ class LevelFeature(RenderFeature):
         self._materials_generation = materiales.generation
 
     def extract(self, frame) -> int:
-        """**Solo el uniforme.** Los streams por instancia se escribieron en `build`.
+        """El uniforme y **la tabla de materiales**. La geometría, nunca.
 
-        Devolver los bytes es lo que hace falsable la afirmación de arriba: si
-        algún día esto empieza a subir la geometría por frame, el número lo dice
-        antes de que lo diga el reloj.
+        `self._materials.sync()` estaba sin llamar, y el nivel salía **negro**:
+        tres draws emitidos, cero excepciones, cero logs, todos los píxeles a
+        `(0,0,0)`. Sin sincronizar, el buffer PBR nunca se escribe, la GPU lo lee
+        a ceros y `base * material_pbr[...]` da cero.
+
+        Peor que el fallo: **los tres consumidores lo llamaban a mano** —el slice
+        y los dos bancos—, así que los criterios pasaban en verde porque el banco
+        hacía el paso de montaje que le tocaba al motor. Es el defecto del
+        observable que escribe el banco, aplicado al montaje.
+
+        Y va **aquí**, no antes de `begin_frame`, porque el presupuesto de subida
+        troceada de `MaterialTable` está pensado por frame: llamarlo fuera deja
+        `MAX_UPLOAD_BYTES_PER_FRAME` sin gobernar nada.
+
+        Los streams por instancia siguen escribiéndose solo en `build`. Devolver
+        los bytes es lo que hace falsable esa afirmación: si algún día esto
+        empieza a subir la geometría por frame, el número lo dice antes que el
+        reloj. En régimen permanente `sync()` devuelve 0 y esto son los 80 B del
+        uniforme.
         """
         self._camera[16:19] = np.asarray(self.light, dtype=np.float32)
         self._gfx.write_buffer(self._ub, self._camera)
-        self.uploaded_bytes = int(self._camera.nbytes)
+        self.uploaded_bytes = int(self._camera.nbytes) + int(self._materials.sync())
         return self.uploaded_bytes
 
     def draw_geometry(self, render_pass) -> int:
@@ -387,4 +434,4 @@ class LevelFeature(RenderFeature):
         self._geometry = None
 
 
-__all__ = ["SLOT_PBR_TABLE", "SLOT_POR_DEFECTO", "LevelFeature"]
+__all__ = ["SIN_MATERIAL", "SLOT_PBR_TABLE", "LevelFeature"]

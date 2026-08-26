@@ -581,3 +581,45 @@ def escena_bandas(colores=COLORES_R2) -> bytes:
         "accessors": blob.accessors,
     }
     return empaquetar(gltf, blob.datos)
+
+
+def escena_con_materiales_compartidos() -> bytes:
+    """Cuatro primitivas y tres materiales, **compartiendo los accessors**.
+
+    Es la forma que exporta cualquier herramienta real —y la que `export_glb`
+    produce— y **la que `escena_con_materiales` NO tiene**: allí cada primitiva
+    lleva sus propios accessors, así que la caché de bloque de vértices del
+    importador no acierta ni una vez.
+
+    Eso no es un detalle. La revisión adversarial sembró el bug clásico de esa
+    caché —que la rama de acierto se lleve el material de la primitiva cacheada—
+    y salió **el nivel entero pintado del material del suelo, el 16,02 % de los
+    píxeles**, con los 1.868 tests del repositorio en verde. El defecto vive
+    exactamente en el camino que carga el juego y en ninguno que el criterio
+    ejerciera.
+
+    Se construye con `export_glb` a propósito: replicar a mano el reparto de
+    accessors sería inventarse una forma en vez de usar la que el motor emite.
+    """
+    import numpy as np
+
+    from engine.assets import GltfMaterial, MeshAsset, export_glb
+
+    quads = 4
+    vertices = np.zeros((quads * 4, 8), dtype=np.float32)
+    indices = np.zeros(quads * 6, dtype=np.uint32)
+    submallas = []
+    materiales_por_quad = (0, 1, 1, 2)  # la 1 y la 2 COMPARTEN material
+    for k, material in enumerate(materiales_por_quad):
+        pos, nrm, idx = _quad_horizontal(2.0)
+        vertices[k * 4 : (k + 1) * 4, 0:3] = pos + np.array([k * 3.0, 0.0, 0.0], np.float32)
+        vertices[k * 4 : (k + 1) * 4, 3:6] = nrm
+        indices[k * 6 : (k + 1) * 6] = idx + k * 4
+        submallas.append((k * 6, 6, material))
+
+    malla = MeshAsset(vertices=vertices, indices=indices, submeshes=tuple(submallas))
+    materiales = tuple(
+        GltfMaterial(name=f"m{i}", base_color=c, metallic=0.0, roughness=1.0)
+        for i, c in enumerate(COLORES_R2)
+    )
+    return export_glb(malla, materials=materiales, name="compartiendo-accessors")

@@ -183,3 +183,45 @@ def geometria_en_mundo(data: bytes) -> dict:
         "triangulos": np.concatenate(triangulos),
         "instancias": detalle,
     }
+
+
+def materiales_por_primitiva(gltf: dict) -> list[int]:
+    """El material de cada primitiva, **leído del JSON**, en orden de aplanado.
+
+    Es lo que `R2` no tenía. Sus tres brazos sacaban el reparto y la referencia
+    del mismo `mesh.submeshes`, así que se reducían a «`slots` es inyectiva» —una
+    propiedad de `register_gltf_materials` a solas— y ninguna línea leía
+    `primitive["material"]` del fichero. La revisión adversarial intercambió dos
+    materiales dentro del importador y el banco salió **verde, 37 de 37**.
+
+    El orden replica el del aplanado: una entrada por (instancia × primitiva),
+    con el mismo respaldo cuando el `.glb` no trae `scenes`.
+    """
+    mallas = gltf.get("meshes", [])
+    if gltf.get("scenes"):
+        trabajo = [inst["mesh"] for inst in instancias(gltf)]
+    else:
+        trabajo = list(range(len(mallas)))
+
+    salida: list[int] = []
+    for indice in trabajo:
+        for prim in mallas[indice].get("primitives", ()):
+            if prim.get("mode", 4) != 4:
+                continue  # el importador descarta lo que no son triángulos
+            salida.append(int(prim.get("material", -1)))
+    return salida
+
+
+def colores_de_materiales(gltf: dict) -> list[tuple]:
+    """El `baseColorFactor` de cada material, **del JSON**, con su valor por defecto.
+
+    glTF 2.0 dice que un material sin `baseColorFactor` es blanco. Escrito aquí
+    a mano y no importado de `engine.assets`: si la referencia usara el mismo
+    lector que lo juzgado, los dos se equivocarían igual.
+    """
+    salida: list[tuple] = []
+    for material in gltf.get("materials", ()):
+        pbr = material.get("pbrMetallicRoughness", {})
+        factor = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
+        salida.append(tuple(float(v) for v in factor))
+    return salida

@@ -519,7 +519,21 @@ def import_glb(data: bytes) -> MeshAsset:
     _warn_unsupported(gltf)
 
     instances = scene_instances(gltf)
-    if instances:
+    # **La decisión es «¿hay grafo?», no «¿hay instancias?».**
+    #
+    # Decidir con `if instances:` confundía dos cosas distintas: un `.glb` SIN
+    # `scenes` —el respaldo legítimo de `cubo.glb` y `piramide.glb`— y un `.glb`
+    # CON escena que no emite ninguna instancia. En el segundo caso caía al
+    # respaldo y cargaba **la biblioteca de mallas entera, en espacio local y con
+    # las huérfanas dentro**: exactamente la geometría fantasma que este bloque
+    # existe para impedir, entrando por la puerta de al lado.
+    #
+    # Lo encontró un fuzz diferencial de 300 escenas contra la referencia: 2
+    # divergencias, las dos por esto. Y el caso realista no es raro — un `.glb`
+    # cuya escena raíz solo cuelga luces y cámaras y tiene las mallas fuera del
+    # grafo cae aquí.
+    tiene_grafo = bool(gltf.get("scenes"))
+    if tiene_grafo:
         trabajo = [(mesh_index, world) for _node, mesh_index, world in instances]
         usadas = {m for _n, m, _w in instances}
         huerfanas = len(meshes) - len(usadas)
@@ -527,6 +541,15 @@ def import_glb(data: bytes) -> MeshAsset:
             # Recorrer `meshes` metía las no referenciadas como geometría
             # fantasma: colisión contra algo que la escena no contiene.
             _log.info("%d malla(s) del glb no las referencia ningún nodo: fuera", huerfanas)
+        if not instances:
+            # Una escena sin geometría es válida y no es un error, pero saldría
+            # un `AssetError` genérico más abajo. Se dice qué pasó.
+            _log.warning(
+                "la escena %d del glb no referencia ninguna malla: %d malla(s) del "
+                "fichero quedan fuera porque el grafo no las cuelga",
+                gltf.get("scene", 0),
+                len(meshes),
+            )
     else:
         trabajo = [(i, None) for i in range(len(meshes))]
 

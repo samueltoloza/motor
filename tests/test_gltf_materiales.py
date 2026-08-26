@@ -22,12 +22,27 @@ import pytest
 
 from engine.assets.gltf import import_glb, import_materials, parse_glb
 from engine.render.materials import register_gltf_materials
-from glb_escenas import COLORES_R2, escena_con_materiales
+from glb_escenas import (
+    COLORES_R2,
+    escena_con_materiales,
+    escena_con_materiales_compartidos,
+)
+from gltf_oraculo import colores_de_materiales, leer_glb, materiales_por_primitiva
 
 #: La tolerancia que el diseño fija: **1/255**. Es el escalón de un canal de 8
 #: bits, o sea el error por debajo del cual dos colores no se pueden distinguir
 #: en un framebuffer RGBA8 aunque el buffer los guarde en float32.
 TOLERANCIA_COLOR = 1.0 / 255.0
+
+#: Los dos regímenes del asset. **El segundo no existía**, y es el del nivel
+#: real: `escena_con_materiales` le da a cada primitiva sus propios accessors,
+#: así que la caché de bloque del importador **no acierta ni una vez**. La
+#: revisión adversarial sembró el bug clásico de esa caché —que la rama de
+#: acierto se lleve el material de la primitiva cacheada— y salió el nivel entero
+#: pintado del material del suelo, el **16,02 % de los píxeles**, con los 1.868
+#: tests del repositorio en verde. El defecto vivía exactamente en el camino que
+#: carga el juego y en ninguno que el criterio ejerciera.
+ASSETS = ("accessors propios", "accessors compartidos")
 
 
 class _TablaFalsa:
@@ -88,10 +103,21 @@ def _reparto(mesh, materiales, cual: str = "sano"):
     return [slots[m] for _f, _c, m in mesh.submeshes], tabla.colores
 
 
-def _evaluar(por_submalla, mesh, colores, esperados) -> dict:
-    """Las tres condiciones de `R2`, como números."""
-    materiales = [m for _f, _c, m in mesh.submeshes]
+def _evaluar(por_submalla, materiales, colores, esperados) -> dict:
+    """Las tres condiciones de `R2`, como números.
 
+    `materiales` y `esperados` vienen **del oráculo**, no de `mesh.submeshes` ni
+    de `import_materials`. La primera versión los sacaba del importador, y con
+    eso los tres brazos eran una identidad: el reparto y la referencia salían del
+    mismo array, así que (a) y (b) se reducían a «`slots` es inyectiva» —una
+    propiedad de `register_gltf_materials` a solas— y (c) comparaba
+    `colores[slots[m]]` contra `esperados[m]` **con el mismo `m`**.
+
+    La revisión adversarial lo demostró intercambiando dos materiales dentro de
+    `import_glb`: el banco salió **verde, 37 de 37**, con la pared pintada de
+    techo y el techo de pared. Ninguna línea leía `primitive["material"]` del
+    JSON, que es lo único que este criterio dice comprobar.
+    """
     comparten_sin_deber = 0  # (a) materiales distintos, mismo slot
     separados_sin_deber = 0  # (b) mismo material, slots distintos
     for i in range(len(materiales)):
@@ -128,16 +154,30 @@ def _suspende(v: dict) -> bool:
 class TestR2Materiales:
     """Sin hardware: el reparto de slots y el color leído por slot."""
 
-    def _monta(self):
-        data = escena_con_materiales()
+    def _monta(self, asset: str = "accessors propios"):
+        data = (
+            escena_con_materiales()
+            if asset == "accessors propios"
+            else escena_con_materiales_compartidos()
+        )
         gltf, _ = parse_glb(data)
-        return import_glb(data), import_materials(gltf), data
+        # La REFERENCIA sale del oraculo, que lee el JSON con `struct` y
+        # `json.loads` y no importa nada de `engine.assets`.
+        crudo, _bin = leer_glb(data)
+        return {
+            "mesh": import_glb(data),
+            "materiales": import_materials(gltf),
+            "ref": materiales_por_primitiva(crudo),
+            "esperados": colores_de_materiales(crudo),
+            "datos": data,
+        }
 
-    def test_cada_submalla_lleva_el_material_que_dice_el_asset(self) -> None:
-        mesh, materiales, _ = self._monta()
-        esperados = [m.base_color for m in materiales]
+    @pytest.mark.parametrize("asset", ASSETS)
+    def test_cada_submalla_lleva_el_material_que_dice_el_asset(self, asset) -> None:
+        m = self._monta(asset)
+        mesh, materiales = m["mesh"], m["materiales"]
         por_submalla, colores = _reparto(mesh, materiales)
-        v = _evaluar(por_submalla, mesh, colores, esperados)
+        v = _evaluar(por_submalla, m["ref"], colores, m["esperados"])
 
         print(
             f"{chr(10)}R2 · submallas {len(mesh.submeshes)} · materiales del JSON "
@@ -152,12 +192,13 @@ class TestR2Materiales:
         )
         assert v["slots_distintos"] > 1, "un solo slot: el asset no ejerce la dirección (a)"
 
+    @pytest.mark.parametrize("asset", ASSETS)
     @pytest.mark.parametrize("cual", ["todo_al_slot_0", "mapeo_identidad", "color_ignorado"])
-    def test_cada_sabotaje_separa(self, cual) -> None:
-        mesh, materiales, _ = self._monta()
-        esperados = [m.base_color for m in materiales]
+    def test_cada_sabotaje_separa(self, cual, asset) -> None:
+        m = self._monta(asset)
+        mesh, materiales = m["mesh"], m["materiales"]
         por_submalla, colores = _reparto(mesh, materiales, cual)
-        v = _evaluar(por_submalla, mesh, colores, esperados)
+        v = _evaluar(por_submalla, m["ref"], colores, m["esperados"])
 
         print(
             f"{chr(10)}R2 sabotaje «{cual}»: comparten sin deber "
@@ -173,10 +214,10 @@ class TestR2Materiales:
         slot»—, el mapeo identidad **no separa**: reparte un slot por submalla y
         por construcción ningún par comparte nada.
         """
-        mesh, materiales, _ = self._monta()
-        esperados = [m.base_color for m in materiales]
+        m = self._monta()
+        mesh, materiales = m["mesh"], m["materiales"]
         por_submalla, colores = _reparto(mesh, materiales, "mapeo_identidad")
-        v = _evaluar(por_submalla, mesh, colores, esperados)
+        v = _evaluar(por_submalla, m["ref"], colores, m["esperados"])
         print(
             f"{chr(10)}R2 · identidad con (a) sola: comparten sin deber "
             f"{v['comparten_sin_deber']} (no separa) · con (b): separados sin deber "
@@ -192,7 +233,8 @@ class TestR2Materiales:
         el material que ninguna primitiva referencia — y en un `.glb` de artista
         esos son la mayoría.
         """
-        mesh, materiales, _ = self._monta()
+        m = self._monta()
+        mesh, materiales = m["mesh"], m["materiales"]
         assert len(materiales) == 4
         assert mesh.materials_used == (0, 1, 2)
 

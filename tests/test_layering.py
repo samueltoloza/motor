@@ -4,6 +4,7 @@ La regla «ningún tipo de wgpu/glfw escapa de L0» y «L1 no importa L0» se
 verifica con imports en subproceso limpio: es un contrato, no una convención.
 """
 
+import ast
 import pathlib
 import re
 import subprocess
@@ -446,19 +447,73 @@ def _paquetes_de_engine(raiz: pathlib.Path) -> set[str]:
     return {p.parent.name for p in raiz.glob("*/__init__.py")}
 
 
-def _paquetes_comprobados(fuente: str) -> set[str]:
-    """Qué paquetes ejercita esta batería, **leído de sus propias comprobaciones**.
+def _literales(nodo) -> set[str]:
+    """Todas las cadenas literales que cuelgan de un nodo del AST."""
+    return {
+        n.value for n in ast.walk(nodo) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+    }
 
-    Se parsea el fichero en vez de mantener una lista al lado: una lista es un
-    segundo sitio que se puede separar del primero, y separarse en silencio es
-    exactamente lo que el meta-guardián existe para impedir.
+
+def _paquetes_comprobados(fuente: str, existentes: set[str]) -> set[str]:
+    """Qué paquetes ejercita esta batería, **leído de sus TESTS**.
+
+    La primera versión parseaba las constantes `_CHECK_*` con una expresión
+    regular y añadía a mano `_L2_LIMPIOS` y `("render", "picking")`. La revisión
+    adversarial demostró que eso no era un guardián: borró
+    `test_platform_no_depende_de_la_rhi` **dejando `_CHECK_PLATFORM` intacta**, y
+    recortó el `parametrize` de `["render", "picking"]` a `["render"]` dejando el
+    literal puesto. Dos fronteras desaparecidas, 27 tests verdes y el
+    meta-guardián diciendo «0 sin cubrir».
+
+    El defecto era justo el que el docstring anterior decía evitar: seguía
+    habiendo un segundo sitio que se podía separar del primero — la constante
+    frente al test, en vez de la lista frente al test.
+
+    Ahora un paquete cuenta como cubierto solo si alguna función `test_*` lo
+    alcanza: por una constante `_CHECK_*` que referencia, por un literal de su
+    `parametrize`, o por una constante de módulo que nombre. **Una constante que
+    ningún test usa no cubre nada**, que es exactamente lo que significa.
     """
+    arbol = ast.parse(fuente)
+
+    # Constantes de módulo: nombre -> las cadenas que contiene.
+    constantes: dict[str, set[str]] = {}
+    for nodo in arbol.body:
+        if isinstance(nodo, ast.Assign) and len(nodo.targets) == 1:
+            destino = nodo.targets[0]
+            if isinstance(destino, ast.Name):
+                constantes[destino.id] = _literales(nodo.value)
+
     vistos: set[str] = set()
-    for bloque in re.finditer(r"_CHECK_\w+ = \((.*?)\)\n", fuente, re.S):
-        vistos.update(re.findall(r"import engine\.(\w+)", bloque.group(1)))
-    # Los que se generan desde una plantilla o una tupla no aparecen literales.
-    vistos.update(_L2_LIMPIOS)
-    vistos.update(("render", "picking"))
+    for nodo in ast.walk(arbol):
+        if not (isinstance(nodo, ast.FunctionDef) and nodo.name.startswith("test_")):
+            continue
+        # **Las constantes que el test nombra**, en el cuerpo o en un decorador.
+        # De ahí sale el `import engine.X` de las comprobaciones.
+        codigo: set[str] = set()
+        for rama in (nodo, *nodo.decorator_list):
+            for referencia in ast.walk(rama):
+                if isinstance(referencia, ast.Name) and referencia.id in constantes:
+                    codigo |= constantes[referencia.id]
+        vistos |= set(re.findall(r"import engine\.(\w+)", " ".join(codigo)))
+
+        # **Nombres de paquete sueltos: SOLO de los decoradores.** Las
+        # comprobaciones que arman el `import` con una plantilla no dejan el
+        # nombre literal, y ahí el paquete viene del `parametrize`.
+        #
+        # Del CUERPO no se cogen, y la primera versión sí lo hacía: recogía las
+        # cadenas de todo el nodo, docstring incluido, así que un paquete
+        # **nombrado de pasada en la prosa** de un test contaba como cubierto.
+        # Lo destapó intentar sembrar el sabotaje de borrar una comprobación:
+        # `platform` seguía «cubierto» porque el docstring del meta-guardián
+        # enumera los diez paquetes que un día no lo estuvieron.
+        de_decoradores: set[str] = set()
+        for decorador in nodo.decorator_list:
+            de_decoradores |= _literales(decorador)
+            for referencia in ast.walk(decorador):
+                if isinstance(referencia, ast.Name) and referencia.id in constantes:
+                    de_decoradores |= constantes[referencia.id]
+        vistos |= de_decoradores & existentes
     return vistos
 
 
@@ -495,7 +550,8 @@ class TestR8MetaGuardian:
         """
         raiz = pathlib.Path(__file__).resolve().parent.parent / "src" / "engine"
         fuente = pathlib.Path(__file__).read_text(encoding="utf-8")
-        sin_comprobar = _paquetes_de_engine(raiz) - _paquetes_comprobados(fuente)
+        existentes = _paquetes_de_engine(raiz)
+        sin_comprobar = existentes - _paquetes_comprobados(fuente, existentes)
         sin_comprobar -= set(EXENTOS_DE_CAPAS)
         assert not sin_comprobar, (
             f"{sorted(sin_comprobar)} no tienen comprobación de capas. Añade una, o "
@@ -516,7 +572,10 @@ class TestR8MetaGuardian:
             (falso / paquete / "__init__.py").write_text("")
 
         fuente = pathlib.Path(__file__).read_text(encoding="utf-8")
-        sin_comprobar = _paquetes_de_engine(falso) - _paquetes_comprobados(fuente)
+        reales = _paquetes_de_engine(
+            pathlib.Path(__file__).resolve().parent.parent / "src" / "engine"
+        )
+        sin_comprobar = _paquetes_de_engine(falso) - _paquetes_comprobados(fuente, reales)
         sin_comprobar -= set(EXENTOS_DE_CAPAS)
         print(
             f"{chr(10)}R8 sabotaje · con un paquete nuevo la batería señala: "
@@ -534,3 +593,74 @@ class TestR8MetaGuardian:
         assert not muertos, f"EXENTOS_DE_CAPAS exime paquetes que no existen: {sorted(muertos)}"
         for paquete, razon in EXENTOS_DE_CAPAS.items():
             assert len(razon) > 40, f"la exención de {paquete} no explica nada: {razon!r}"
+
+    def test_sabotaje_retirar_una_comprobacion_pone_la_bateria_ROJA(self) -> None:
+        """La **segunda dirección** del sabotaje, y la que faltaba.
+
+        El sabotaje original solo probaba «llega un paquete nuevo». La revisión
+        adversarial atacó por el otro lado —retirar una comprobación de las que
+        ya hay— y el meta-guardián no se enteró: borró
+        `test_platform_no_depende_de_la_rhi` dejando `_CHECK_PLATFORM` intacta y
+        recortó un `parametrize`, y quedaron **dos fronteras muertas con 27 tests
+        verdes y «0 sin cubrir»**.
+
+        Aquí se retira cada test de capas, uno a uno y con sus decoradores, y se
+        exige que el guardián destape justo los paquetes que ese test cubría.
+        Cortar sin los decoradores no vale: el `parametrize` huérfano se pega al
+        método siguiente y sus literales siguen llegando a un test — me pasó al
+        montar esta comprobación y por eso está escrito.
+        """
+        fuente = pathlib.Path(__file__).read_text(encoding="utf-8")
+        existentes = _paquetes_de_engine(
+            pathlib.Path(__file__).resolve().parent.parent / "src" / "engine"
+        )
+
+        def sin_el_test(nombre: str) -> str:
+            lineas = fuente.splitlines(keepends=True)
+            ini = next(i for i, ln in enumerate(lineas) if ln.lstrip().startswith(f"def {nombre}"))
+            while ini > 0 and lineas[ini - 1].lstrip().startswith("@"):
+                ini -= 1
+            sangria = len(lineas[ini]) - len(lineas[ini].lstrip())
+            fin = ini + 1
+            while fin < len(lineas):
+                ln = lineas[fin]
+                if ln.strip() and (len(ln) - len(ln.lstrip())) <= sangria:
+                    break
+                fin += 1
+            return "".join(lineas[:ini] + lineas[fin:])
+
+        esperado = {
+            "test_platform_no_depende_de_la_rhi": {"platform"},
+            "test_l3_no_tira_hacia_arriba": {"render", "picking"},
+            "test_l2_no_toca_ni_l0_ni_l3": set(_L2_LIMPIOS),
+            "test_compute_no_sube_a_l3": {"compute"},
+        }
+        for nombre, paquetes in esperado.items():
+            recortado = sin_el_test(nombre)
+            assert len(recortado) < len(fuente), f"no se llegó a borrar {nombre}"
+            destapados = (
+                existentes - _paquetes_comprobados(recortado, existentes) - set(EXENTOS_DE_CAPAS)
+            )
+            print(f"{chr(10)}R8 sabotaje · sin {nombre}: destapa {sorted(destapados)}")
+            assert destapados == paquetes, (
+                f"retirar {nombre} tenía que destapar {sorted(paquetes)} y destapó "
+                f"{sorted(destapados)}: el meta-guardián no mira los tests"
+            )
+
+    def test_un_paquete_nombrado_de_pasada_NO_cuenta_como_cubierto(self) -> None:
+        """Y el guardián tampoco puede cazarse a sí mismo con prosa.
+
+        La primera versión de `_paquetes_comprobados` recogía las cadenas de todo
+        el nodo del test, **docstring incluido**, así que un paquete nombrado en
+        un comentario contaba como cubierto. Lo destapó intentar sembrar el
+        sabotaje de arriba: `platform` seguía «cubierto» después de borrar su
+        test, porque el docstring del meta-guardián enumera los diez paquetes que
+        un día no lo estuvieron.
+        """
+        falso = (
+            "import pytest\n"
+            "def test_algo():\n"
+            '    """Este test habla de platform, de render y de assets."""\n'
+            "    assert True\n"
+        )
+        assert _paquetes_comprobados(falso, {"platform", "render", "assets"}) == set()

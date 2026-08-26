@@ -389,19 +389,45 @@ class WgpuRenderPass(RenderPass):
         base_vertex: int = 0,
         first_instance: int = 0,
     ) -> None:
-        # **La validación no cuesta en el camino de siempre.** Este método es hot
-        # path —128 submallas son 128 llamadas por pasada de geometría, y hay
-        # cinco pasadas con las cascadas— así que comprobar el rango solo se paga
-        # cuando alguien usa los parámetros nuevos. Con los tres a cero, esto es
-        # un `or` de tres enteros.
-        if first_index or first_instance:
-            self._validar_rango(index_count, first_index, first_instance)
+        # **La validación solo se paga usando los parámetros nuevos.** Este
+        # método es hot path: 128 submallas son 128 llamadas por pasada.
+        #
+        # `base_vertex` **sí entra en la condición**, y antes no: el comentario
+        # decía «con los tres a cero» y el `or` miraba dos. Un draw con solo
+        # `base_vertex` se saltaba la validación entera.
+        #
+        # Honestidad sobre el coste: el nivel usa estos parámetros en **todos**
+        # sus draws, así que nunca está en el camino barato. Medido por la
+        # revisión: 89–242 ns por draw, o sea 11–31 µs con 128 submallas.
+        if first_index or first_instance or base_vertex:
+            self._validar_rango(index_count, instances, first_index, first_instance)
         self._native.draw_indexed(index_count, instances, first_index, base_vertex, first_instance)
         self._frame.calls += 1
         self._frame.draws += 1
         self._frame.instances += instances
 
-    def _validar_rango(self, index_count: int, first_index: int, first_instance: int) -> None:
+    def _validar_rango(
+        self, index_count: int, instances: int, first_index: int, first_instance: int
+    ) -> None:
+        """Lo que se puede comprobar aquí, y **`base_vertex` no está**.
+
+        La revisión adversarial midió que `base_vertex` es el único de los cinco
+        que ni esta capa ni el driver validan, y el único que produce imagen
+        falsa sin lanzar: con un buffer de 12 vértices, `base_vertex=4` dibuja
+        otra banda y `base_vertex=1000` no dibuja nada, las dos con éxito.
+
+        No se valida aquí porque **no se puede**: acotarlo exige el stride del
+        layout de vértices, y `WgpuPipeline` solo guarda los layouts de enlace.
+        Los índices se leen en GPU, así que tampoco hay forma de saber el índice
+        máximo del rango sin traerse el buffer de vuelta. Queda declarado como
+        responsabilidad del llamante, que es lo que WebGPU también hace.
+        """
+        if index_count < 0 or instances < 0:
+            raise RhiValidationError(
+                f"draw_indexed: index_count={index_count} e instances={instances} no pueden "
+                f"ser negativos; con un negativo la comprobación de rango es vacua y el "
+                f"error acaba saliendo de ctypes sin nombrar el parámetro"
+            )
         if first_index < 0 or first_instance < 0:
             raise RhiValidationError(
                 f"draw_indexed: first_index={first_index} y first_instance={first_instance} "
@@ -409,13 +435,18 @@ class WgpuRenderPass(RenderPass):
             )
         if self._ib_count is None:
             raise RhiValidationError(
-                "draw_indexed con first_index sin haber ligado un índice: set_index_buffer va antes"
+                "draw_indexed con un rango sin haber ligado un índice: set_index_buffer va antes"
             )
         if first_index + index_count > self._ib_count:
+            # **El mensaje decía que fuera del buffer «no falla nada», y es
+            # falso**: `wgpu-core` valida `firstIndex + indexCount` en
+            # `finish()` y tira el command buffer entero. Medido — «Index 19
+            # extends beyond limit 18». Esta guarda no evita un fallo mudo:
+            # evita perder el frame y da el mensaje antes y con nombres.
             raise RhiValidationError(
                 f"draw_indexed: el rango [{first_index}, {first_index + index_count}) se sale "
-                f"de un índice de {self._ib_count} elementos. Fuera del buffer se dibujan "
-                f"primitivas con lo que haya detrás, sin que nada falle"
+                f"de un índice de {self._ib_count} elementos. El driver lo caza en finish() y "
+                f"descarta el frame entero; aquí se dice antes y con el número"
             )
 
     def draw_indirect(self, buffer: WgpuBuffer, *, offset: int = 0) -> None:
@@ -1545,6 +1576,19 @@ class WgpuGraphicsContext(GraphicsContext):
             {"offset": 0, "bytes_per_row": texture.format.row_bytes(texture.width)},
             (texture.width, texture.height, 1),
         )
+        # **Suma a `readback_bytes`, que es el estadístico del criterio C15.**
+        #
+        # No sumaba, y el contador vivía solo en `read_buffer` con un docstring
+        # que se declaraba «el único sitio por el que sale un buffer hacia la
+        # CPU». Literalmente cierto —dice *buffer*— y funcionalmente engañoso:
+        # medido, 16.384 B de profundidad leídos y el contador sin moverse.
+        #
+        # Importa por la enmienda de esta misma fase: leer la profundidad acaba
+        # de volverse barato de escribir —`R3` lo hace— y C15 exige
+        # `readback_bytes == 0` durante 60 frames. Una regresión que leyera la
+        # profundidad por frame dejaba C15 en verde. Es el mismo agujero que
+        # motivó mover el contador a `read_buffer`, un nivel más arriba.
+        self.readback_bytes += len(data)
         return memoryview(data)
 
     def read_buffer(self, buffer, *, offset: int = 0, size: int | None = None) -> memoryview:
@@ -1629,6 +1673,10 @@ class WgpuGraphicsContext(GraphicsContext):
             {"offset": 0, "bytes_per_row": aligned_width * bpp},
             (aligned_width, height, 1),
         )
+        # Igual que en `read_texture`: por aquí salen bytes hacia la CPU y C15
+        # los tiene que ver. Se cuenta lo LEIDO, no lo devuelto: el recorte de
+        # abajo tira parte, pero el trafico ya se pago.
+        self.readback_bytes += len(data)
         dx = x - x0
         if dx == 0 and aligned_width == width:
             return memoryview(data)

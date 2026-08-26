@@ -550,3 +550,79 @@ class TestR4Camara:
             f"proyectables {proyectados}"
         )
         assert detras == FRAMES, f"solo {detras} frames detrás: el sabotaje no separa"
+
+
+#: Desviación admitida entre `camara.forward` y la dirección que se deduce de
+#: `eye` y `target`. **Este brazo faltaba, y su ausencia dejaba pasar 15°.**
+#:
+#: El subsistema 73 publica `forward` con este argumento escrito en el commit:
+#: «dos formas de armar la misma matriz en el mismo módulo acaban divergiendo».
+#: Y luego ningún brazo comprobaba que no divergieran. La revisión adversarial
+#: giró `forward` 15° en el motor y `R4` salió **16 de 16 en verde**, incluidos
+#: sus tres sabotajes: (d) calcula el azimut desde `eye − target` a propósito, así
+#: que es estructuralmente ciego a un defecto en `forward`, y la caja de (a) son
+#: 320 px sobre un sano de 224. El umbral real medido era ~17° de yaw y ~7° de
+#: pitch.
+#:
+#: 1e-3 rad son 0,057°: por encima del ruido de float32 —la reconstrucción cuesta
+#: 0,02° a escala de nivel— y **×260 por debajo** de los 15° que se colaban.
+DESVIACION_FORWARD_RAD = 1e-3
+
+
+def _desviacion_forward(*, girar_grados: float = 0.0) -> float:
+    """Peor ángulo entre `forward` y `normalizar(target − eye)`, en radianes.
+
+    `girar_grados` es el sabotaje: gira `forward` alrededor de Y después de cada
+    `update`, que es lo que la revisión sembró en el motor. Aquí se hace desde
+    fuera para que el banco pueda demostrar que separa sin tocar `src/`.
+    """
+    grid = _nivel_del_slice()
+    camara = FollowCamera()
+    objetivo, yaw, pitch = _recorrido(0)
+    camara.reset(objetivo)
+    giro = math.radians(girar_grados)
+    peor = 0.0
+    for frame in range(1, FRAMES + 1):
+        objetivo, yaw, pitch = _recorrido(frame)
+        camara.update(objetivo, yaw, pitch, dt=DT, grid=grid)
+        f = camara.forward.astype(np.float64)
+        if giro:
+            c, s = math.cos(giro), math.sin(giro)
+            f = np.array([c * f[0] + s * f[2], f[1], -s * f[0] + c * f[2]])
+        # La dirección que se deduce de lo OTRO que la cámara publica.
+        d = camara.target.astype(np.float64) - camara.eye.astype(np.float64)
+        n = float(np.linalg.norm(d))
+        if n == 0.0:
+            return math.pi
+        coseno = float(np.dot(f / np.linalg.norm(f), d / n))
+        peor = max(peor, math.acos(max(-1.0, min(1.0, coseno))))
+    return peor
+
+
+class TestR4Forward:
+    """`R4` (e): lo que la cámara publica por dos vías tiene que coincidir."""
+
+    def test_forward_coincide_con_eye_y_target(self) -> None:
+        peor = _desviacion_forward()
+        print(
+            f"{chr(10)}R4 (e) · desviación de `forward` contra `target − eye`: "
+            f"{peor:.3e} rad ({math.degrees(peor):.5f}°), puerta "
+            f"{DESVIACION_FORWARD_RAD:.0e}"
+        )
+        assert peor <= DESVIACION_FORWARD_RAD
+
+    @pytest.mark.parametrize("grados", [1.0, 5.0, 15.0])
+    def test_sabotaje_forward_girado(self, grados) -> None:
+        """El sabotaje que ningún brazo cazaba, ejecutado a tres amplitudes.
+
+        1° está muy por debajo de los 15° que la revisión midió como tolerados,
+        y por debajo incluso de los ~7° de pitch: si el brazo solo cazara el
+        caso grande seguiría siendo un colador.
+        """
+        peor = _desviacion_forward(girar_grados=grados)
+        print(
+            f"{chr(10)}R4 sabotaje «forward girado {grados:g}°»: "
+            f"{math.degrees(peor):.4f}° contra una puerta de "
+            f"{math.degrees(DESVIACION_FORWARD_RAD):.4f}°"
+        )
+        assert peor > DESVIACION_FORWARD_RAD, f"girar {grados}° no separó"

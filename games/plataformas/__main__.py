@@ -262,7 +262,9 @@ class _Pintor:
             return False
         ancho, alto = self._tam
         self.feature.set_camera(follow_view_proj(camara, ancho / alto))
-        self.tabla.sync()
+        # La tabla la sincroniza `LevelFeature.extract`, dentro del frame. Aqui
+        # se llamaba a mano, y eso tapaba que la feature NO lo hacia: el nivel
+        # salia negro y los bancos pasaban porque el banco hacia el montaje.
         frame = self.gfx.begin_frame()
         if frame is None:
             # La superficie no esta lista -minimizada, redimensionando-. No es
@@ -321,8 +323,22 @@ def construir_mundo() -> dict:
     }
 
 
-def correr(frames: int, *, verbose: bool = True, dibujar: bool = False) -> dict:
-    """Ejecuta el slice y devuelve los observables de `S10`."""
+def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspector=None) -> dict:
+    """Ejecuta el slice y devuelve los observables de `S10`.
+
+    `inspector` es un gancho de una sola llamada que recibe lo que el slice
+    **acaba de cablear**: la malla, la rejilla de colisión y el pintor. Existe
+    para `R5`, y no es comodidad de test.
+
+    El brazo (c) de `R5` dice que la colisión y el render tienen que usar **el
+    mismo objeto**. La primera versión lo comprobaba construyendo el pintor
+    dentro del banco con `_Pintor(mundo["malla"], ...)`, o sea verificando que
+    `__init__` guarda su argumento. La revisión adversarial mutó este `correr()`
+    para que el render recargara el `.glb` por su cuenta —literalmente lo que (c)
+    prohíbe— y el banco salió **verde con `--hardware`**, con el producto
+    corriendo 1.200 frames y el defecto dentro. El cableado vive aquí, así que el
+    criterio tiene que mirar aquí.
+    """
     mundo_del_nivel = construir_mundo()
     malla_del_nivel = mundo_del_nivel["malla"]
     pintor = (
@@ -336,6 +352,25 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False) -> dict:
         else None
     )
     mundo_estatico = mundo_del_nivel["grid"]
+    if inspector is not None:
+        # **La malla que se reporta es la de `construir_mundo()`, no la local.**
+        #
+        # La primera versión pasaba `malla_del_nivel`, y eso volvía el brazo (c)
+        # tautológico otra vez: una mutación que reasigne esa variable antes de
+        # construir el pintor mueve las DOS puntas de la comparación a la vez.
+        # Comprobado sembrándola — el criterio salió verde con la mutación
+        # cargada y los seis tests corridos.
+        #
+        # `mundo_del_nivel["malla"]` es la que alimentó la rejilla de colisión, y
+        # un defecto en el camino de render no la puede tocar. Ésa es la punta
+        # fija contra la que (c) tiene sentido.
+        inspector(
+            {
+                "malla": mundo_del_nivel["malla"],
+                "grid": mundo_estatico,
+                "pintor": pintor,
+            }
+        )
     plataforma_grid = TriangleGrid(CollisionMesh(*build_platform()), cell_size=1.25)
     plataforma = DynamicMesh(plataforma_grid, source_id=1, transform=rigid(None, PLATAFORMA_CENTRO))
 

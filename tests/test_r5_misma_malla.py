@@ -136,27 +136,42 @@ class TestR5:
 @pytest.mark.gpu
 @pytest.mark.window
 class TestR5EnLaGpu:
-    def test_la_colision_y_el_render_comparten_el_objeto(self, mundo) -> None:
-        """(c) en su forma fuerte: **identidad**, no igualdad.
+    def test_la_colision_y_el_render_comparten_el_objeto(self) -> None:
+        """(c) en su forma fuerte: identidad, y **sobre lo que el slice cablea**.
 
-        Se construye el pintor del slice —el de verdad, no una réplica— y se
-        comprueba que la malla que recibió es el mismo objeto del que salió la
-        rejilla de colisión. Comparar contenido pasaría con dos cargas del mismo
-        fichero, que es justo lo que este brazo existe para prohibir.
+        La primera versión construía el pintor aquí, con
+        `_Pintor(mundo["malla"], ...)`. El pintor era el de verdad, sí — pero el
+        argumento lo ponía el banco, así que el brazo comprobaba que `__init__`
+        guarda lo que le pasan. El cableado real vive en `correr()`, y `R5` no
+        llamaba a `correr()` en ningún brazo.
+
+        La revisión adversarial lo demostró mutando `correr()` para que el render
+        recargara el `.glb` por su cuenta —el defecto exacto que (c) prohíbe— y
+        el banco salió **verde con `--hardware`**, con el producto dibujando
+        1.200 frames y la costura instalada.
+
+        Ahora se corre **el slice**, con ventana y pocos frames, y se mira lo que
+        él cableó. Si `correr()` vuelve a cargar el nivel por segunda vez para el
+        render, esto se pone rojo.
         """
-        from games.plataformas.__main__ import _Pintor
+        from games.plataformas.__main__ import correr
 
-        pintor = _Pintor(mundo["malla"], mundo["gltf"], mundo["binario"], mundo["materiales"])
-        try:
-            print(
-                f"{chr(10)}R5 (c) · malla del pintor is malla del mundo: "
-                f"{pintor.malla is mundo['malla']} · "
-                f"feature: {pintor.feature._mesh is mundo['malla']}"
-            )
-            assert pintor.malla is mundo["malla"]
-            assert pintor.feature._mesh is mundo["malla"], (
-                "la feature de render guardó otra malla: el render y la colisión pueden "
-                "divergir sin que nada lo diga"
-            )
-        finally:
-            pintor.cerrar()
+        cableado = {}
+        correr(frames=2, verbose=False, dibujar=True, inspector=cableado.update)
+
+        malla, grid, pintor = cableado["malla"], cableado["grid"], cableado["pintor"]
+        print(
+            f"{chr(10)}R5 (c) · sobre lo que cableó `correr()`: "
+            f"pintor.malla is malla -> {pintor.malla is malla} · "
+            f"feature._mesh is malla -> {pintor.feature._mesh is malla}"
+        )
+        assert pintor is not None, "el slice no construyó pintor con `dibujar=True`"
+        assert pintor.malla is malla, (
+            "el slice le dio al pintor una malla distinta de la que colisiona"
+        )
+        assert pintor.feature._mesh is malla, (
+            "la feature de render guardó otra malla: el render y la colisión pueden "
+            "divergir sin que nada lo diga"
+        )
+        # Y que la rejilla de colisión salió de ESA malla, no de otra lectura.
+        assert grid.mesh.count == malla.triangle_count

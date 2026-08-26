@@ -161,7 +161,6 @@ def escena(gfx):
 
     def pinta(feature_a_pintar, vista):
         feature_a_pintar.set_camera(_vista(*vista))
-        tabla.sync()
         frame = gfx.begin_frame()
         assert frame is not None
         feature_a_pintar.extract(frame)
