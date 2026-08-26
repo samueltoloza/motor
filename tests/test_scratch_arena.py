@@ -13,6 +13,7 @@ Los dos números que este banco reproduce los midió el panel:
   **0,000000 m** restaurando el scratch
 """
 
+import statistics
 import subprocess
 import sys
 import textwrap
@@ -22,6 +23,7 @@ import pytest
 
 from engine.serial import ScratchArena, ScratchArenaMismatch, block_nbytes
 from engine.serial.scratch import ModuleScratch, clear_registry, snapshot_all
+from suelo_fijo import SUELO_DE_REFERENCIA_MS, dispersion, en_suelos, muestrear
 
 
 class _Modulo:
@@ -413,8 +415,11 @@ class TestCosteDelIntercambio:
                     pass
                 with arena.bound(b):
                     pass
+            # El suelo se intercala con la medida, no se toma al final.
+            muestrear(2)
+            suelos = muestrear()
             muestras = []
-            for _ in range(200):
+            for i in range(200):
                 t0 = time.perf_counter()
                 with arena.bound(a):
                     pass
@@ -423,18 +428,39 @@ class TestCosteDelIntercambio:
                 with arena.bound(b):
                     pass
                 muestras.append((time.perf_counter() - t0) * 1000.0)
+                if i % 50 == 49:
+                    suelos.extend(muestrear(1))
+            suelos.extend(muestrear())
             p50 = float(np.median(muestras))
             tick_ms = 50.0  # el tick del servidor, 20 Hz
+            # **El umbral era `tick_ms * 0.05` = 2,5 ms, un absoluto sin
+            # denominador**, y se convirtió en la Fase 21. Lo que el criterio
+            # afirma —«el intercambio no se come el 5 % del tick»— no cambia; lo
+            # que cambia es que en una máquina el doble de lenta el intercambio
+            # costaba el doble y el umbral no se enteraba.
+            #
+            # No se afloja: es el mismo 2,5 dividido por la unidad que sigue a
+            # la máquina. El tick de 20 Hz sigue publicándose como fracción,
+            # porque es la magnitud que el criterio nombra, pero **no arbitra**.
+            umbral = round(tick_ms * 0.05 / SUELO_DE_REFERENCIA_MS, 4)
+            cociente = en_suelos(p50, suelos)
+            suelo_p50 = statistics.median(suelos)
             with capsys.disabled():
                 print(
                     f"\n45c/coste - intercambio de scratch de {bytes_bloque:,} B\n"
-                    f"  p50 {p50:.4f} ms · p99 {np.percentile(muestras, 99):.4f} · "
-                    f"max {max(muestras):.4f}\n"
-                    f"  fraccion de un tick de 20 Hz: {p50 / tick_ms:.2%}"
+                    f"  suelo intercalado: p50 {suelo_p50:.4f} ms · "
+                    f"dispersion {dispersion(suelos):.3f} · "
+                    f"deriva {suelo_p50 / SUELO_DE_REFERENCIA_MS:.3f} (diagnostico)\n"
+                    f"  p50 {cociente:.4f} suelos (umbral {umbral})\n"
+                    f"  informativo, NO arbitra: {p50:.4f} ms · p99 "
+                    f"{np.percentile(muestras, 99):.4f} · max {max(muestras):.4f} · "
+                    f"fraccion de un tick de 20 Hz {p50 / tick_ms:.2%}\n"
+                    f"  estado termico: no controlado, portatil pasivo"
                 )
-            assert p50 < tick_ms * 0.05, (
-                f"el intercambio cuesta {p50:.4f} ms, más del 5 % del tick: "
-                f"aislar los mundos costaría más que simularlos"
+            assert cociente < umbral, (
+                f"el intercambio cuesta {cociente:.4f} suelos ({p50:.4f} ms sobre "
+                f"un suelo de {suelo_p50:.4f}), más del 5 % del tick: aislar los "
+                f"mundos costaría más que simularlos"
             )
         finally:
             clear_registry()

@@ -401,3 +401,71 @@ regalado en dos puertas, por copiar mal un número—.
 
 **Queda abierto:** el punto ciego de `TestN1` sobre `tests/`. `C14` está
 arreglado; el descubridor que debería haberlo cazado sigue sin poder mirar ahí.
+
+---
+
+## 9. Las otras dos puertas por absoluto, y el guardián que cierra el punto ciego
+
+El §8 dejó abierto que el descubridor de `TestN1` no puede mirar dentro de
+`tests/`. Barrido completo con un detector de AST: **dos más**, y ninguna en
+`games/`, `examples/` ni `scripts/`.
+
+| puerta | mide | umbral | margen |
+|---|---|---|---|
+| `C14` (§8) | 0,4411 .. 0,7536 ms | 0,5 ms | **×1,3 — volteaba** |
+| `test_backbuffer.py` `C22`, ×2 | 0,0040 .. 0,0084 ms | 0,1 ms | ×11,9 y ×22,7 |
+| `test_scratch_arena.py` `45c` | 0,0598 ms | 2,5 ms | ×41,8 |
+
+**`C14` era la única que podía voltear.** Las otras dos son el mismo defecto de
+forma con márgenes de ×12 y ×42: absolutos dormidos, no absolutos que mientan.
+Las dos están convertidas —el mismo número dividido por la unidad, sin aflojar—
+y publican ahora suelo, dispersión, deriva y estado térmico, que antes no
+publicaban nada.
+
+La de `test_backbuffer` traía su absoluto **justificado por escrito**: «en
+absoluto y no como cociente… lo que importa es que el coste sea despreciable
+frente al frame de 16,67 ms». El argumento tenía una mitad buena —la deadline del
+frame es reloj de pared y no escala con la máquina— y otra falsa: **lo que hay
+que normalizar no es la deadline, es la medida**. Es la misma corrección que la
+colonia aplicó al techo del §4, que también es reloj de pared y también se
+publica como cociente.
+
+### El detector, y por qué su primer resultado era mentira
+
+**La primera versión dio cero sobre todo el repositorio**, y me lo creí durante
+un minuto. No propagaba la marca a través de `muestras.append(t)` —una llamada,
+no una asignación—, que es el patrón más común de todos. Se descubrió al
+probarla contra un positivo conocido: el `C14` de antes del arreglo.
+
+De ahí salieron los tres agujeros que se cerraron, los tres medidos:
+
+1. **No veía a través de funciones.** Marcaba como defecto el *arreglo* de `C14`,
+   cuyo cociente sale de `en_suelos()`. Y si no ve una llamada que devuelve un
+   cociente, tampoco ve una que devuelve un tiempo: falsos **negativos**.
+2. **`assert medir() < 2.0` no asigna nada**, así que la función salía entera del
+   barrido. La puerta era invisible.
+3. **Un `==` contaba como presupuesto.** Un presupuesto es una desigualdad.
+
+Y los tres descartes, cada uno con su prueba ejecutada: un cociente de dos
+tiempos contra una constante es la **forma correcta**; un umbral en **cero** es
+invariante de escala; `len(t) == RONDAS` es una longitud.
+
+### El guardián
+
+`tests/puertas_absolutas.py` (el detector) y `tests/test_puertas_absolutas.py`
+(el guardián), **sin lista de excepciones y a propósito** — el descubridor de
+`TestN1` ya lleva escrito que «un descubridor con excepciones es un descubridor
+con agujeros». El número es cero: cuando aparezca una nueva, se arregla.
+
+La mitad del fichero son sabotajes, y no es ceremonia: **este detector ya me
+mintió una vez**. Fija el positivo conocido, el negativo conocido, los tres
+descartes, los dos agujeros de propagación, y **las tres puertas históricas en su
+forma de antes** — tres formas distintas: umbral literal, umbral como producto de
+constantes (`tick_ms * 0.05`, el disfraz con el que un absoluto se lee como si
+tuviera denominador), y un tiempo devuelto por subíndice. Sin eso, un cero podría
+significar ceguera en vez de limpieza.
+
+**Lo que el guardián no puede ver, dicho:** sólo mira `assert` con comparación,
+así que una puerta expresada con `pytest.approx` o dentro de un helper que lanza
+es invisible; un umbral que sea una **llamada** (`t < presupuesto()`) lo descarta
+por no-constante; y no ve tiempos leídos de un JSON en vez de un reloj.

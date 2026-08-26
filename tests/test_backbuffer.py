@@ -22,10 +22,13 @@ Las tres se cierran **por construcción**: la lectura se pide antes y la ejecuta
 la RHI entre el submit y el present, y el swizzle a RGBA lo hace L0.
 """
 
+import statistics
+
 import numpy as np
 import pytest
 
 from engine.rhi import ColorAttachment, RhiValidationError
+from suelo_fijo import SUELO_DE_REFERENCIA_MS, dispersion, en_suelos, muestrear
 
 ANCHO, ALTO = 256, 128
 
@@ -302,15 +305,65 @@ class TestC22:
             finally:
                 engine.close()
 
+        # El suelo se intercala entre los brazos, no se toma al final: un
+        # denominador medido entero antes o entero después no cancela la deriva,
+        # la mide.
+        muestrear(2)
+        suelos = muestrear()
         una = medir(1, True)
+        suelos.extend(muestrear())
         cinco = medir(5, True)
+        suelos.extend(muestrear())
         bloqueante = medir(5, False)
-        # Cinco asíncronas ≈ una: el coste por consulta es encolar una tupla.
-        # En absoluto y no como cociente: cinco encolados cuestan 2,5× uno
-        # —son cinco tuplas en vez de una— y eso es correcto. Lo que importa es
-        # que el coste sea DESPRECIABLE frente al frame de 16,67 ms.
-        assert cinco < 0.1, f"cinco consultas asíncronas cuestan {cinco:.3f} ms"
-        assert una < 0.1, f"una consulta asíncrona cuesta {una:.3f} ms"
+        suelos.extend(muestrear())
+
+        # **Cinco asíncronas ≈ una**: el coste por consulta es encolar una tupla.
+        # No se compara una contra otra —cinco encolados cuestan 2,5× uno, son
+        # cinco tuplas en vez de una, y eso es CORRECTO—: lo que se afirma es que
+        # el coste sea despreciable frente al frame de 16,67 ms.
+        #
+        # **Ese «frente al frame» era un absoluto en milisegundos, y se retiró en
+        # la Fase 21.** El comentario que lo justificaba decía que el umbral era
+        # absoluto a propósito, y el argumento tenía una mitad buena —la deadline
+        # del frame es reloj de pared y no escala con la máquina— y otra falsa:
+        # lo que hay que normalizar no es la deadline, es **la medida**. En una
+        # máquina el doble de lenta el encolado cuesta el doble y el umbral no se
+        # entera. Es la misma corrección que la colonia aplicó al techo del §4,
+        # que también es reloj de pared y también se publica como cociente.
+        #
+        # Convertido no se afloja: es el mismo 0,1 dividido por la unidad.
+        #
+        # **La deriva que se publica aquí sale ~1,84 y NO es un fallo.** Este
+        # test corre con un motor y una ventana dibujando, así que el suelo se
+        # mide en régimen contendido: 1,82 ms contra los 0,9882 de la referencia
+        # headless. Es el ×3,09 de sensibilidad a contención que el proyecto
+        # tiene caracterizado. El pareado lo absorbe porque numerador y
+        # denominador se miden en el mismo régimen, intercalados; la deriva
+        # contra la referencia headless se publica como diagnóstico y no
+        # gobierna nada, que es justo por lo que no es una puerta.
+        umbral = round(0.1 / SUELO_DE_REFERENCIA_MS, 4)
+        cinco_en_suelos = en_suelos(cinco, suelos)
+        una_en_suelos = en_suelos(una, suelos)
+        suelo_p50 = statistics.median(suelos)
+        print(
+            f"\nC22/coste - picking asincrono contra el suelo fijo\n"
+            f"  suelo intercalado: p50 {suelo_p50:.4f} ms · "
+            f"dispersion {dispersion(suelos):.3f} · "
+            f"deriva {suelo_p50 / SUELO_DE_REFERENCIA_MS:.3f} (diagnostico)\n"
+            f"  una   {una_en_suelos:.5f} suelos (umbral {umbral}) · "
+            f"{una:.5f} ms informativo\n"
+            f"  cinco {cinco_en_suelos:.5f} suelos (umbral {umbral}) · "
+            f"{cinco:.5f} ms informativo\n"
+            f"  estado termico: no controlado, portatil pasivo"
+        )
+        assert cinco_en_suelos < umbral, (
+            f"cinco consultas asíncronas cuestan {cinco_en_suelos:.5f} suelos "
+            f"({cinco:.4f} ms sobre un suelo de {suelo_p50:.4f})"
+        )
+        assert una_en_suelos < umbral, (
+            f"una consulta asíncrona cuesta {una_en_suelos:.5f} suelos "
+            f"({una:.4f} ms sobre un suelo de {suelo_p50:.4f})"
+        )
         # Y el sabotaje —el camino bloqueante— cuesta claramente más.
         assert bloqueante > cinco * 5, (
             f"el camino bloqueante ({bloqueante:.3f} ms) no cuesta al menos 5× lo "
