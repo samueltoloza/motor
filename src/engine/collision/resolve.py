@@ -652,6 +652,32 @@ class ScalarCollider:
                 best_q = _closest_on_segment(lo, hi, e0, e1)
         return best_d2, best_q
 
+    def find_walls(self, x: float, y: float, z: float, radius: float) -> list[int]:
+        """Los triangulos de clase PARED al alcance del cuerpo. **El conjunto.**
+
+        Devuelve la lista ordenada, no «la pared mas cercana»: quedarse con una
+        esconde justo lo que el criterio `S2b` busca, que es **cuales se
+        perdieron**. El camino de numpy toma la misma decision y por el mismo
+        motivo.
+
+        Llegaba tarde: el subsistema 76 entrego `find_floor` y `find_ceiling` y
+        **esta se quedo sin escribir sin que nadie lo declarara**. La destapo
+        `U1` al montar el frame del producto, porque sin ella el brazo escalar se
+        saltaba la consulta que el panel midio como dominante -- y un frame al
+        que le falta la partida cara es un frame que aprueba por omision.
+        """
+        reach = radius + SUPPORT_SKIN
+        fuera: list[int] = []
+        for t in self._candidates(x, z, y, reach):
+            if self._surface[t] != _WALL:
+                continue
+            q = self._closest((x, y, z), t)
+            dx, dy, dz = x - q[0], y - q[1], z - q[2]
+            if dx * dx + dy * dy + dz * dz <= reach * reach:
+                fuera.append(t)
+        fuera.sort()
+        return fuera
+
     def find_floor(self, x: float, y: float, z: float, radius: float, *, max_drop=math.inf):
         """El suelo mas alto que el cuerpo alcanza. `(-inf, -1)` si no hay."""
         return self._extreme(x, y, z, radius, window=max_drop, want=_FLOOR, above=False)
@@ -765,6 +791,7 @@ SUPPORT_SKIN = 0.02
 #: `mesh` desde el camino caliente. El test `test_las_clases_no_se_desincronizan`
 #: ata que sigan siendo las mismas.
 _FLOOR = 0
+_WALL = 1
 _CEILING = 2
 
 

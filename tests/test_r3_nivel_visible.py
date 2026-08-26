@@ -34,7 +34,7 @@ justo lo que no distingue: sin excluirla, la separación baja de ∞ a ×2,63.
 import numpy as np
 import pytest
 
-from engine.assets import MeshAsset, import_glb, import_materials, parse_glb
+from engine.assets import MeshAsset, import_materials, parse_glb
 from engine.render import (
     LevelFeature,
     MaterialTable,
@@ -135,7 +135,19 @@ def escena(gfx):
     if not DESTINO.exists():
         pytest.skip(f"falta {DESTINO}: cocina el nivel primero")
     datos = DESTINO.read_bytes()
-    malla = import_glb(datos)
+    # **El nivel ESTÁTICO, sin los nodos marcados**, igual que lo carga el
+    # producto. Desde el subsistema 79 el `.glb` trae también la plataforma
+    # móvil como nodo propio, y fundirla aquí con `import_glb` metía sus 32
+    # triángulos en el nivel que `R3` dibuja: geometría fantasma en el camino de
+    # render, con el framebuffer cambiado y los recuentos de color desplazados.
+    #
+    # Es el mismo defecto que se comió el slice, en el otro consumidor del
+    # asset. Se arregló uno y se dejó éste.
+    from games.plataformas.cocinar_nivel import MARCA_MOTOR
+
+    from engine.assets import import_instances, import_scene
+
+    malla = import_instances(datos, [n for n in import_scene(datos) if not n.marked(MARCA_MOTOR)])
     gltf, _ = parse_glb(datos)
     materiales = import_materials(gltf)
 
