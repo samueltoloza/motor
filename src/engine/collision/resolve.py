@@ -336,6 +336,7 @@ class ScalarCollider:
         "_normal",
         "_order",
         "_start",
+        "_surface",
         "_v0",
         "_v1",
         "_v2",
@@ -349,6 +350,7 @@ class ScalarCollider:
         self._v1 = mesh.v1.tolist()
         self._v2 = mesh.v2.tolist()
         self._normal = mesh.normal.tolist()
+        self._surface = mesh.surface.tolist()
         self._y_lo = mesh.y_range[:, 0].tolist()
         self._y_hi = mesh.y_range[:, 1].tolist()
         self._order = grid.order.tolist()
@@ -371,8 +373,17 @@ class ScalarCollider:
         floats = len(self._v0) * 9 + len(self._normal) * 3 + len(self._y_lo) * 2
         return floats * 32 + (len(self._order) + len(self._start)) * 8
 
-    def _candidates(self, x: float, z: float, y: float, radius: float) -> list[int]:
-        """Triángulos al alcance del cuerpo. Caja dilatada, como el camino de numpy."""
+    def _candidates(
+        self, x: float, z: float, y: float, radius: float, y_reach: float | None = None
+    ) -> list[int]:
+        """Triángulos al alcance del cuerpo. Caja dilatada, como el camino de numpy.
+
+        `y_reach` separa el alcance VERTICAL del radio que dilata la caja XZ, y
+        esa separación la obligó un defecto medido: `find_ceiling` desde 3 m por
+        debajo del voladizo devolvía «no hay techo», porque el filtro de `y`
+        usaba el radio y descartaba el triángulo **antes de mirarlo**. Dilatar la
+        caja XZ por 3 m para arreglarlo habría recogido medio nivel.
+        """
         cs = self._cell_size
         cx0 = int((x - radius - self._min_x) // cs)
         cx1 = int((x + radius - self._min_x) // cs)
@@ -383,6 +394,7 @@ class ScalarCollider:
         cz0 = 0 if cz0 < 0 else (self._cells_z - 1 if cz0 >= self._cells_z else cz0)
         cz1 = 0 if cz1 < 0 else (self._cells_z - 1 if cz1 >= self._cells_z else cz1)
 
+        vertical_reach = radius if y_reach is None else y_reach
         out: list[int] = []
         seen: set[int] = set()
         for cz in range(cz0, cz1 + 1):
@@ -393,7 +405,7 @@ class ScalarCollider:
                 for t in self._order[lo : lo + self._counts[cell]]:
                     if t in seen:
                         continue
-                    if self._y_lo[t] - radius <= y <= self._y_hi[t] + radius:
+                    if self._y_lo[t] - vertical_reach <= y <= self._y_hi[t] + vertical_reach:
                         seen.add(t)
                         out.append(t)
         return out
@@ -483,6 +495,73 @@ class ScalarCollider:
         """Las normales, para el caso degenerado en que el centro cae encima."""
         return self._normal
 
+    def _extreme(self, x, y, z, radius, *, window, want, above):
+        """El suelo o el techo que el cuerpo alcanza. `(height, tri)`.
+
+        **Con RADIO, y no con el punto desplazado.** El §4.1 del diseno v1 decia
+        «la consulta de hoy desplazada, mas el radio como tolerancia», y medido
+        eso **no arregla nada**: consultar desde el casquete inferior devuelve
+        exactamente el mismo resultado que desde el centro, porque el defecto no
+        es la altura del punto sino la **contencion XZ**.
+
+        Lo que el radio arregla, medido sobre el voladizo del nivel real -losa a
+        y=4,0 con el borde en x=6,0, cuerpo de radio 0,5 en equilibrio sobre la
+        arista-: hay **9 posiciones con contacto real** (distancia 0,5000 exacta)
+        donde la consulta de punto dice «sin suelo», y con `max_drop=inf` no dice
+        «sin suelo» sino que responde el suelo de abajo, con **4,0000 m de
+        error**. Una respuesta equivocada, que es peor que una ausencia.
+
+        La banda mide exactamente `radius` alrededor de cada borde. En un
+        plataformas 3D los bordes son el genero entero.
+
+        Dos casos, y los dos hacen falta:
+
+        - **contacto**: la esfera del cuerpo toca el triangulo. Es el que rescata
+          la arista, y el que la consulta de punto no puede ver.
+        - **debajo**: `(x, z)` cae dentro de la huella y el suelo esta a menos de
+          `window`. Es el caso clasico, el de «cuanto me queda para caer».
+        """
+        best_h = None
+        best_t = -1
+        reach = radius + SUPPORT_SKIN
+        # El alcance vertical es el de la VENTANA, no el del radio: mirar el
+        # techo tres metros mas arriba tiene que recoger ese triangulo.
+        for t in self._candidates(x, z, y, reach, y_reach=max(reach, window)):
+            if self._surface[t] != want:
+                continue
+            a, b, c = self._v0[t], self._v1[t], self._v2[t]
+
+            q = self._closest((x, y, z), t)
+            dx, dy, dz = x - q[0], y - q[1], z - q[2]
+            if dx * dx + dy * dy + dz * dz <= reach * reach:
+                h = q[1]
+                if (h <= y) if not above else (h >= y):
+                    if best_h is None or ((h > best_h) if not above else (h < best_h)):
+                        best_h, best_t = h, t
+                    continue
+
+            if not _inside_xz(a, b, c, x, z):
+                continue
+            h = _plane_height(a, b, c, x, z)
+            if h is None:
+                continue
+            gap = (y - h) if not above else (h - y)
+            if gap < 0.0 or gap > window:
+                continue
+            if best_h is None or ((h > best_h) if not above else (h < best_h)):
+                best_h, best_t = h, t
+        if best_t < 0:
+            return (-math.inf if not above else math.inf), -1
+        return best_h, best_t
+
+    def find_floor(self, x: float, y: float, z: float, radius: float, *, max_drop=math.inf):
+        """El suelo mas alto que el cuerpo alcanza. `(-inf, -1)` si no hay."""
+        return self._extreme(x, y, z, radius, window=max_drop, want=_FLOOR, above=False)
+
+    def find_ceiling(self, x: float, y: float, z: float, radius: float, *, max_rise=math.inf):
+        """El techo mas bajo que el cuerpo alcanza. `(+inf, -1)` si no hay."""
+        return self._extreme(x, y, z, radius, window=max_rise, want=_CEILING, above=True)
+
     def move_and_slide(
         self,
         positions,
@@ -566,3 +645,52 @@ class ScalarCollider:
             out_p.append((px, py, pz))
             out_v.append((vx, vy, vz))
         return out_p, out_v
+
+
+#: Holgura por encima del radio dentro de la cual un contacto todavia cuenta.
+#:
+#: **Vive aqui y no en `dynamic`, y es una sola constante para las dos cosas.**
+#: La escribio el subsistema 66 porque «sin piel, un cuerpo apoyado deja de estar
+#: soportado en cuanto la resolucion lo deja un ULP por encima de la superficie».
+#: El subsistema 76 la necesita por la razon EXACTA: un cuerpo posado queda a
+#: distancia `radius` **clavada** -el resolutor lo deja ahi-, asi que `d <= r` es
+#: una comparacion en el filo. Medido sobre la arista del voladizo con el cuerpo
+#: en equilibrio: sin piel salen **5 respuestas ciegas de 9** y el patron es
+#: alterno, que es la firma de un empate decidido por el error de float; a
+#: 0,999 r y a 0,98 r salen **cero**.
+#:
+#: Duplicarla habria dejado dos pieles que pueden divergir, y la Constitucion §1
+#: llama costura a eso.
+SUPPORT_SKIN = 0.02
+
+#: Las clases de superficie, repetidas aqui como enteros para no importar
+#: `mesh` desde el camino caliente. El test `test_las_clases_no_se_desincronizan`
+#: ata que sigan siendo las mismas.
+_FLOOR = 0
+_CEILING = 2
+
+
+def _plane_height(a, b, c, x: float, z: float):
+    """Altura del plano del triangulo en `(x, z)`, o `None` si es vertical.
+
+    Se usa **solo** cuando el punto cae dentro de la huella XZ, que es el caso
+    clasico de «el suelo esta debajo de mi».
+    """
+    ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+    vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+    nx = uy * vz - uz * vy
+    ny = uz * vx - ux * vz
+    nz = ux * vy - uy * vx
+    if ny == 0.0:
+        return None
+    return a[1] - (nx * (x - a[0]) + nz * (z - a[2])) / ny
+
+
+def _inside_xz(a, b, c, x: float, z: float) -> bool:
+    """¿Cae `(x, z)` dentro de la proyeccion del triangulo? Signos de area."""
+    d1 = (x - b[0]) * (a[2] - b[2]) - (a[0] - b[0]) * (z - b[2])
+    d2 = (x - c[0]) * (b[2] - c[2]) - (b[0] - c[0]) * (z - c[2])
+    d3 = (x - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (z - a[2])
+    negativo = (d1 < 0.0) or (d2 < 0.0) or (d3 < 0.0)
+    positivo = (d1 > 0.0) or (d2 > 0.0) or (d3 > 0.0)
+    return not (negativo and positivo)

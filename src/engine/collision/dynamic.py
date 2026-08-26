@@ -93,6 +93,7 @@ from engine.collision.grid import TriangleGrid
 from engine.collision.resolve import (
     BODY_RADIUS,
     RESOLVE_PASSES,
+    SUPPORT_SKIN,
     V_MAX,
     V_MAX_FALL,
     ScalarCollider,
@@ -100,11 +101,6 @@ from engine.collision.resolve import (
     rho,
     substeps_for,
 )
-
-#: Holgura por encima del radio dentro de la cual un contacto todavía sostiene.
-#: Sin piel, un cuerpo apoyado deja de estar soportado en cuanto la resolución lo
-#: deja un ULP por encima de la superficie, y se cae de la plataforma en marcha.
-SUPPORT_SKIN = 0.02
 
 #: Componente Y mínima de la dirección de salida para que un contacto sostenga.
 #: Una pared no transporta: empuja.
