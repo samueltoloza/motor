@@ -218,7 +218,20 @@ def escena_con_grafo() -> bytes:
         },
         # 7 — la rampa, colgada del nodo de escala no uniforme: es el unico sitio
         # del asset donde `M` y su inversa traspuesta se separan.
-        {"name": "rampa", "mesh": 3, "translation": [0.0, 0.0, -2.0]},
+        #
+        # **Y va marcada con un tipo DISTINTO al del nodo 6, a proposito.** Con
+        # un solo nodo marcado y un solo tipo, dos sabotajes de `U8` no pueden
+        # separar: «devolver siempre el mismo tipo» acierta por casualidad
+        # porque solo hay uno, y «perder los extras de los hijos» no tiene
+        # ningun hijo marcado que perder. Este nodo es HIJO del 1, asi que cubre
+        # las dos cosas. Los nodos 2, 3, 4 y 5 siguen sin `extras`, que es el
+        # tercer caso que el criterio necesita.
+        {
+            "name": "rampa",
+            "mesh": 3,
+            "translation": [0.0, 0.0, -2.0],
+            "extras": {"motor": {"kind": "checkpoint", "value": 5}},
+        },
     ]
 
     gltf = {

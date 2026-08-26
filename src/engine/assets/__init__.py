@@ -12,7 +12,16 @@ no le importa a nadie; el runtime solo abre formatos crudos con memmap.
 from engine.assets.database import AssetDatabase, AssetId, AssetRecord, content_hash
 from engine.assets.errors import AssetError, AssetNotFound, DependencyCycle
 from engine.assets.formats import MeshAsset, read_mesh, write_mesh
-from engine.assets.gltf import GltfMaterial, export_glb, import_glb, import_materials, parse_glb
+from engine.assets.gltf import (
+    GltfMaterial,
+    SceneNode,
+    export_glb,
+    import_glb,
+    import_materials,
+    import_scene,
+    parse_glb,
+    read_node_extras,
+)
 from engine.assets.handle import AssetState, Handle
 from engine.assets.images import (
     COOKED_BC1,
@@ -65,6 +74,7 @@ __all__ = [
     "MeshAsset",
     "ReloadError",
     "ReloadReport",
+    "SceneNode",
     "SkeletonAsset",
     "SkinnedMesh",
     "TextureAsset",
@@ -76,10 +86,12 @@ __all__ = [
     "global_poses",
     "import_glb",
     "import_materials",
+    "import_scene",
     "import_skeleton",
     "normalize_weights",
     "parse_glb",
     "read_mesh",
+    "read_node_extras",
     "read_texture_asset",
     "reload_modules",
     "resolve_system",

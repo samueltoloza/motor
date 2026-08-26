@@ -846,3 +846,130 @@ def export_glb(mesh: MeshAsset, *, materials=(), name: str = "mesh") -> bytes:
         + struct.pack("<I4s", len(blob), _CHUNK_BIN)
         + blob
     )
+
+
+#: Profundidad máxima admitida en los `extras` de un nodo. **Acotarla es una
+#: guarda, no un capricho**: los `extras` son JSON libre que viene de fuera del
+#: repositorio, y una estructura anidada sin cota es lo que convierte un fichero
+#: de 3 KB en una recursión que revienta el intérprete. La Fase 21 ya pagó por
+#: una versión de esto —el grafo exponencial— y por cuatro guardas ausentes en
+#: `read_image_bytes`, la función de al lado.
+EXTRAS_MAX_DEPTH = 8
+
+#: Los tipos que un valor de `extras` puede tener. El motor **transporta** la
+#: semántica, no la interpreta, así que solo exige que sea representable.
+_EXTRAS_SCALARS = (str, int, float, bool, type(None))
+
+
+def _check_extras(value, depth: int, path: str):
+    """Valida un valor de `extras`, recursivamente y con cota de profundidad.
+
+    **La cota cuenta CONTENEDORES, no saltos de recursión.** La primera versión
+    la comprobaba también sobre el escalar del fondo, así que `EXTRAS_MAX_DEPTH`
+    niveles de diccionario fallaban y solo pasaban `MAX − 1`: la constante decía
+    una cosa y la guarda hacía otra. Lo destapó el brazo del criterio que exige
+    que la frontera esté **donde dice**, y no un nivel más adentro.
+    """
+    hondo = depth > EXTRAS_MAX_DEPTH
+    if isinstance(value, dict):
+        if hondo:
+            raise AssetError(
+                f"`extras` en {path} anida más de {EXTRAS_MAX_DEPTH} niveles: es JSON "
+                f"que viene de fuera y sin cota no hay forma de acotar el coste"
+            )
+        for key, sub in value.items():
+            if not isinstance(key, str):
+                raise AssetError(f"`extras` en {path} tiene una clave no textual: {key!r}")
+            _check_extras(sub, depth + 1, f"{path}.{key}")
+        return
+    if isinstance(value, list):
+        if hondo:
+            raise AssetError(
+                f"`extras` en {path} anida más de {EXTRAS_MAX_DEPTH} niveles: es JSON "
+                f"que viene de fuera y sin cota no hay forma de acotar el coste"
+            )
+        for i, sub in enumerate(value):
+            _check_extras(sub, depth + 1, f"{path}[{i}]")
+        return
+    if not isinstance(value, _EXTRAS_SCALARS):
+        raise AssetError(
+            f"`extras` en {path} tiene un valor de tipo {type(value).__name__}, que "
+            f"no es representable en JSON"
+        )
+
+
+def read_node_extras(node: dict, index: int = -1):
+    """Los `extras` de un nodo, validados. `None` si no los trae.
+
+    **El motor transporta la semántica; no la interpreta.** Qué significa
+    «moneda» es del juego: un motor que sepa qué es una moneda es un motor con
+    un juego dentro, y esa frontera es la que decide el alcance de la Fase 22.
+
+    Las cuatro guardas salen del precedente de `read_image_bytes`, en este mismo
+    fichero: la revisión de la Fase 21 encontró que le faltaban cuatro, y la
+    primera era literalmente el defecto que su propio docstring llamaba «el peor
+    fallo posible».
+    """
+    if "extras" not in node:
+        return None
+    extras = node["extras"]
+    donde = f"el nodo {index}" if index >= 0 else "un nodo"
+    if not isinstance(extras, dict):
+        raise AssetError(
+            f"`extras` de {donde} es {type(extras).__name__} y no un objeto: el "
+            f"formato admite cualquier JSON ahí, pero este motor exige un mapa"
+        )
+    _check_extras(extras, 1, donde)
+    return extras
+
+
+@dataclass(frozen=True, slots=True)
+class SceneNode:
+    """Una instancia de la escena con su semántica declarada.
+
+    `extras` viaja **sin interpretar**. `world` es la matriz de mundo que
+    `scene_instances` ya calculaba: esta estructura no la recalcula.
+    """
+
+    node: int
+    mesh: int
+    world: np.ndarray
+    extras: dict | None
+
+    def marked(self, key: str) -> bool:
+        """¿Trae este nodo la marca `key` en el espacio del motor?"""
+        return bool(self.extras) and key in self.extras
+
+
+def import_scene(data: bytes) -> tuple[SceneNode, ...]:
+    """Las instancias de la escena, **con sus `extras`**.
+
+    ## Por qué es una función nueva y no un `import_glb` con otro retorno
+
+    `import_glb` devuelve un `MeshAsset` de tres campos —vértices, índices,
+    submallas— sin ningún sitio por nodo, y tiene **una treintena de llamantes
+    enumerados** entre producción, bancos y batería. Cambiar su retorno para
+    colar la semántica los rompe todos, y el panel de la Fase 22 lo midió antes
+    de que nadie lo intentara.
+
+    ## Y por qué la instancia no cambia de forma
+
+    `scene_instances` ya devuelve el **índice de nodo**, así que los `extras` se
+    resuelven con el `gltf` que el llamante tiene delante. Meter un cuarto
+    elemento en su tupla rompería **seis sitios de desempaquetado** —dos en
+    producción y cuatro en la batería— a cambio de nada.
+    """
+    gltf, _binary = parse_glb(data)
+    nodes = gltf.get("nodes", [])
+    fuera = []
+    for node_index, mesh_index, world in scene_instances(gltf):
+        node = nodes[node_index] if 0 <= node_index < len(nodes) else {}
+        fuera.append(
+            SceneNode(
+                node=node_index,
+                mesh=mesh_index,
+                world=world,
+                extras=read_node_extras(node, node_index),
+            )
+        )
+    return tuple(fuera)
