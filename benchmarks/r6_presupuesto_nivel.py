@@ -17,18 +17,20 @@ para que no lo decida el número:
 
 El panel de esta fase midió los cuatro como rotos en el banco heredado:
 
-1. **La deriva se acota por los dos lados.** `S6` solo tiene techo
-   (`deriva <= 1,10`), y con techo solo una máquina **más rápida** que la de
-   referencia pasa el filtro y **regala presupuesto**: la puerta en milisegundos
-   es `umbral × suelo_medido`, así que un suelo de 0,70 contra una referencia de
-   0,9882 deja pasar 0,90 ms donde el presupuesto son 1,0. Aquí es
-   `0,90 - deriva - 1,10`.
-2. **El suelo se caracteriza en el régimen de `R6`, con la GPU dibujando.** El
-   0,9882 de la colonia está medido **headless**, y este módulo declara ×3,09 de
-   sensibilidad a contención: con la iGPU dibujando el mismo bloque de trabajo
-   fijo cuesta otra cosa. Comparar una medida en un régimen contra un suelo de
-   otro no mide el motor, mide la diferencia de régimen. Por eso `SUELO_R6_MS`
-   es **propio** y se caracteriza con `--caracterizar`.
+1. **La deriva del suelo, y su historia completa.** `S6` solo tiene techo
+   (`deriva <= 1,10`), y con techo solo una máquina **más rápida** regala
+   presupuesto. Aquí entró una banda por los dos lados (0,90–1,10)… y **acabó
+   retirada**: medida en frío, con las puertas en verde, la corrida salió SIN
+   VEREDICTO por deriva 1,1653, porque bajo GPU sostenida esta máquina se
+   calienta de forma monótona y una referencia tomada antes deriva hacia arriba
+   siempre. Hoy la corrida juzga contra **su propio suelo**. Ver `PUERTAS` y el
+   bloque que sustituye a `SUELO_R6_MS`.
+2. **El suelo se mide en el régimen de `R6`, con la GPU dibujando.** El 0,9882
+   de la colonia está medido **headless**, y este módulo declara ×3,09 de
+   sensibilidad a contención: con la iGPU dibujando, el mismo bloque de trabajo
+   fijo cuesta otra cosa. Comparar una medida de un régimen contra un suelo de
+   otro no mide el motor, mide la diferencia de régimen. El suelo sale de las
+   mismas rondas que la medida y pareado con ellas.
 3. **`CONSULTA_MS` no se hereda.** Vale 0,3 en `S6` mientras el panel midió
    **0,73 ms** para esa misma consulta, y esa contradicción sigue esperando
    decisión del director. Este banco **no importa nada de `s28`**: heredar una
@@ -55,16 +57,37 @@ Los dos bloqueos de la primera versión salían de no hacer esto:
   de una puerta, y no cabe ni puede caber.
 - La dispersión límite de `s28` (1,30) está caracterizada headless, donde la
   intrínseca es 1,041. Heredarla aquí es poner la puerta **por debajo del suelo
-  de ruido del régimen**. Ya no se hereda: la fiabilidad la decide un **control
-  nulo** medido en la misma corrida.
+  de ruido del régimen**. No se hereda.
 
-### El control nulo
+### Qué decide si una corrida arbitra: el IC95 de su propia señal
 
-Cada ronda corre **tres brazos intercalados**: `vacío A`, `nivel`, `vacío B`. La
-señal es `nivel - vacío A`; el **nulo** es `vacío B - vacío A`, que mide cero por
-construcción. Si el nulo no es pequeño al lado de la señal, la corrida no
-distingue nada y no hay veredicto — y eso lo dice la corrida, no una constante
-traída de otra fase.
+Cada ronda corre **tres brazos intercalados** —`vacío A`, `nivel`, `vacío B`—
+con su **posición rotada** cada tres rondas, y un bloque de suelo detrás de cada
+brazo. La señal es `nivel - vacío A`, normalizada por la mediana de los tres
+suelos de esa ronda.
+
+Que la corrida arbitre lo decide **el IC95 de la señal**, remuestreando las
+rondas completas. La versión anterior lo decidía un control nulo
+—`vacío B - vacío A`, que mide cero por construcción— y la revisión adversarial
+midió que **no ordena las corridas por precisión**: una corrida pasaba el nulo al
+3,0 % con un IC95 del 55 %, y otra lo fallaba al 30,2 % con el mejor IC95 de
+todas. El nulo se sigue publicando como **diagnóstico** del sesgo de posición,
+que es otra pregunta y también importa.
+
+### Lo que esta versión arregla, y por qué hizo falta
+
+La revisión adversarial encontró que el instrumento no era correcto, contra lo
+que su commit afirmaba. Los cuatro que se arreglan aquí:
+
+1. **La puerta declarada no participaba en el veredicto**: `PUERTAS` decía
+   `UMBRAL_EN_SUELOS` y `publicar()` lo recalculaba a mano. El test de N1 que
+   existe para impedir declaraciones decorativas no lo veía, porque comparaba la
+   constante consigo misma. Ahora se lee de `PUERTAS`.
+2. **El absoluto del §4 se retiró con una identidad falsa.** Ver `PUERTAS`.
+3. **El denominador se medía en el instante más caro** —justo tras el `finish()`
+   del frame del nivel—, inflado ×1,30 y siempre a favor de aprobar. Ahora hay un
+   bloque de suelo por brazo y se toma la mediana.
+4. **`PASES_ABIERTOS` era constante muerta.** Ahora el veredicto la comprueba.
 
 ## Qué se mide, exactamente
 
@@ -115,43 +138,75 @@ SUELO_DTYPE = np.float32
 
 assert SUELO_ITERACIONES * 2 * SUELO_MUESTRA == SUELO_FLOPS
 
-#: **El suelo de `R6`, caracterizado con la GPU dibujando.** `None` mientras no
-#: se haya caracterizado: en ese estado el banco corre pero **no arbitra**, que
-#: es lo correcto — un suelo sin caracterizar no es una referencia, es un número.
+#: **No hay suelo de referencia guardado, y no lo hay a proposito.**
 #:
-#: Se obtiene con `python benchmarks/r6_presupuesto_nivel.py --caracterizar`.
-#: Caracterizado el 2026-08-25 sobre 57 rondas con el control nulo en verde
-#: (7,4 % de la senal). **Estado termico no controlado, portatil pasivo**: la
-#: banda de deriva comprueba coherencia contra ESTE estado, no contra una
-#: maquina fria. Vale 2,03x el suelo headless de la colonia (0,9882), que es
-#: lo que costaba de esperar con el x3,09 de sensibilidad a contencion.
-SUELO_R6_MS: float | None = 2.0025
+#: Hubo uno -`SUELO_R6_MS`- con una banda de deriva de 0,90 a 1,10, y el
+#: protocolo era de dos corridas: una caracterizaba y otra juzgaba. Medido en
+#: frio, con el instrumento ya arreglado y las tres puertas en verde, la corrida
+#: salio **SIN VEREDICTO por deriva 1,1653**: la referencia se tomo a 1,4558 ms
+#: al principio de la caracterizacion y el veredicto midio ~1,70 diez minutos
+#: despues.
+#:
+#: No era mala suerte. Bajo trabajo sostenido de GPU esta maquina **se calienta
+#: de forma monotona**, asi que una referencia tomada en el momento mas frio y un
+#: veredicto tomado despues derivan hacia arriba SIEMPRE. El protocolo de dos
+#: corridas pedia una estabilidad que la plataforma no tiene, y ninguna
+#: recaracterizacion lo arregla: es una carrera contra el calentamiento.
+#:
+#: Asi que la corrida **caracteriza y juzga con su propio suelo**, medido en sus
+#: mismas rondas y pareado con la medida. La decision es del director, tomada
+#: despues de ver el numero y sabiendolo.
+#:
+#: ## Lo que se pierde al retirar la banda, dicho
+#:
+#: La banda detectaba «esta maquina no es la que calibro los umbrales». Sin
+#: referencia esa pregunta no existe, pero tampoco existe su proteccion:
+#:
+#: - Un escalado UNIFORME esta cubierto. Si motor y suelo se ralentizan por igual,
+#:   el cociente no cambia y el umbral `1,5 / suelo_medido` se ESTRECHA, o sea que
+#:   la puerta se vuelve mas estricta en una maquina lenta. Es la direccion buena.
+#: - Lo que **no** se cubre es un escalado DESIGUAL: si la contencion de GPU
+#:   afecta a la emision del nivel mas que a los flops de numpy, el cociente sube
+#:   sin que el suelo lo compense y el banco lo lee como coste del motor. Queda
+#:   declarado; el sintoma seria un cociente que empeora con la maquina caliente,
+#:   y por eso el suelo medido se publica siempre al lado del veredicto.
+#:
+#: Y lo que la banda hacia de verdad -decir si la corrida vale- lo hace mejor
+#: `ANCHURA_IC95_MAXIMA`: una maquina que se atraganta ensancha el intervalo y la
+#: corrida no arbitra, sin necesidad de compararse con otro dia.
 
-#: Deriva admitida entre el suelo medido y el de referencia, **por los dos
-#: lados**. Ver el arreglo 1 de la cabecera: con techo solo, una máquina rápida
-#: regala presupuesto sin que nadie lo diga.
-DERIVA_MINIMA = 0.90
-DERIVA_MAXIMA = 1.10
-
-#: Dispersión admitida, **caracterizada en el régimen de `R6`** y no heredada.
+#: Referencia del control nulo, que hoy es **diagnóstico y no puerta**.
 #:
-#: El 1,30 de `s28` sale de una dispersión intrínseca de **1,041** medida
-#: headless. Aquí no vale, y está medido: con el control `--solo-suelo` —el mismo
-#: bucle de frames, con las cinco pasadas abiertas y **sin dibujar el nivel**— el
-#: bloque de trabajo fijo dispersa **2,823**. O sea que 1,30 queda **por debajo
-#: del suelo de ruido del propio régimen** y la puerta no puede arbitrar jamás:
-#: es el defecto de «poner la puerta en el suelo de ruido», cometido aquí mismo y
-#: cazado por el control, no por el razonamiento.
-#:
-#: **Retirada.** La sustituye el control nulo: ver la cabecera. Una dispersión
-#: absoluta no puede decidir si una corrida arbitra en un régimen cuyo ruido
-#: propio la supera por construcción; lo que sí puede es un brazo que mida cero.
-#:
-#: Fracción de la señal que el nulo puede llegar a valer sin invalidar la
-#: corrida. **0,10 no está elegido para que pase**: es el punto donde el nulo
-#: deja de poder explicar la señal por sí solo, con un orden de magnitud de
-#: margen. Se publica siempre, con su dispersión, y quien lea juzga.
+#: Se conserva el número para poder decir si el sesgo de posición quedó
+#: cancelado: por debajo del 10 % lo está, y por encima la rotación no está
+#: bastando. Lo que decide si la corrida arbitra es `ANCHURA_IC95_MAXIMA`.
 NULO_MAXIMO_SOBRE_SENAL = 0.10
+
+#: Anchura máxima del IC95 de la señal, como fracción de la señal. **Es lo que
+#: decide si la corrida arbitra**, en lugar del control nulo.
+#:
+#: El nulo no ordenaba las corridas por precisión, y está medido: `crudo1` lo
+#: pasaba al 3,0 % con un IC95 del **55 %**, y `suelo3` lo fallaba al 30,2 % con
+#: el mejor IC95 de las cinco (**51 %**). Peor: la propia fracción del nulo venía
+#: con IC95 [0,2..16,7] %, que se come una puerta puesta en el 10 %.
+#:
+#: Lo que el nulo intentaba aproximar —«¿se conoce la señal con precisión
+#: suficiente?»— se mide directamente remuestreando las rondas.
+#:
+#: **0,40 no está elegido para que pase.** Es el punto en el que el estimador
+#: puntual y los extremos del intervalo caen del mismo lado de una puerta con el
+#: margen que este banco tiene: con la señal a ~0,25 suelos y la puerta a ~0,75,
+#: un IC95 del 40 % deja el extremo alto en 0,30, muy por debajo. Las corridas
+#: medidas por la revisión daban 51-78 %, así que **ninguna de ellas pasaría**, y
+#: eso es exactamente lo que se le pide: que diga que no cuando no sabe.
+ANCHURA_IC95_MAXIMA = 0.40
+
+#: Semilla del remuestreo. Fija para que dos lecturas del mismo JSON den el mismo
+#: intervalo: un veredicto que cambie al recalcularlo no es un veredicto.
+SEMILLA_BOOTSTRAP = 20260825
+
+#: Cómo se llaman los tres brazos, en el orden en que la ronda los mide.
+NOMBRES_BRAZO = ("vacío A", "nivel", "vacío B")
 
 # --- lo que el diseño declara en su §2 --------------------------------------
 #: Donde el camino viejo cruza el presupuesto (1,421 ms de 1,5). El banco mide
@@ -197,31 +252,56 @@ LLAMADAS_MAXIMAS = int(PASADAS_DE_GEOMETRIA * LLAMADAS_POR_PASADA * 1.5)
 
 #: El presupuesto del §4 **en unidades del suelo del regimen**, que es la forma
 #: que la Constitucion §4.2 admite para una puerta de tiempo.
-UMBRAL_EN_SUELOS = RENDER_CPU_MS / SUELO_R6_MS if SUELO_R6_MS else 0.0
+
 
 #: Lo que N1 exige a todo banco que publica veredicto: **declarar sus puertas**.
 #:
-#: Son DOS, y antes fueron tres. La tercera era el absoluto en milisegundos, y
-#: declararlo aparte lo dejaba siendo justo lo que N1 persigue: un tiempo
-#: comparado contra una constante sin denominador. La salida no fue apuntarlo en
-#: `ABSOLUTOS_HEREDADOS` -ese registro esta congelado a las cuatro de la Fase 15,
-#: y su test dice literalmente que una puerta nueva por absoluto **se arregla, no
-#: se apunta**- sino **colapsar los dos brazos en uno**.
+#: ## El absoluto del §4 está RETIRADO, y aquí se dice por qué
 #:
-#: La conjuncion `delta_ms <= 1,5` Y `delta/suelo <= 1,5/referencia` es
-#: identica a un solo cociente contra `min(1,5/referencia, 1,5/suelo_medido)`. El
-#: segundo termino es el techo que impide que un suelo lento regale presupuesto
-#: -- expresado como cociente, o sea con denominador. Mismo veredicto, una
-#: puerta, y nada escondido: `publicar()` imprime cual de los dos terminos manda.
+#: La versión anterior afirmaba que la conjunción `delta_ms <= 1,5` **Y**
+#: `delta/suelo <= 1,5/referencia` era *idéntica* a un solo cociente contra
+#: `min(1,5/referencia, 1,5/suelo_medido)`, y con esa «identidad» justificaba no
+#: apuntar el absoluto en `ABSOLUTOS_HEREDADOS`.
+#:
+#: **La identidad es falsa.** El segundo término compara
+#: `mediana(d-/s-) × mediana(s-)` contra 1,5; el absoluto comparaba
+#: `mediana(d-)`. Mediana de cocientes - cociente de medianas. Contraejemplo
+#: aritmético ejecutado, con `d=[5,2,3]` y `s=[10,1,1]`: el absoluto da **3,0** y
+#: el término nuevo **2,0**, o sea **un 33 % más laxo**. Sobre los datos reales
+#: del banco la desviación llegó a ±46 % y en una corrida la probabilidad de ser
+#: más laxo era del **57 %**.
+#:
+#: O sea que retiré una puerta del §4 apelando a una equivalencia que no se
+#: sostiene: el mismo indulto de autoservicio que aquel registro existe para
+#: impedir, entrando por otra puerta. Se retira **explícitamente**, no por
+#: derivación:
+#:
+#: - un absoluto en milisegundos es lo que N1 prohíbe, y con razón: en una
+#:   máquina que deriva ×2,44 en una sesión mide la máquina;
+#: - lo que el absoluto protegía —que un suelo lento regale presupuesto— lo cubre
+#:   el segundo cociente, contra el suelo **medido en esta corrida**;
+#: - y `delta` en milisegundos se sigue **publicando como informativo**, con esa
+#:   palabra, para que nadie lo lea como veredicto.
+#:
+#: Las dos puertas de tiempo son cocientes y las dos llevan denominador.
 PUERTAS = {
-    "incremental_sobre_el_suelo": {
+    "incremental_sobre_el_suelo_medido": {
         "magnitud": "tiempo",
         "denominador": (
-            "el suelo fijo de 5.760.000 flops medido EN EL REGIMEN -con la GPU "
-            "dibujando- y pareado por ronda con la medida"
+            "el suelo fijo de 5.760.000 flops medido EN ESTA MISMA CORRIDA, con "
+            "la GPU dibujando y pareado ronda a ronda con la medida"
         ),
-        "umbral": UMBRAL_EN_SUELOS,
-        "constante": "UMBRAL_EN_SUELOS",
+        # El umbral depende de la corrida, asi que la constante declarada es el
+        # presupuesto del §4 y `publicar()` lo divide por el suelo medido.
+        #
+        # **No es el absoluto disfrazado**, y conviene no repetir el error de la
+        # version anterior: `mediana(d/s) <= 1,5/mediana(s)` NO es
+        # `mediana(d) <= 1,5`, porque mediana de cocientes no es cociente de
+        # medianas. Es el presupuesto expresado en unidades del suelo de esta
+        # corrida, que es una puerta legitima con denominador -- y se dice asi en
+        # vez de reclamar una equivalencia que no existe.
+        "umbral": RENDER_CPU_MS,
+        "constante": "RENDER_CPU_MS",
     },
     "llamadas_nativas": {
         "magnitud": "conteo",
@@ -278,6 +358,23 @@ def _nivel(submallas: int = SUBMALLAS_DEL_BANCO, triangulos: int = TRIANGULOS_DE
     return MeshAsset(vertices=vertices, indices=indices, submeshes=tuple(submeshes))
 
 
+def _ic95_bootstrap(valores: list[float], muestras: int = 4000) -> tuple[float, float]:
+    """IC95 de la **mediana**, remuestreando las rondas completas.
+
+    Remuestrea rondas y no valores sueltos porque la ronda es la unidad pareada:
+    dentro de ella, el suelo y los dos brazos comparten estado térmico. Romper
+    ese emparejamiento daría un intervalo más estrecho de lo que la medida
+    justifica, que es el error contrario al que este banco quiere evitar.
+    """
+    if len(valores) < 4:
+        return (float("-inf"), float("inf"))
+    rng = np.random.default_rng(SEMILLA_BOOTSTRAP)
+    datos = np.asarray(valores, dtype=np.float64)
+    idx = rng.integers(0, len(datos), size=(muestras, len(datos)))
+    medianas = np.median(datos[idx], axis=1)
+    return (float(np.percentile(medianas, 2.5)), float(np.percentile(medianas, 97.5)))
+
+
 def _resumen(valores: list[float]) -> dict:
     valores = sorted(valores)
     n = len(valores)
@@ -293,6 +390,10 @@ def medir(rondas: int = 41) -> dict:
     """Mide, pareado y en el mismo proceso, el suelo y la emisión del nivel."""
     mesh = _nivel()
     suelos: list[float] = []
+    #: El giro de cada ronda y los tres suelos de esa ronda. Se guardan para
+    #: poder publicar el efecto de posicion en vez de suponer que se cancela.
+    giros: list[int] = []
+    suelo_por_brazo: list[list[float]] = []
     encodes: list[float] = []
     vacios: list[float] = []
     deltas: list[float] = []
@@ -398,19 +499,31 @@ def medir(rondas: int = 41) -> dict:
 
             medidas: dict[int, float] = {}
             stats = None
-            suelo = -1.0
+            # **Un bloque de suelo detrás de CADA brazo, y se toma la mediana.**
+            #
+            # Antes iba solo detrás del brazo del nivel, «pegado a quien se
+            # normaliza». Medido: ese instante es el que sigue al `finish()` del
+            # frame más pesado de la ronda, con la GPU procesando 80 draws, y el
+            # denominador salía inflado **×1,30 [1,073..1,478]** — siempre en
+            # dirección de aprobar, porque un denominador grande hace pequeño al
+            # cociente.
+            #
+            # Con uno por brazo, la mediana de los tres cae en un instante
+            # representativo de la ronda en vez de en el más caro de ella.
+            tres_suelos: list[float] = []
             for dibujar, quien in orden:
                 ms, st = _un_frame(dibujar)
                 medidas[quien] = ms
                 if dibujar:
                     stats = st
-                    # El suelo va pegado al brazo del nivel, que es contra quien
-                    # se normaliza. Pegarlo a otro sitio mediría otro instante.
-                    suelo = _bloque_de_suelo(a, b)
+                tres_suelos.append(_bloque_de_suelo(a, b))
+            suelo = statistics.median(tres_suelos)
             vacio_a, con_nivel, vacio_b = medidas[0], medidas[1], medidas[2]
 
             if ronda < 3 or stats is None or min(vacio_a, con_nivel, vacio_b) < 0:
                 continue  # las tres primeras calientan y completan un giro
+            giros.append(giro)
+            suelo_por_brazo.append(tres_suelos)
             suelos.append(suelo)
             encodes.append(con_nivel)
             vacios.append(vacio_a)
@@ -431,6 +544,8 @@ def medir(rondas: int = 41) -> dict:
         "triangulos": mesh.triangle_count,
         "submallas": len(mesh.submeshes),
         "suelo": suelos,
+        "giro": giros,
+        "suelo_por_brazo": suelo_por_brazo,
         "encode": encodes,
         "vacio": vacios,
         "delta": deltas,
@@ -444,7 +559,7 @@ def medir(rondas: int = 41) -> dict:
     }
 
 
-def publicar(datos: dict, *, caracterizar: bool = False) -> int:
+def publicar(datos: dict) -> int:
     suelo = _resumen(datos["suelo"])
     encode = _resumen(datos["encode"])
     vacio = _resumen(datos["vacio"])
@@ -458,6 +573,28 @@ def publicar(datos: dict, *, caracterizar: bool = False) -> int:
     escrituras = int(statistics.median(datos["escrituras"]))
     bytes_frame = int(statistics.median(datos["bytes"]))
     ms_por_emision = delta["p50"] / PASADAS_DE_GEOMETRIA
+
+    # Mediana POR GIRO. El docstring de la rotación decía que el efecto de
+    # posición «se cancela en las medianas», y no es cierto: cancela en la
+    # media. `delta` es una mezcla de tres subpoblaciones, una por giro, cada una
+    # con su desplazamiento, y la mediana de la mezcla no es el centro de nada.
+    # Medido por la revisión: los tres giros diferían hasta un 121 % de la señal.
+    # Publicarlo es lo que permite ver si la rotación está bastando.
+    por_giro: dict[int, float] = {}
+    for g in sorted(set(datos["giro"])):
+        v = [x for x, gg in zip(datos["en_suelos"], datos["giro"], strict=True) if gg == g]
+        if v:
+            por_giro[g] = statistics.median(v)
+    dispersion_giros = (
+        (max(por_giro.values()) - min(por_giro.values())) / max(abs(en_suelos["p50"]), 1e-12)
+        if len(por_giro) > 1
+        else 0.0
+    )
+    # Y el suelo medido detrás de cada brazo, para ver si el sesgo de posición del
+    # DENOMINADOR sigue ahí.
+    suelo_brazos = [
+        statistics.median([fila[i] for fila in datos["suelo_por_brazo"]]) for i in range(3)
+    ]
 
     print(f"{chr(10)}R6 — coste incremental del nivel · {datos['rondas']} rondas")
     print(
@@ -485,65 +622,84 @@ def publicar(datos: dict, *, caracterizar: bool = False) -> int:
     )
     print("  estado térmico: no controlado, portátil pasivo")
 
-    # --- el control nulo decide si la corrida arbitra ----------------------
+    # --- ¿arbitra esta corrida? El IC95 de la PROPIA señal ------------------
+    #
+    # Antes lo decidía el control nulo, y la revisión adversarial midió que **no
+    # ordena las corridas por precisión**: `crudo1` pasaba el nulo al 3,0 % con
+    # un IC95 del 55 %, y `suelo3` lo fallaba al 30,2 % con el mejor IC95 de
+    # todas (51 %). La fracción del nulo tiene además su propia incertidumbre —
+    # 3,0 % venía con IC95 [0,2..16,7] %— que se come la puerta entera.
+    #
+    # Lo que el nulo intentaba aproximar es «¿se conoce la señal con precisión
+    # suficiente?», y eso se mide directamente remuestreando las rondas. El nulo
+    # se sigue publicando como diagnóstico: dice si el sesgo de posición quedó
+    # cancelado, que es otra pregunta y también importa.
+    ic = _ic95_bootstrap(datos["en_suelos"])
+    anchura = (ic[1] - ic[0]) / max(abs(en_suelos["p50"]), 1e-12)
+    precisa = anchura <= ANCHURA_IC95_MAXIMA
     fraccion = abs(nulo["p50"]) / max(abs(delta["p50"]), 1e-9)
-    nulo_ok = fraccion <= NULO_MAXIMO_SOBRE_SENAL
+
     print(
-        f"{chr(10)}  CONTROL NULO (vacío B - vacío A, mide cero): "
-        f"p50 {nulo['p50']:+.4f} ms [{nulo['p10']:+.4f}..{nulo['p90']:+.4f}]"
+        f"{chr(10)}  IC95 de la señal (bootstrap sobre las {datos['rondas']} rondas): "
+        f"[{ic[0]:.4f}..{ic[1]:.4f}] suelos"
     )
     print(
-        f"    el nulo vale el {fraccion * 100:.1f} % de la señal "
-        f"(límite {NULO_MAXIMO_SOBRE_SENAL * 100:.0f} %) "
-        f"{'OK' if nulo_ok else '<- la corrida NO distingue'}"
+        f"    anchura {anchura * 100:.1f} % de la señal (límite "
+        f"{ANCHURA_IC95_MAXIMA * 100:.0f} %) "
+        f"{'OK' if precisa else '<- la corrida NO conoce su propio numero'}"
+    )
+    print(
+        f"  diagnóstico · control nulo (vacío B - vacío A, mide cero): "
+        f"p50 {nulo['p50']:+.4f} ms = {fraccion * 100:.1f} % de la señal"
+    )
+    print(
+        "  diagnóstico · mediana por giro: "
+        + " · ".join(f"g{g} {v:.4f}" for g, v in sorted(por_giro.items()))
+        + f"  (dispersión {dispersion_giros * 100:.1f} % de la señal)"
+    )
+    print(
+        "  diagnóstico · suelo por brazo: "
+        + " · ".join(f"{n} {v:.4f}" for n, v in zip(NOMBRES_BRAZO, suelo_brazos, strict=True))
+        + " ms"
     )
 
-    if caracterizar:
+    # **`PASES_ABIERTOS` deja de ser constante muerta.** Dieciocho líneas de
+    # docstring justifican el arreglo más caro del commit —modelar dos pasadas y
+    # no cinco rescató el 23 % del presupuesto— y nada comprobaba que el banco
+    # abriera dos. Si el bucle cambia de forma, el número deja de significar lo
+    # que dice y ahora se entera.
+    forma_ok = pases == PASES_ABIERTOS
+    arbitrable = precisa and forma_ok
+
+    if not forma_ok:
         print(
-            f"{chr(10)}R6 CARACTERIZACIÓN: escribe en el módulo{chr(10)}"
-            f"    SUELO_R6_MS = {suelo['p50']:.4f}"
+            f"  *** el banco abrió {pases} pasadas y `PASES_ABIERTOS` declara "
+            f"{PASES_ABIERTOS}: la forma medida no es la del motor"
         )
-        return 0 if nulo_ok else 2
 
-    if SUELO_R6_MS is None:
-        print(
-            f"{chr(10)}R6 SIN VEREDICTO: `SUELO_R6_MS` está sin caracterizar. "
-            f"Corre --caracterizar y escribe el valor."
-        )
-        return 2
+    # **Una puerta de tiempo, y es un cociente con denominador.** El absoluto en
+    # milisegundos está retirado —ver `PUERTAS`— y la referencia guardada
+    # también: la corrida juzga contra el suelo que ella misma midió.
+    presupuesto = PUERTAS["incremental_sobre_el_suelo_medido"]["umbral"]
+    umbral_medido = presupuesto / max(suelo["p50"], 1e-9)
 
-    deriva = suelo["p50"] / SUELO_R6_MS
-    deriva_ok = DERIVA_MINIMA <= deriva <= DERIVA_MAXIMA
-    arbitrable = nulo_ok and deriva_ok
-    umbral_en_suelos = RENDER_CPU_MS / SUELO_R6_MS
+    pasa_medido = en_suelos["p50"] <= umbral_medido
+    pasa_llamadas = llamadas <= PUERTAS["llamadas_nativas"]["umbral"]
+    ok = pasa_medido and pasa_llamadas
 
+    print(f"{chr(10)}  puertas — conjunción de las dos, sobre el INCREMENTAL:")
     print(
-        f"  deriva del suelo {deriva:.4f} "
-        f"(banda {DERIVA_MINIMA:.2f}..{DERIVA_MAXIMA:.2f}, referencia {SUELO_R6_MS:.4f} ms)"
+        f"    {'OK  ' if pasa_medido else 'ROJO'} cociente / suelo de ESTA corrida "
+        f"{en_suelos['p50']:.4f} / {umbral_medido:.4f}   "
+        f"(suelo medido {suelo['p50']:.4f} ms)"
     )
-
-    # Conjunción. El cociente es la magnitud robusta —pareado por ronda, así que
-    # la deriva térmica se cancela— y el absoluto es el techo que impide que un
-    # suelo lento regale presupuesto: la puerta en ms es `umbral × suelo_medido`.
-    # El techo, en unidades del suelo MEDIDO: es el termino que impide que un
-    # suelo lento regale presupuesto, y expresado asi tiene denominador.
-    techo_medido = RENDER_CPU_MS / max(suelo["p50"], 1e-9)
-    umbral_efectivo = min(umbral_en_suelos, techo_medido)
-    manda = "la referencia" if umbral_en_suelos <= techo_medido else "el suelo medido"
-    pasa_cociente = en_suelos["p50"] <= umbral_efectivo
-    pasa_llamadas = llamadas <= LLAMADAS_MAXIMAS
-    ok = pasa_cociente and pasa_llamadas
-
-    print(f"{chr(10)}  puertas - las dos, sobre el INCREMENTAL:")
     print(
-        f"    {'OK  ' if pasa_cociente else 'ROJO'} cociente sobre el suelo   "
-        f"{en_suelos['p50']:.4f} / {umbral_efectivo:.4f}   (manda {manda}: "
-        f"referencia {umbral_en_suelos:.4f} - suelo medido {techo_medido:.4f})"
+        f"    {'OK  ' if pasa_llamadas else 'ROJO'} llamadas nativas                "
+        f"{llamadas} / {PUERTAS['llamadas_nativas']['umbral']}  (necesaria, NO suficiente)"
     )
-    print(f"         equivale a {delta['p50']:.4f} ms de {RENDER_CPU_MS:.2f} del -4")
     print(
-        f"    {'OK  ' if pasa_llamadas else 'ROJO'} llamadas nativas          "
-        f"{llamadas} / {LLAMADAS_MAXIMAS}  (necesaria, NO suficiente)"
+        f"         informativo, NO es puerta: {delta['p50']:.4f} ms de incremental "
+        f"({RENDER_CPU_MS:.2f} ms es el presupuesto del §4)"
     )
 
     salida = RAIZ / "docs" / "fase21-r6.json"
@@ -556,8 +712,6 @@ def publicar(datos: dict, *, caracterizar: bool = False) -> int:
                 "emisiones_de_geometria": PASADAS_DE_GEOMETRIA,
                 "pasadas_abiertas": pases,
                 "suelo_del_regimen": suelo,
-                "suelo_referencia_ms": SUELO_R6_MS,
-                "deriva_del_suelo": deriva,
                 "brazo_vacio": vacio,
                 "brazo_con_nivel": encode,
                 "incremental_ms": delta,
@@ -571,8 +725,16 @@ def publicar(datos: dict, *, caracterizar: bool = False) -> int:
                 "draws": draws,
                 "write_buffer_por_frame": escrituras,
                 "bytes_por_frame": bytes_frame,
-                "umbral_en_suelos": umbral_en_suelos,
-                "absoluto_ms": RENDER_CPU_MS,
+                "umbral_sobre_suelo_medido": umbral_medido,
+                "ic95_de_la_senal": list(ic),
+                "ic95_anchura_sobre_senal": anchura,
+                "mediana_por_giro": por_giro,
+                "dispersion_entre_giros": dispersion_giros,
+                "suelo_por_brazo": suelo_brazos,
+                "pases_abiertos_declarados": PASES_ABIERTOS,
+                # Informativo, **no es puerta**: el absoluto del §4 está retirado.
+                "incremental_ms_informativo": delta["p50"],
+                "presupuesto_ms_del_4": RENDER_CPU_MS,
             },
             indent=2,
         ),
@@ -582,10 +744,10 @@ def publicar(datos: dict, *, caracterizar: bool = False) -> int:
 
     if not arbitrable:
         motivo = []
-        if not nulo_ok:
-            motivo.append(f"el nulo vale el {fraccion * 100:.1f} % de la señal")
-        if not deriva_ok:
-            motivo.append(f"deriva {deriva:.4f} fuera de la banda")
+        if not precisa:
+            motivo.append(f"el IC95 de la señal vale el {anchura * 100:.1f} % de la señal")
+        if not forma_ok:
+            motivo.append(f"{pases} pasadas abiertas contra las {PASES_ABIERTOS} declaradas")
         print(
             f"{chr(10)}R6 SIN VEREDICTO: {' · '.join(motivo)}."
             f"{chr(10)}  **Esto BLOQUEA el cierre de la fase** (ver la cabecera del "
@@ -600,10 +762,10 @@ def publicar(datos: dict, *, caracterizar: bool = False) -> int:
 
 
 def main() -> int:
-    caracterizar = "--caracterizar" in sys.argv
+
     resto = [a for a in sys.argv[1:] if not a.startswith("--")]
     rondas = int(resto[0]) if resto else 41
-    return publicar(medir(rondas), caracterizar=caracterizar)
+    return publicar(medir(rondas))
 
 
 if __name__ == "__main__":
