@@ -339,3 +339,65 @@ distintas —16 cuerpos moviéndose, 1.000 consultando— y el banco no los suma
 que **no es una puerta que falte: es un hueco declarado**. Quien lo cierre tendrá
 que decidir de dónde sale la diferencia, y eso es otra decisión de dirección, no
 un ajuste.
+
+---
+
+## 8. `C14`: la puerta por absoluto que el trinquete no podía ver
+
+El CI del cierre pasó de **4 xfailed** a **3 xfailed + 1 xpassed** sin que nadie
+tocara el terreno. El xpass era `test_terrain.py::TestC14`, y la causa no era el
+motor: la pasada iba rápida. El suelo fijo salió **0,7208 ms** contra una
+referencia de 0,9882 en esa misma sesión, y `C14` comparaba **milisegundos contra
+0,5 sin denominador**. Un criterio que cambia de color con la velocidad de la
+máquina no dice nada sobre el motor.
+
+**Por qué sobrevivió seis fases.** `TestN1` de `test_publicabilidad` reconoce un
+banco **por lo que imprime**, y un `assert` dentro de la batería no imprime
+veredicto. Las cuatro puertas por absoluto que el panel de la Fase 15 destapó
+estaban todas en `benchmarks/`; el descubridor no puede ver las que viven dentro
+de `tests/`. Es un punto ciego del trinquete, no un descuido de una fase.
+
+### El arreglo, y la medida que lo demuestra
+
+`UMBRAL_SOBRE_SUELO = 0,5 / 0,9882 = 0,5060` — el mismo número dividido por la
+unidad que sigue a la máquina, que es la forma que el §4.2 admite. **No se
+afloja**, y **el estadístico no se toca**: sigue siendo el p50 global que el
+criterio nombra, porque cambiar el estadístico cuando el número no sale es lo que
+este proyecto prohíbe y ya le costó una refutación a este mismo test.
+
+**Ocho corridas, con la máquina moviéndose sola entre ellas:**
+
+| | rango | oscila |
+|---|---|---|
+| suelo fijo de la máquina | 0,6897 .. 1,0337 ms | **×1,50** |
+| los mismos datos en ms (puerta vieja) | 0,4411 .. 0,7536 | **×1,71** |
+| **cociente (puerta nueva)** | **0,6046 .. 0,7290** | **×1,21** |
+
+| | XPASS |
+|---|---|
+| puerta vieja, 0,5 ms | **3 de 8** |
+| puerta nueva, 0,5060 suelos | **0 de 8** |
+
+Misma realidad medida, mismos ficheros de datos. La puerta vieja flapeaba; la
+nueva sale roja las ocho veces, entre el 119 % y el 144 %.
+
+**Y por eso el `xfail` pasa a `strict=True`.** El `strict=False` estaba ahí
+porque la puerta era inestable por máquina; con denominador ya no lo es, así que
+si `C14` llega a pasar algún día es una noticia sobre el motor y el CI tiene que
+decirlo. Con `strict=False` no la dijo: salió XPASS en silencio.
+
+### Lo que el arreglo NO arregla, dicho
+
+La dispersión del suelo sigue saliendo entre **1,38 y 2,41** con el calentamiento
+puesto. Escribí en el código que el arranque en frío la inflaba y **medirlo lo
+desmintió**: la infla que este portátil pasivo no está quieto. Por eso se publica
+como diagnóstico y no gobierna nada — si gobernara, `C14` no arbitraría casi
+nunca, y el cociente sí arbitra.
+
+La unidad vive ahora en `tests/suelo_fijo.py`, en un solo sitio. Era la quinta
+copia a mano del mismo bloque, y el proyecto ya pagó una vez por reinventarla:
+`s28` escribía 0,8817 donde la colonia fija 0,9882 —12,08 % de presupuesto
+regalado en dos puertas, por copiar mal un número—.
+
+**Queda abierto:** el punto ciego de `TestN1` sobre `tests/`. `C14` está
+arreglado; el descubridor que debería haberlo cazado sigue sin poder mirar ahí.

@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from engine.terrain import HeightCache, HeightMap, ramp
+from suelo_fijo import SUELO_DE_REFERENCIA_MS, dispersion, en_suelos, muestrear
 
 #: Los dos parámetros que C10 declara. No son del banco: son del criterio.
 TEXEL = 1.0
@@ -234,7 +235,28 @@ class TestC14:
     """
 
     AGENTES = 32_000
+
+    #: **El presupuesto del criterio, y su forma corregida en la Fase 21.**
+    #:
+    #: El criterio dice 0,5 ms, y durante seis fases la puerta comparó
+    #: milisegundos contra ese 0,5 **sin denominador**. En esta máquina eso mide
+    #: la máquina: el 2026-08-25 el `xfail` de abajo salió **XPASS** en el CI sin
+    #: que nadie tocara el terreno, sencillamente porque la pasada iba rápida —el
+    #: suelo fijo salió 0,7208 ms contra una referencia de 0,9882 en esa misma
+    #: sesión—. Un criterio que cambia de color con la velocidad de la máquina no
+    #: dice nada sobre el motor.
+    #:
+    #: **Y sobrevivió al trinquete que existe para matarlo.** `TestN1` de
+    #: `test_publicabilidad` reconoce un banco por lo que **imprime**, y un
+    #: `assert` dentro de la batería no imprime veredicto: el descubridor no
+    #: puede ver las puertas que viven aquí. Las cuatro que el panel de la Fase
+    #: 15 destapó estaban en `benchmarks/`; ésta no, y por eso duró.
+    #:
+    #: **No se afloja al convertirla**: es el mismo 0,5 dividido por la unidad
+    #: que sigue a la máquina, que es la forma que el §4.2 admite.
     UMBRAL_MS = 0.5
+    UMBRAL_SOBRE_SUELO = round(UMBRAL_MS / SUELO_DE_REFERENCIA_MS, 4)
+
     VELOCIDAD = 1.5  # m/s, la de la marcha del banco de U2
     #: Cinco bloques de 60 frames. El criterio se evalúa sobre el **p50 global**,
     #: que es el estadístico que el criterio nombra.
@@ -256,13 +278,23 @@ class TestC14:
         return hm, pos, vel
 
     @pytest.mark.xfail(
-        reason="C14 NO se supera con la caché exacta. Medido: p50 ~0,65 ms contra "
-        "el umbral de 0,5 (130%). El diseño fijó 0,5 ms suponiendo que bastaba "
-        "con cachear la ALTURA, pero esa caché da 20 cm de error —el doble que "
-        "el sabotaje que C10 descalifica—, así que la implementación correcta "
-        "evalúa la bilineal cada frame y cuesta más. C10 y C14 no se cumplen a "
-        "la vez con esta arquitectura; la disyuntiva está en el informe de fase.",
-        strict=False,
+        reason="C14 NO se supera con la caché exacta. Medido en OCHO corridas, "
+        "con el suelo de la máquina oscilando de 0,6897 a 1,0337 ms (×1,50): el "
+        "p50 global se quedó entre 0,6046 y 0,7290 suelos contra un umbral de "
+        "0,5060 — entre el 119 % y el 144 %, ROJO las ocho veces. Los mismos "
+        "datos en milisegundos oscilan de 0,4411 a 0,7536 (×1,71) y la puerta "
+        "vieja habría dado XPASS en TRES de las ocho. El defecto es "
+        "arquitectónico; lo que flapeaba era el instrumento. El diseño fijó "
+        "0,5 ms suponiendo que "
+        "bastaba con cachear la ALTURA, pero esa caché da 20 cm de error —el "
+        "doble que el sabotaje que C10 descalifica—, así que la implementación "
+        "correcta evalúa la bilineal cada frame y cuesta más. C10 y C14 no se "
+        "cumplen a la vez con esta arquitectura; la disyuntiva está en el informe "
+        "de fase. **`strict=True`**: con denominador el cociente ya no depende de "
+        "lo rápida que vaya la pasada, así que si esto pasa alguna vez es una "
+        "noticia sobre el motor y el CI tiene que decirlo. Con `strict=False` no "
+        "lo dijo: salió XPASS en silencio el 2026-08-25.",
+        strict=True,
     )
     def test_la_cadencia_hace_que_quepa(self, capsys) -> None:
         hm, pos, vel = self._escena()
@@ -271,6 +303,21 @@ class TestC14:
         cache.update(p[:, 0], p[:, 1])
         dt = 1.0 / 60.0
         por_bloque, remuestreados, todas = [], [], []
+        # **El suelo se intercala, no se toma al final.** Un denominador medido
+        # entero antes o entero después no cancela la deriva: la mide.
+        #
+        # Y se calienta antes de contar: `bloque()` reserva sus arrays dentro, así
+        # que la primera llamada mide la reserva y no los flops.
+        #
+        # **Lo que el calentamiento NO arregla, dicho porque lo escribí al revés
+        # antes de medirlo:** la dispersión publicada sigue saliendo entre 1,38 y
+        # 2,41 con él puesto. No la inflaba el arranque en frío — la infla que
+        # este portátil pasivo no está quieto. Por eso la dispersión se publica
+        # como diagnóstico y no gobierna nada: si gobernara, este test no
+        # arbitraría casi nunca, y el cociente sí arbitra —ocho corridas, ocho
+        # rojos, con el suelo moviéndose ×1,50 entre ellas—.
+        muestrear(2)
+        suelos = muestrear()
         for _ in range(self.BLOQUES):
             bloque = []
             for _ in range(self.FRAMES):
@@ -281,23 +328,41 @@ class TestC14:
                 remuestreados.append(cache.resampled)
             por_bloque.append(float(np.median(bloque)))
             todas.extend(bloque)
+            suelos.extend(muestrear())
         mejor = min(por_bloque)
+        # **El estadístico no se toca**: sigue siendo el p50 GLOBAL que el
+        # criterio nombra. Lo que cambia es contra qué se compara. La revisión
+        # adversarial ya tumbó una versión que evaluaba «la mediana del mejor
+        # bloque», y cambiar el estadístico cuando el número no sale es
+        # exactamente lo que este proyecto prohíbe.
         p50 = float(np.median(todas))
+        cociente = en_suelos(p50, suelos)
+        suelo_p50 = float(np.median(suelos))
         t = np.array(todas)
         r = np.array(remuestreados)
         with capsys.disabled():
             print(
                 f"\nC14 - {self.AGENTES} agentes a {self.VELOCIDAD} m/s, "
                 f"texel {TEXEL} m, heightmap 1024x1024\n"
+                f"  suelo fijo intercalado: p50 {suelo_p50:.4f} ms · "
+                f"dispersion {dispersion(suelos):.3f} · "
+                f"deriva {suelo_p50 / SUELO_DE_REFERENCIA_MS:.3f} "
+                f"(diagnostico, no puerta)\n"
                 f"  medianas por bloque: {[round(v, 4) for v in por_bloque]}\n"
-                f"  p50 GLOBAL {p50:.4f} ms (umbral {self.UMBRAL_MS}) -> "
-                f"{p50 / self.UMBRAL_MS:.0%}  | mejor bloque {mejor:.4f}\n"
+                f"  p50 GLOBAL {cociente:.4f} suelos (umbral "
+                f"{self.UMBRAL_SOBRE_SUELO}) -> {cociente / self.UMBRAL_SOBRE_SUELO:.0%}\n"
+                f"  informativo, NO es la puerta: {p50:.4f} ms · "
+                f"mejor bloque {mejor:.4f} ms\n"
                 f"  global: p50 {np.median(t):.4f} - p99 "
                 f"{np.percentile(t, 99):.4f} - max {t.max():.4f}\n"
+                f"  estado termico: no controlado, portatil pasivo\n"
                 f"  CADENCIA: {np.median(r):.0f} agentes remuestreados por frame "
                 f"({np.median(r) / self.AGENTES:.2%})"
             )
-        assert p50 <= self.UMBRAL_MS, f"p50 global {p50:.4f} ms (mejor bloque {mejor:.4f})"
+        assert cociente <= self.UMBRAL_SOBRE_SUELO, (
+            f"p50 global {cociente:.4f} suelos ({p50:.4f} ms sobre un suelo de "
+            f"{suelo_p50:.4f}), umbral {self.UMBRAL_SOBRE_SUELO}"
+        )
 
     def test_el_sabotaje_es_muestrear_a_todos(self, capsys) -> None:
         """**B7, replicado.** Es el camino que el diseno daba por imposible.
