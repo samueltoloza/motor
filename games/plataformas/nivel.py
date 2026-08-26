@@ -110,6 +110,13 @@ def build_level():
     return verts, np.arange(len(v), dtype=np.uint32)
 
 
+#: Donde se coloca la plataforma movil en el mundo. Vive aqui y no en el bucle
+#: del juego porque el **cocinado** tambien la necesita: desde la Fase 22 la
+#: plataforma sale al `.glb` como un nodo propio con su transformada, y ese nodo
+#: y el que el juego construye tienen que estar en el mismo sitio.
+PLATAFORMA_CENTRO = (20.0, 0.9, 30.0)
+
+
 def build_platform(size: float = 5.0, divisions: int = 4):
     """La plataforma móvil, en **espacio local** y centrada en su origen.
 

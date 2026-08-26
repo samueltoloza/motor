@@ -626,6 +626,38 @@ def import_glb(data: bytes) -> MeshAsset:
     else:
         trabajo = [(i, None) for i in range(len(meshes))]
 
+    return _merge_work(gltf, binary, trabajo)
+
+
+def import_instances(data: bytes, instances) -> MeshAsset:
+    """Funde **solo** las instancias dadas en un `MeshAsset` de mundo.
+
+    `import_glb` funde la escena entera, y eso es lo correcto mientras todo el
+    `.glb` sea geometría estática. Desde el subsistema 79 no lo es: una escena
+    puede traer nodos que el juego quiere **por separado** —una plataforma
+    móvil, que necesita su malla en espacio local y su transformada aparte— y
+    fundirlos con el nivel produce geometría fantasma: una copia inmóvil de la
+    plataforma clavada donde estaba al cocinar.
+
+    Ese defecto no es hipotético. Al regenerar el asset del slice con el nodo
+    dinámico dentro y **sin** tocar el consumidor, dos observables del
+    subsistema 66 se cayeron: el cuerpo se apoyaba en la copia estática y el
+    transporte dejaba de tener sobre qué actuar.
+
+    **Qué nodos son especiales es del juego**, no del motor: aquí solo se recibe
+    la lista. `SceneNode.world` decide dónde va cada uno, así que pasar un nodo
+    con la identidad lo trae en espacio local.
+    """
+    gltf, binary = parse_glb(data)
+    trabajo = [(node.mesh, node.world) for node in instances]
+    if not trabajo:
+        raise AssetError("no se dio ninguna instancia que fundir")
+    return _merge_work(gltf, binary, trabajo)
+
+
+def _merge_work(gltf: dict, binary, trabajo) -> MeshAsset:
+    """El fundido: una malla de mundo desde `(índice de malla, transformada)`."""
+    meshes = gltf.get("meshes", [])
     vertex_blocks: list[np.ndarray] = []
     index_blocks: list[np.ndarray] = []
     submeshes: list[tuple[int, int, int]] = []
@@ -742,17 +774,50 @@ def export_glb(mesh: MeshAsset, *, materials=(), name: str = "mesh") -> bytes:
     llevan. Un material que ninguna submalla pida se escribe igual: el `.glb` es
     un fichero, no una tabla de la GPU, y quitarlo aquí renumeraría los demás.
     """
-    vertices = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
-    indices = np.ascontiguousarray(mesh.indices, dtype=np.uint32)
-    if vertices.ndim != 2 or vertices.shape[1] != VERTEX_FLOATS:
-        raise AssetError(f"vértices con forma {vertices.shape}, se esperaba (v, {VERTEX_FLOATS})")
+    return export_scene_glb([SceneEntry(mesh=mesh, name=name)], materials=materials)
 
-    positions_out = np.ascontiguousarray(vertices[:, 0:3])
-    normals_out = np.ascontiguousarray(vertices[:, 3:6])
-    uvs = np.ascontiguousarray(vertices[:, 6:8])
+
+@dataclass(frozen=True, slots=True)
+class SceneEntry:
+    """Una malla de la escena a exportar, con su nodo.
+
+    `extras` viaja al nodo **sin interpretar**: es lo que permite marcar una
+    plataforma como dinámica desde la herramienta que la autora, sin que el
+    motor sepa qué significa «dinámica».
+    """
+
+    mesh: MeshAsset
+    name: str = "mesh"
+    translation: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    extras: dict | None = None
+
+
+def export_scene_glb(entries, *, materials=()) -> bytes:
+    """Escribe un `.glb` con **varios nodos**, cada uno con su malla.
+
+    ## Por qué existe
+
+    `export_glb` estaba **cableado a un solo nodo** y no sabía emitir
+    transformadas ni `extras`. El panel de la Fase 22 lo midió, y es lo que
+    impedía el subsistema 79: un nodo marcado como dinámico no puede salir del
+    cocinado con su malla propia si el fichero no sabe representarlo.
+
+    `export_glb` delega aquí con una sola entrada, así que **hay una sola
+    implementación del formato**. Cinco copias de un escritor binario son cinco
+    sitios donde el offset se puede escribir mal, y ése fue el argumento para
+    escribir `export_glb` en la Fase 21.
+
+    Todas las mallas comparten **un buffer**; cada una trae sus accessors.
+    """
+    entries = list(entries)
+    if not entries:
+        raise AssetError("una escena sin mallas no es un `.glb` válido")
 
     binary_data = bytearray()
     buffer_views: list[dict] = []
+    accessors: list[dict] = []
+    meshes_out: list[dict] = []
+    nodes_out: list[dict] = []
 
     def _add_view(raw: bytes, *, target_hint: int | None = None) -> int:
         # glTF alinea el offset de un bufferView al tamaño de su componente; con
@@ -765,32 +830,85 @@ def export_glb(mesh: MeshAsset, *, materials=(), name: str = "mesh") -> bytes:
         buffer_views.append(entry)
         return len(buffer_views) - 1
 
-    view_pos = _add_view(positions_out.tobytes(), target_hint=34962)  # ARRAY_BUFFER
-    view_nrm = _add_view(normals_out.tobytes(), target_hint=34962)
-    view_uv = _add_view(uvs.tobytes(), target_hint=34962)
-    view_idx = _add_view(indices.tobytes(), target_hint=34963)  # ELEMENT_ARRAY_BUFFER
+    for entry in entries:
+        mesh = entry.mesh
+        vertices = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
+        indices = np.ascontiguousarray(mesh.indices, dtype=np.uint32)
+        if vertices.ndim != 2 or vertices.shape[1] != VERTEX_FLOATS:
+            raise AssetError(
+                f"vértices con forma {vertices.shape}, se esperaba (v, {VERTEX_FLOATS})"
+            )
 
-    accessors: list[dict] = [
-        {
-            "bufferView": view_pos,
-            "componentType": _FLOAT32,
-            "count": len(vertices),
-            "type": "VEC3",
-            # `min`/`max` son **obligatorios** en POSITION por la spec, y no son
-            # decorativos: un visor los usa para encuadrar sin leer el binario.
-            "min": [float(v) for v in positions_out.min(axis=0)],
-            "max": [float(v) for v in positions_out.max(axis=0)],
-        },
-        {
-            "bufferView": view_nrm,
-            "componentType": _FLOAT32,
-            "count": len(vertices),
-            "type": "VEC3",
-        },
-        {"bufferView": view_uv, "componentType": _FLOAT32, "count": len(vertices), "type": "VEC2"},
-    ]
+        positions_out = np.ascontiguousarray(vertices[:, 0:3])
+        normals_out = np.ascontiguousarray(vertices[:, 3:6])
+        uvs = np.ascontiguousarray(vertices[:, 6:8])
 
-    submesh_list = mesh.submeshes or ((0, len(indices), -1),)
+        view_pos = _add_view(positions_out.tobytes(), target_hint=34962)  # ARRAY_BUFFER
+        view_nrm = _add_view(normals_out.tobytes(), target_hint=34962)
+        view_uv = _add_view(uvs.tobytes(), target_hint=34962)
+        view_idx = _add_view(indices.tobytes(), target_hint=34963)  # ELEMENT_ARRAY_BUFFER
+
+        base = len(accessors)
+        accessors.extend(
+            [
+                {
+                    "bufferView": view_pos,
+                    "componentType": _FLOAT32,
+                    "count": len(vertices),
+                    "type": "VEC3",
+                    # `min`/`max` son **obligatorios** en POSITION por la spec, y
+                    # no son decorativos: un visor los usa para encuadrar sin
+                    # leer el binario.
+                    "min": [float(v) for v in positions_out.min(axis=0)],
+                    "max": [float(v) for v in positions_out.max(axis=0)],
+                },
+                {
+                    "bufferView": view_nrm,
+                    "componentType": _FLOAT32,
+                    "count": len(vertices),
+                    "type": "VEC3",
+                },
+                {
+                    "bufferView": view_uv,
+                    "componentType": _FLOAT32,
+                    "count": len(vertices),
+                    "type": "VEC2",
+                },
+            ]
+        )
+
+        submesh_list = mesh.submeshes or ((0, len(indices), -1),)
+        primitives = _emit_primitives(accessors, submesh_list, view_idx, base)
+
+        node: dict = {"name": entry.name, "mesh": len(meshes_out)}
+        # La traslación solo se escribe si existe: un `.glb` de una sola malla
+        # tiene que salir igual que antes de que esta función supiera de nodos.
+        if any(entry.translation):
+            node["translation"] = [float(c) for c in entry.translation]
+        if entry.extras is not None:
+            node["extras"] = entry.extras
+        nodes_out.append(node)
+        meshes_out.append({"name": entry.name, "primitives": primitives})
+
+    gltf: dict = {
+        "asset": {"version": "2.0", "generator": "motor/engine.assets.gltf.export_glb"},
+        "scene": 0,
+        "scenes": [{"nodes": list(range(len(nodes_out)))}],
+        "nodes": nodes_out,
+        "meshes": meshes_out,
+        "buffers": [{"byteLength": len(binary_data)}],
+        "bufferViews": buffer_views,
+        "accessors": accessors,
+    }
+    return _finish_glb(gltf, binary_data, materials)
+
+
+def _emit_primitives(accessors: list[dict], submesh_list, view_idx: int, base: int):
+    """Una primitiva por submalla, todas compartiendo POSITION/NORMAL/TEXCOORD.
+
+    `base` es el índice del primer accessor de **esta** malla: con varias mallas
+    en el mismo fichero, los índices de atributo ya no son 0, 1 y 2.
+    """
     primitives: list[dict] = []
     for first, count, material in submesh_list:
         accessors.append(
@@ -804,24 +922,18 @@ def export_glb(mesh: MeshAsset, *, materials=(), name: str = "mesh") -> bytes:
             }
         )
         prim: dict = {
-            "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2},
+            "attributes": {"POSITION": base, "NORMAL": base + 1, "TEXCOORD_0": base + 2},
             "indices": len(accessors) - 1,
             "mode": 4,
         }
         if material >= 0:
             prim["material"] = int(material)
         primitives.append(prim)
+    return primitives
 
-    gltf: dict = {
-        "asset": {"version": "2.0", "generator": "motor/engine.assets.gltf.export_glb"},
-        "scene": 0,
-        "scenes": [{"nodes": [0]}],
-        "nodes": [{"name": name, "mesh": 0}],
-        "meshes": [{"name": name, "primitives": primitives}],
-        "buffers": [{"byteLength": len(binary_data)}],
-        "bufferViews": buffer_views,
-        "accessors": accessors,
-    }
+
+def _finish_glb(gltf: dict, binary_data, materials) -> bytes:
+    """Serializa el contenedor. Los materiales y el empaquetado, en un sitio."""
     if materials:
         gltf["materials"] = [
             {

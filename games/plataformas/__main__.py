@@ -62,7 +62,7 @@ from engine.collision import (
     find_walls,
     rigid,
 )
-from games.plataformas.nivel import EXTENT, build_platform
+from games.plataformas.nivel import EXTENT, PLATAFORMA_CENTRO
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -132,7 +132,6 @@ RUTA = [
 ]
 
 #: Dónde vive la plataforma y cuánto recorre.
-PLATAFORMA_CENTRO = np.array([20.0, 0.9, 30.0])
 PLATAFORMA_RECORRIDO = 3.0
 
 #: Frames como mucho por tramo de la ruta. El guion avanza **por llegada** y
@@ -182,8 +181,10 @@ def _nivel_del_glb():
     volver a `build_level()` en silencio dejaría el observable del 74 en pie
     —hay triángulos, hay nivel— con el importador entero sin ejercer.
     """
-    from engine.assets import import_glb, import_materials, parse_glb
-    from games.plataformas.cocinar_nivel import DESTINO
+    import dataclasses
+
+    from engine.assets import import_instances, import_materials, import_scene, parse_glb
+    from games.plataformas.cocinar_nivel import DESTINO, MARCA_MOTOR
 
     if not DESTINO.exists():
         raise SystemExit(
@@ -192,7 +193,30 @@ def _nivel_del_glb():
         )
     datos = DESTINO.read_bytes()
     gltf, binario = parse_glb(datos)
-    return import_glb(datos), gltf, binario, import_materials(gltf)
+
+    # **El nodo marcado NO entra en el nivel estatico**, y esa separacion es el
+    # subsistema 79. Fundirlo con el resto produce geometria fantasma: una copia
+    # inmovil de la plataforma clavada donde estaba al cocinar. No es
+    # hipotetico: al regenerar el asset con el nodo dentro y sin tocar este
+    # consumidor, dos observables del 66 se cayeron -- el cuerpo se apoyaba en
+    # la copia estatica y el transporte se quedaba sin sobre que actuar.
+    #
+    # Que un nodo sea «dinamico» lo decide el JUEGO. El motor solo trae la marca.
+    nodos = import_scene(datos)
+    estaticos = [n for n in nodos if not n.marked(MARCA_MOTOR)]
+    dinamicos = [n for n in nodos if n.marked(MARCA_MOTOR)]
+    malla = import_instances(datos, estaticos)
+    # En espacio LOCAL: su transformada la coloca, y hornear la posicion en los
+    # vertices obligaria a reindexarla cada vez que se mueve.
+    moviles = [
+        (
+            import_instances(datos, [dataclasses.replace(n, world=np.eye(4))]),
+            tuple(float(c) for c in n.world[:3, 3]),
+            n.extras[MARCA_MOTOR],
+        )
+        for n in dinamicos
+    ]
+    return malla, gltf, binario, import_materials(gltf), moviles
 
 
 class _Pintor:
@@ -312,7 +336,7 @@ def construir_mundo() -> dict:
     algo, y el sintoma seria chocarse contra una geometria que no es la que se
     ve.
     """
-    malla, gltf, binario, materiales = _nivel_del_glb()
+    malla, gltf, binario, materiales, moviles = _nivel_del_glb()
     grid = TriangleGrid(CollisionMesh(malla.vertices, malla.indices), cell_size=CELDA_DEL_NIVEL)
     return {
         "malla": malla,
@@ -320,6 +344,7 @@ def construir_mundo() -> dict:
         "gltf": gltf,
         "binario": binario,
         "materiales": materiales,
+        "moviles": moviles,
     }
 
 
@@ -371,8 +396,16 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
                 "pintor": pintor,
             }
         )
-    plataforma_grid = TriangleGrid(CollisionMesh(*build_platform()), cell_size=1.25)
-    plataforma = DynamicMesh(plataforma_grid, source_id=1, transform=rigid(None, PLATAFORMA_CENTRO))
+    # **La plataforma sale del `.glb`, no de `build_platform()`.** Es el
+    # subsistema 79: hasta la Fase 22 el cocinado la aplanaba, asi que habia que
+    # construirla en Python al lado de un nivel que si venia del fichero.
+    malla_movil, centro_movil, marca = mundo_del_nivel["moviles"][0]
+    plataforma_grid = TriangleGrid(
+        CollisionMesh(malla_movil.vertices, malla_movil.indices), cell_size=1.25
+    )
+    plataforma = DynamicMesh(
+        plataforma_grid, source_id=int(marca["source_id"]), transform=rigid(None, centro_movil)
+    )
 
     mundo = DynamicWorld(mundo_estatico)
     mundo.add(plataforma)

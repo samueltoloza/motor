@@ -129,10 +129,19 @@ def _saboteado(data: bytes, cual: str):
     Se reescribe en vez de mutar el importador porque `_evaluar` es una función
     pura sobre geometría: así el mismo criterio juzga al motor y al defecto, y el
     número que separa queda publicado.
+
+    **El aplanado sale de `scene_instances`, el del MOTOR, y no del oráculo.**
+    Lo cambió la Fase 22 porque el panel lo midió: con el oráculo como base,
+    romper `scene_instances` de tres formas distintas dejaba **0 de 4 sabotajes**
+    sin separar — el brazo estaba aislado del código que decía vigilar. Ahora el
+    defecto se aplica *encima* de lo que el motor produce, así que si el motor
+    cambia, el sabotaje lo nota.
     """
-    from gltf_oraculo import accessor, instancias, matriz_de_nodo
+    from engine.assets.gltf import scene_instances
+    from gltf_oraculo import accessor, matriz_de_nodo
 
     gltf, binario = leer_glb(data)
+    del_motor = scene_instances(gltf)
     posiciones, normales, triangulos = [], [], []
     base = 0
 
@@ -141,12 +150,9 @@ def _saboteado(data: bytes, cual: str):
         trabajo = [(i, np.eye(4)) for i in range(len(gltf["meshes"]))]
     elif cual == "sin_padre":
         # Solo la matriz local del nodo: la cadena de padres se pierde.
-        trabajo = [
-            (int(gltf["nodes"][i["nodo"]]["mesh"]), matriz_de_nodo(gltf["nodes"][i["nodo"]]))
-            for i in instancias(gltf)
-        ]
+        trabajo = [(int(mesh), matriz_de_nodo(gltf["nodes"][nodo])) for nodo, mesh, _m in del_motor]
     else:
-        trabajo = [(i["mesh"], i["mundo"]) for i in instancias(gltf)]
+        trabajo = [(mesh, mundo) for _nodo, mesh, mundo in del_motor]
 
     for mesh_index, mundo in trabajo:
         det = float(np.linalg.det(mundo[:3, :3]))

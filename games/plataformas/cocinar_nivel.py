@@ -31,9 +31,9 @@ import pathlib
 
 import numpy as np
 
-from engine.assets import GltfMaterial, MeshAsset, export_glb
+from engine.assets import GltfMaterial, MeshAsset, SceneEntry, export_scene_glb
 from engine.collision import CollisionMesh, SurfaceClass
-from games.plataformas.nivel import build_level
+from games.plataformas.nivel import PLATAFORMA_CENTRO, build_level, build_platform
 
 #: Dónde vive el nivel cocinado. Se versiona: es un asset del producto, no un
 #: intermedio de compilación, y un slice que no arranca sin cocinar antes es un
@@ -70,7 +70,39 @@ def _uv_planar(posiciones: np.ndarray, normales: np.ndarray) -> np.ndarray:
 
 def cocinar() -> MeshAsset:
     """El `MeshAsset` del nivel, con sus tres submallas por clase de superficie."""
-    vertices, faces = build_level()
+    return _cocinar(*build_level())
+
+
+#: La marca que el motor transporta y el juego interpreta. **El motor no sabe
+#: que significa «dinamico»**: solo lleva el diccionario del nodo hasta aqui.
+MARCA_MOTOR = "motor"
+
+
+def cocinar_escena():
+    """Las dos mallas del nivel: la estatica y la plataforma **movil**.
+
+    Hasta la Fase 22 el cocinado aplanaba el grafo entero, asi que una
+    plataforma autorada no tenia donde moverse en tiempo de ejecucion y habia
+    que construirla en Python. Ahora sale como **nodo propio**, con su malla en
+    espacio local, su transformada inicial y su marca.
+
+    La plataforma va centrada en su origen a proposito: una malla con su
+    posicion horneada en los vertices obligaria a reindexarla cada vez que se
+    mueve, y el 93 % del coste de reinsertar es reconstruir el indice.
+    """
+    return [
+        SceneEntry(mesh=cocinar(), name="nivel"),
+        SceneEntry(
+            mesh=_cocinar(*build_platform()),
+            name="plataforma",
+            translation=tuple(float(c) for c in PLATAFORMA_CENTRO),
+            extras={MARCA_MOTOR: {"dynamic": True, "source_id": 1}},
+        ),
+    ]
+
+
+def _cocinar(vertices, faces) -> MeshAsset:
+    """Una malla cocinada: sopa plana, reordenada por clase de superficie."""
     malla = CollisionMesh(vertices, faces)
 
     v0 = np.asarray(malla.v0, dtype=np.float32)
@@ -118,19 +150,26 @@ def cocinar() -> MeshAsset:
 
 
 def main() -> int:
-    malla = cocinar()
-    datos = export_glb(malla, materials=MATERIALES, name="nivel-plataformas")
+    escena = cocinar_escena()
+    datos = export_scene_glb(escena, materials=MATERIALES)
     DESTINO.parent.mkdir(parents=True, exist_ok=True)
     DESTINO.write_bytes(datos)
 
-    print(f"nivel cocinado en {DESTINO.relative_to(pathlib.Path.cwd())}")
-    print(f"  {malla.triangle_count} triangulos - {len(malla.vertices)} vertices")
-    print(f"  {len(datos):,} B de .glb")
-    for (primero, cuantos, material), mat in zip(malla.submeshes, MATERIALES, strict=False):
+    print(f"escena cocinada en {DESTINO.relative_to(pathlib.Path.cwd())}")
+    print(f"  {len(datos):,} B de .glb - {len(escena)} nodos")
+    for entrada in escena:
+        malla = entrada.mesh
+        marca = "" if entrada.extras is None else f" - extras {entrada.extras}"
         print(
-            f"    submalla {mat.name:>6}: {cuantos // 3:4d} triangulos "
-            f"desde el indice {primero} - material {material}"
+            f"  nodo {entrada.name!r}: {malla.triangle_count} triangulos, "
+            f"{len(malla.vertices)} vertices, en {entrada.translation}{marca}"
         )
+        for primero, cuantos, material in malla.submeshes:
+            nombre = MATERIALES[material].name if 0 <= material < len(MATERIALES) else "?"
+            print(
+                f"    submalla {nombre:>6}: {cuantos // 3:4d} triangulos "
+                f"desde el indice {primero} - material {material}"
+            )
     return 0
 
 
