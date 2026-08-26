@@ -1,13 +1,19 @@
 # Estado del motor — informe transversal
 
-**Fecha:** 2026-08-23 · **Fases 0–19 cerradas** · **1.668 tests** con `--hardware`
+**Fecha:** 2026-08-25 · **Fases 0–21 cerradas** · **1.894 tests** con `--hardware`
+
+> **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
+> tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
+> cerró y lo apuntó como deuda suya. Queda escrito porque es el mismo modo de
+> fallo que el §7 describe para los criterios: **un instrumento que no se mira no
+> avisa de que no se está mirando.**
 
 Este documento reúne, en un solo sitio, **qué hay implementado y qué mide cada
 pieza**. No sustituye a los informes de fase: cada número de aquí sale de uno de
 ellos y enlaza a él. Lo que añade es la vista de conjunto — qué se optimizó, con
 qué factor, y qué sigue sin cerrarse.
 
-**Máquina de referencia, la misma en las veinte fases:** Intel Core i7-1065G7 (Ice
+**Máquina de referencia, la misma en las veintidós fases:** Intel Core i7-1065G7 (Ice
 Lake, 4c/8t) · 16 GB · Intel Iris Plus (iGPU) · Windows 10 · CPython 3.14.6
 (MSVC, GIL) · numpy 2.5.1 · wgpu-py 0.31.1 · glfw 2.10.2.
 
@@ -23,55 +29,82 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 
 | Paquete | Ficheros | Líneas | Qué es |
 |---|---|---|---|
-| `engine.render` | 22 | 8.193 | Features, pases, PBR, sombras y cascadas, post, raymarcher, partículas, skinning, transform, terreno |
-| `engine.assets` | 12 | 3.673 | Identidad, cocinado, glTF, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
-| `engine.rhi` | 4 | 2.835 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
-| `engine.net` | 10 | 3.420 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
+| `engine.render` | 23 | 8.984 | Features, pases, PBR, sombras y cascadas, post, raymarcher, partículas, skinning, transform, terreno, **nivel por submalla** |
+| `engine.assets` | 12 | 4.301 | Identidad, cocinado, glTF **con grafo de nodos y materiales**, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
+| `engine.net` | 10 | 3.896 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
+| `engine.rhi` | 4 | 3.001 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
+| `engine.collision` | 7 | 2.604 | **Fase 20.** Malla de triángulos, rejilla, las tres consultas, raycast, resolución de movimiento, plataformas móviles |
 | `engine.ecs` | 8 | 1.846 | Arquetipos columnar, queries duales, command buffers, prefabs y escenas |
 | `engine.light` | 4 | 1.142 | Luces, clustering Forward+, IBL difuso y especular |
 | `engine.anim` | 5 | 1.041 | Contactos, mezcla por peso, grafo con *stride warping*, root motion |
-| `engine.physics` | 3 | 947 | Colisión, solver Jacobi, verificadores, velocidad/masa/gravedad |
+| `engine.physics` | 3 | 947 | Colisión de círculos, solver Jacobi, verificadores, velocidad/masa/gravedad |
+| `engine.audio` | 6 | 915 | Mezclador, panoramización, atenuación, **decodificador WAV** |
 | `engine.platform` | 4 | 901 | Ventana, entrada, mando |
 | `engine.spatial` | 3 | 878 | Rejilla uniforme, raycast, consulta por radio |
 | `engine.serial` | 4 | 858 | Guardado, carga, checksum, scratch de módulo y su arena por-`World` |
 | `engine.runtime` | 2 | 801 | El bucle de frame y la raíz de composición |
 | `engine.core` | 8 | 764 | Config, relojes, log, política de GC |
-| `engine.audio` | 5 | 721 | Mezclador, panoramización, atenuación |
-| `engine.native` | 4 | 666 | Frontera ctypes y envoltorios del Nivel C |
+| `engine.native` | 4 | 747 | Frontera ctypes y envoltorios del Nivel C |
 | `engine.terrain` | 3 | 618 | Heightmap, muestreo bilineal, gradiente, malla por chunks |
 | `engine.picking` | 2 | 549 | Pase de identificadores y consulta asíncrona |
 | `engine.text` | 2 | 509 | Atlas de glifos |
 | `engine.jobs` | 3 | 480 | Scheduler declarativo, ejecutores |
 | `engine.ai` | 3 | 361 | Utilidad y decisión vectorizada |
-| `engine.compute`, `.ui` | 5 | 519 | Kernels de compute, interfaz inmediata |
+| `engine.compute` | 2 | 289 | Kernels de compute |
+| `engine.camera` | 2 | 274 | **Fase 20.** Cámara de seguimiento con colisión |
+| `engine.ui` | 3 | 251 | Interfaz inmediata |
+
+**Dos paquetes nuevos en dos fases**, los dos de la [20](fase20-informe.md): `engine.collision`, que es
+lo que separa un motor de agentes sobre un plano de uno que sabe qué es una pared,
+y `engine.camera`. La Fase 21 no añadió paquete: creció `assets` y `render`.
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **31.746 líneas** |
-| **Nivel C** (`src/engine/native/*.c`) | **664 líneas** |
-| **Tests** | **34.775 líneas** · 73 ficheros · 1.617 tests |
-| **Bancos** (`benchmarks/`) | **13.987 líneas** · 54 ficheros |
-| **Juegos** (`games/`) | **4.532 líneas** |
-| **Documentación** (`docs/`) | **24.861 líneas** · 90 ficheros |
+| **Motor** (`src/engine`, Python) | **36.981 líneas** · 128 ficheros |
+| **Nivel C** (`src/engine/native/*.c`) | **713 líneas** |
+| **Tests** | **43.001 líneas** · 94 ficheros · 1.894 tests |
+| **Bancos** (`benchmarks/`) | **15.768 líneas** · 58 ficheros |
+| **Juegos** (`games/`) | **5.659 líneas** · 19 ficheros |
+| **Documentación** (`docs/`) | **30.446 líneas** · 106 ficheros |
 
 La proporción que importa, y **sigue separándose**: hay **más líneas de test y
-banco (48.762) que de motor y juego (36.278)**. En la Fase 11 estaban casi
+banco (58.769) que de motor y juego (42.640)**. En la Fase 11 estaban casi
 empatadas (30.186 contra 27.845), en la 13 el instrumento pesaba un 15 % más, en
-la 14 un 23 %, en la 15 un 27 %, en la 16 un 31 %, y hoy un **34 %**.
+la 14 un 23 %, en la 15 un 27 %, en la 16 un 31 %, en la 19 un 34 %, y hoy un
+**38 %**.
 
 La Fase 14 lo enseñó en un cociente extremo: 294 líneas de producción contra
 2.870 de instrumento, **9,8×**. Y aquí hay que declarar la unidad, porque la
 serie no se sostenía: el **+382 contra +960** que la Fase 15 publicó no reproduce
 con ningún recorte del repositorio. Medido con un comando único y escrito
 —`git diff --shortstat <cierre anterior> <cierre> -- src games` frente a
-`-- tests benchmarks`, líneas netas— la serie real es: **Fase 15, +652 contra
-+2.250 (3,45×)**; **Fase 16, +792 contra +2.638 (3,33×)**; **Fase 17, +159 contra
-+1.315 (8,3×)**. El salto de la 17 no es celo: es una fase **del instrumento**,
-donde la producción que se toca es la del juego que mide y todo lo demás son
-bancos y tests. El cociente alto es lo que se espera cuando lo que se construye
-es el aparato, no el motor.
+`-- tests benchmarks`, **líneas netas**— la serie real es:
 
-No es celo. Es que en dieciséis fases el modo de fallo dominante no ha sido
+| Fase | Producción | Instrumento | Cociente |
+|---|---|---|---|
+| 15 | +652 | +2.250 | 3,45× |
+| 16 | +792 | +2.638 | 3,33× |
+| 17 | +159 | +1.315 | 8,3× |
+| 18 | +371 | +1.371 | 3,70× |
+| 19 | +466 | +711 | 1,53× |
+| **20** | **+3.630** | **+2.795** | **0,77×** |
+| **21** | **+1.988** | **+5.275** | **2,65×** |
+
+El salto de la 17 no es celo: es una fase **del instrumento**, donde la producción
+que se toca es la del juego que mide y todo lo demás son bancos y tests. El
+cociente alto es lo que se espera cuando lo que se construye es el aparato.
+
+**Los dos extremos nuevos dicen cosas distintas y conviene no confundirlos.** El
+0,77× de la Fase 20 es el más bajo de la serie y **no significa que se midiera
+poco**: su oráculo de fuerza bruta (269 líneas) vive en `src/` porque la
+Constitución §2 lo quiere conservado como referencia, así que cuenta como
+producción. El 2,65× de la 21 tampoco es celo: **más de la mitad del instrumento
+de esa fase se escribió después de que el código estuviera hecho**, arreglando
+criterios que no arbitraban —cinco de seis— y cerrando el punto ciego de las
+puertas por absoluto. Es instrumento que existe porque el instrumento anterior
+falló, no porque la fase fuera cuidadosa.
+
+No es celo. Es que en veintidós fases el modo de fallo dominante no ha sido
 escribir código incorrecto, sino **medirlo con un instrumento que no podía verlo
 fallar**. La Fase 15 lo llevó al extremo —sus **cinco criterios nuevos aprobaban
 el código sin el mecanismo que existían para medir**— y la 16 lo repitió en el
@@ -192,6 +225,51 @@ ratificada por el director al abrir la Fase 13 y aplicada: de «~5.000» a
 «≥ 32.000 medido».** El número viejo se conserva acotado al patrón que aquella
 medida cubría —lógica por-entidad en bucle de Python, no vectorizada—, porque
 para ese patrón sigue siendo cierto.
+
+### Render CPU — el reparto de 1,5 ms, y el primer banco que consigue arbitrarlo
+
+Los números salen de [`R6`](fase21-informe.md) y [`S6`](fase20-informe.md), con su
+JSON en `docs/fase21-r6.json` y `docs/fase20-s28.json`.
+
+| Qué | Medido | Puerta | Fase |
+|---|---|---|---|
+| **`R6`** — coste **incremental** de dibujar el nivel | **0,2372 suelos** (0,3256 ms) | 1,0892 suelos — margen **×4,6** | 21 |
+| | 131.072 triángulos · 16 submallas · 5 emisiones en 2 pasadas · 125 llamadas RHI | | |
+| **`S6`** — movimiento de 16 cuerpos | 1,1229 suelos | 1,0119 — **rojo** | 20 |
+| **`S6`** — consulta de 1.000 cuerpos | 2,5549 suelos | 0,7387 — **rojo por ×3,46** | 20 |
+
+**`R6` es el primer banco de presupuesto que arbitra en esta máquina en cuatro
+fases**, y lo que hizo falta para conseguirlo es la parte reutilizable:
+
+1. **Medir el incremental, no el total.** El ruido del régimen —vsync, apertura
+   de pasadas, bucle de frames— vale **2,823 de dispersión con nada dibujado**.
+   Está en los dos brazos, así que al restar **se cancela**; juzgar el total
+   obligaba a que ese ruido cupiera dentro de una puerta, y no cabe ni puede.
+2. **Tres brazos intercalados** —`vacío A`, `nivel`, `vacío B`— con la posición
+   rotada cada tres rondas, y **un bloque de suelo detrás de cada brazo**. Medir
+   el denominador una sola vez, justo tras el `finish()` del frame caro, lo
+   inflaba **×1,30** y siempre a favor de aprobar.
+3. **Que la corrida arbitre lo decide el IC95 de su propia señal** (14,1 % de
+   anchura, límite 40 %), remuestreando rondas completas. La versión anterior lo
+   decidía un control nulo que **no ordena las corridas por precisión**: una
+   pasaba el nulo al 3,0 % con un IC95 del 55 %, y otra lo fallaba al 30,2 % con
+   el mejor IC95 de todas.
+4. **Retirar la banda de deriva.** Ver más abajo — es una propiedad de esta
+   máquina, no de este banco.
+
+**La lección de plataforma, que gobierna a todos los bancos:** el protocolo de dos
+corridas —una caracteriza el suelo, otra juzga contra él— **pide una estabilidad
+que este portátil no tiene**. Bajo trabajo sostenido de GPU se calienta de forma
+monótona, así que una referencia tomada en frío y un veredicto tomado después
+derivan hacia arriba **siempre**: medido, con las tres puertas en verde, la
+corrida salió SIN VEREDICTO por deriva **1,1653**. Hoy cada corrida juzga contra
+el suelo que ella misma midió, pareado ronda a ronda. **Lo que se pierde con eso,
+declarado:** el escalado uniforme queda cubierto, el **desigual no** — si la
+contención de GPU castiga la emisión del nivel más que a los flops de numpy, el
+cociente sube sin que el suelo lo compense.
+
+`S6` sigue **sin arbitrar**, y por otra vía: su dispersión de suelo sale 1,696
+sobre un límite de 1,30. Sus dos brazos están rojos con la máquina como esté.
 
 ### GPU
 
@@ -473,6 +551,39 @@ holgura real son **0,92 MB/s** — el único denominador, donde antes había tre
 (2,74 / 1,16 / 0,95, con un factor 2,36× entre los dos primeros). C2 sigue
 publicando un suelo de 16 B cuando el del cable pasó de 30 a **42 B**.
 
+### Superficies y cámara ([Fase 20](fase20-informe.md))
+
+| Pieza | Qué se garantiza | El número |
+|---|---|---|
+| **Colisión de malla** | El cuerpo no atraviesa una pared en el nivel real | recorrido completo del recinto **sin escapar** |
+| | Las tres consultas contra oráculo de fuerza bruta | el oráculo vive en `src/` por Constitución §2 |
+| **Plataformas** | Solo transformadas rígidas, **con guarda** (`NotRigid`) | la revisión midió **6 m** de error de ida y vuelta con escala 2× |
+| **Cámara** | No vive pegada a la nuca en el nivel real | el numerador **se congelaba en el frame 327**: la fracción bajaba del 54,5 % a 600 frames al 27,3 % a 1.200, así que hacía falta aflojar el umbral **y** elegir la longitud |
+| **Audio** | Decodificador WAV derivado de la ley, no ajustado a ella | |
+
+**Lo que la Fase 20 enseña y no está en su código:** la revisión adversarial
+encontró **seis mutantes sembrados en el motor que pasaban la batería en verde**,
+entre ellos el transporte de plataformas completamente muerto publicando su
+observable **idéntico bit a bit**.
+
+### Contenido desde fuera del código ([Fase 21](fase21-informe.md))
+
+El hito: **un nivel hecho fuera del repositorio, cargado y visible.** Hasta la
+Fase 20 toda la geometría era procedimental, porque `import_glb` ignoraba el
+grafo de nodos y no importaba materiales.
+
+| Pieza | Qué se garantiza | El número |
+|---|---|---|
+| **Grafo de nodos** (`R1`) | La geometría cae donde dice la escena | ignorar la transformada del padre separa **29,955 m** contra un suelo de 7,1e-06 |
+| | Las normales por `M⁻ᵀ`, no por `M` | `ny` de −0,999945 a **−0,689296** |
+| | El winding se invierte con `det < 0` | **12 de 96** triángulos opuestos, **con los recuentos por clase quietos** |
+| | El recorrido es **lineal**, no exponencial | 43 nodos: 16.384 instancias en 392,4 ms → **1 en 0,3 ms** |
+| **Materiales** (`R2`) | Cada submalla con el suyo, leído del buffer que el shader lee | intercambiarlos: **37/37 verde → 10 rojos** |
+| **Dibujo del nivel** (`R3`) | Se lee **profundidad**, no color | con alpha 1,0 «píxeles no nulos» vale 100 % dibuje lo que dibuje |
+| **Cámara** (`R4`) | Se proyecta **el cuerpo**, no el target | proyectar el target da 3,31e-04 px con la cámara buena y 1,59e-04 con el acortado apagado: **pasa el sabotaje** |
+| **Malla única** (`R5`) | Lo que se ve y contra lo que se choca es el mismo objeto | winding invertido: **6 suelos pasan a 14** |
+| **Fronteras** (`R8`) | Un paquete nuevo sin comprobación pone la batería roja | paquete vacío sembrado; borrar dos comprobaciones: **27 verdes → 4 cortes destapan** |
+
 ### Plataforma y contenido
 
 | Pieza | Qué se garantiza | El número |
@@ -497,7 +608,7 @@ publicando un suelo de 16 B cuando el del cable pasó de 30 a **42 B**.
 | Criterio | Medido | Umbral | Por qué |
 |---|---|---|---|
 | **F12-C4** — el coste crece con las luces visibles | **2,11–2,24×** | 1,3× | El pase de escena **no crece** con las luces declaradas; el compute de reparto sí, porque recorre las 256 para decidir cuáles tocan cada clúster |
-| **F12-C14** — el muestreo de altura cabe | **0,46–1,16 ms** | 0,5 ms | La caché correcta interpola cada frame. Y **el veredicto cruza el umbral según la temperatura**: en frío pasa |
+| **F12-C14** — el muestreo de altura cabe | **0,6046–0,7290 suelos** | 0,5060 suelos | La caché correcta interpola cada frame. **La puerta se convirtió a cociente en la Fase 21** y el `xfail` pasó a `strict=True` — ver abajo |
 | **F13-C4** — la red es una fracción de la simulación | **15,17–24,92×** | 0,35× | Un `encode` de Python **por cliente**, 50 llamadas por tick |
 | **F14-N2** — el lote baja el coste de serializar | **0,67–0,85×** | 0,25× | El coste es por **par cliente-entidad**, no por cliente: agrupar llamadas compra 1,2–1,5×. El lote **no se entregó** |
 
@@ -515,6 +626,37 @@ por tabla densa, mide **0,8482×** contra 0,60. No describe una promesa incumpli
 del motor sino el **criterio de alcance** que decidió no abrir la escalada a Nivel
 C, y por eso vive en el banco y en el informe, no en la batería.
 
+#### El caso de C14, que es una lección sobre las puertas y no sobre el terreno
+
+Durante seis fases `C14` comparó **milisegundos contra 0,5 sin denominador**. El
+CI del cierre de la Fase 21 pasó de 4 xfailed a **3 xfailed + 1 xpassed** sin que
+nadie tocara el terreno: la pasada iba rápida —el suelo fijo salió 0,7208 ms
+contra una referencia de 0,9882— y la puerta cambió de color. Un criterio que
+cambia de color con la velocidad de la máquina no dice nada sobre el motor.
+
+Medido después sobre **ocho corridas**, con el suelo de la máquina oscilando
+×1,50 entre ellas:
+
+| | rango | oscila |
+|---|---|---|
+| suelo fijo de la máquina | 0,6897 .. 1,0337 ms | ×1,50 |
+| los mismos datos en ms (puerta vieja) | 0,4411 .. 0,7536 | ×1,71 |
+| **cociente (puerta nueva)** | **0,6046 .. 0,7290** | **×1,21** |
+
+**La puerta vieja habría dado XPASS en 3 de las 8; la nueva en 0 de 8.** Por eso
+el `xfail` pasó a `strict=True`: con denominador el cociente ya no depende de lo
+rápida que vaya la pasada, así que si `C14` llega a pasar es una noticia sobre el
+motor y el CI tiene que decirlo. Con `strict=False` no la dijo.
+
+**Y el trinquete que existe para matar estas puertas no podía verla.** `TestN1`
+reconoce un banco **por lo que imprime**, y un `assert` dentro de la batería no
+imprime veredicto: las cuatro puertas por absoluto que el panel de la Fase 15
+destapó estaban todas en `benchmarks/`. Hoy lo cubre
+`tests/test_puertas_absolutas.py` —**cero puertas, sin lista de excepciones**—,
+que barrió las otras dos que había (`test_backbuffer` ×2 y `test_scratch_arena`,
+convertidas) y trae sus sabotajes ejecutados, porque **la primera versión del
+detector dio cero sobre todo el repositorio y era falso**.
+
 ### Criterios emitidos SIN VEREDICTO, con el motivo
 
 No es lo mismo que rojo. Es que **el instrumento no puede decidir**, y publicarlo
@@ -525,6 +667,12 @@ igualmente sería inventar precisión.
 | **F13-C7** — el techo de clientes | banda de **10 a 200** | Sobre esta máquina un techo absoluto no es publicable: 20× de dispersión contra la varianza de 1,52× esperada |
 | **F14-N3a** — la serialización cabe en el `sim` | **0,6276×** (umbral 0,35) | `sim/suelo = 0,9203` contra el **1,5** que la regla exige. El suelo de plataforma no se distingue de la simulación |
 | **F14-N6** — el delta pesa menos que la foto | correcto **0,9382**, sabotaje **0,7327** | El criterio está **invertido en su propio estadístico**: calcular el delta contra una base que el cliente no tiene produce paquetes más pequeños *por estar mal*. Mover el umbral no arregla el signo |
+| **F20-S6** — el presupuesto de superficies | movimiento **1,1229**, consulta **2,5549** suelos | La dispersión del suelo sale **1,696** sobre un límite de 1,30: la máquina no estaba quieta. Los cocientes valen y **los dos están rojos**; el veredicto no |
+
+**En la Fase 20, `S6` salió SIN VEREDICTO y la fase se cerró igual.** Eso
+convirtió la puerta en un adorno: una puerta que no bloquea nada es un informe.
+El banco de `R6` fijó **antes de medir** que SIN VEREDICTO bloquea el cierre, con
+código 2 — y la corrida final arbitró, así que la regla no llegó a ejercitarse.
 
 ### Criterios que no arbitran
 
@@ -684,6 +832,20 @@ exactamente lo que esta lista existe para impedir.
 | 46 | ~~**La cadencia introduce latencia por cliente**: de 1 a `k` ticks, o sea de 50 a 100 ms a 20 Hz con `k=2`. Es decisión de producto y por eso el motor trae **cadencia 1** por omisión, pero el compromiso no está resuelto: quien la active la paga~~ | **cerrada en la Fase 19 (U5)**, Fase 18: **no es deuda: es un compromiso declarado.** La cadencia cuesta latencia y por eso el motor trae `cadence = 1` por omisión. Quien la active elige pagarla |
 | 47 | ~~**CABLE-6 — corrupción silenciosa de posiciones en el cable.** `WireSchema.pack` no valida rango antes de `astype(int16)`. Medido con el esquema **exacto** de la colonia (`FieldSpec("pos", "int16", width=3, scale=100.0)`): **400,00 m → −255,36 m**, −400 → +255,36, **5.000 → −242,88**. Cero excepciones, cero contadores. Latente hoy solo porque el mundo de la colonia es ±110 m: **cualquier juego con mundo > 327,67 m corrompe posiciones en silencio**~~ | **arreglada**: `WireSchema.pack` valida rango antes del `astype` y **lanza** con el tipo, la escala y qué hacer. Se lanza y no se recorta: recortar sería igual de silencioso, solo que con otro número equivocado |
 | 48 | ~~**LAZO-6 — el servidor entra en estado terminal permanente.** `Server.advance` guarda contra `elapsed < 0` pero no contra NaN ni inf (`isnan`/`isfinite`: 0 ocurrencias en `src/engine/net/`). Medido: tras **un solo** `advance(nan)`, los 5 de 5 `advance(0.20)` siguientes lanzan y `tick` queda congelado en 0. **El servidor no vuelve a tickear jamás**~~ | **arreglada**: `Server.advance` rechaza lo no finito **antes de tocar el acumulador**, así que el error es del llamante y el servidor sigue vivo. Medido: tras el `advance(nan)`, 5 de 5 llamadas normales vuelven a correr y el tick avanza |
+| 49 | ~~**`import_glb` ignora las transformadas de nodo**~~ | **cerrada en la Fase 21 por arreglo** (subsistema 70 + `R1`), Fase 20: ignorar la transformada del padre separa **29,955 m** contra un suelo de 7,1e-06, con la referencia leyendo el JSON por `json.loads` |
+| 50 | ~~**`test_layering` no tiene meta-guardián**~~ | **cerrada en la Fase 21 por arreglo** (`R8`), Fase 20: paquete vacío sembrado y batería en rojo; borrar dos comprobaciones deja **27 verdes → 4 cortes destapan** |
+| 51 | ~~**El listón de `consulta_1000` de `S6` está inventado**: 0,3 ms escrito con los 0,73 del panel ya medidos~~ | **cerrada el 2026-08-25 por decisión de dirección**, Fase 20: el 0,3 retirado, el **0,73 medido** en su lugar. **No indulta**: la consulta sigue roja por **×3,46** |
+| 52 | **El lote por instancia del subsistema 66: medido y no implementado.** El panel midió **×39,81** con 64 plataformas (7,8205 ms → 0,2144); el código consulta una vez por instancia | Fase 20 |
+| 53 | **`ScalarCollider` no tiene variante dinámica**: el slice, con **un solo cuerpo**, corre por el camino de numpy — **0,61 ms donde podría pagar 0,019**, ×32,6 | Fase 20 |
+| 54 | **El cuerpo es esfera, no cápsula.** Todo lo medido, incluido el umbral de 2 mm del contacto doble, es de esfera y **no se extrapola** | Fase 20 |
+| 55 | **Solo transformadas rígidas en plataformas**, hoy con guarda `NotRigid` en vez de supuesto mudo —la revisión midió **6 m** de error con escala 2×—, pero la capacidad sigue fuera | Fase 20 |
+| 56 | **N materiales que comparten imagen gastan N capas de textura**: **8,0× de VRAM** medido (2.731 KiB contra 349.524 B) y 72 subidas en vez de 9. No se arregla porque exige **contar referencias** en `_liberar`, en el camino de recarga en caliente de la Fase 5c — el único trozo de `materials.py` que la revisión declaró **no** haber auditado | Fase 21 |
+| 57 | **El hueco de 1,73 contra 1,5**: `MOVIMIENTO_MS` 1,0 más `CONSULTA_MS` 0,73 pasan del techo de gameplay del §4. Los dos brazos miden escalas distintas y el banco no los suma, así que **no es una puerta que falte: es un hueco declarado**. De dónde sale la diferencia es decisión de dirección | Fase 21 |
+| 58 | **`base_vertex` no se puede acotar desde la capa RHI**: es el único de los cinco parámetros de `draw_indexed` que ni la RHI ni el driver validan —`base_vertex=4` dibuja otra banda y `1000` no dibuja nada, **las dos con éxito**—. Acotarlo necesita el stride y `WgpuPipeline` solo guarda los layouts. **Declarado en el docstring en vez de prometido** | Fase 21 |
+| 59 | **El nodo dinámico se aplana como estático**: el cocinado colapsa el grafo, así que un nodo que quiera moverse en tiempo de ejecución no tiene dónde | Fase 21 |
+| 60 | **El slice no corre sobre el bucle de `Engine`**: `correr()` conduce el suyo | Fase 21 |
+| 61 | **`read_texture_region` y `_read_backbuffer`, alineación.** Defecto anterior a la Fase 21, confirmado por su revisión y no tocado | Fase 21 |
+| 62 | **El guardián de puertas por absoluto tiene su alcance declarado**: cierra el punto ciego de `TestN1` sobre `tests/` —cero puertas, sin excepciones— pero solo mira `assert` con comparación. Una puerta con `pytest.approx` o dentro de un helper que lanza es invisible, un umbral que sea una **llamada** lo descarta por no-constante, y no ve tiempos leídos de un JSON | Fase 21 |
 
 ---
 
@@ -695,7 +857,7 @@ verde**. El panel juzga el diseño *antes de la primera línea de código*. El
 séptimo paso existe porque faltaba: la Fase 11 entera se cerró en local y se
 acumularon 38 commits sin subir.
 
-**Lo que el panel ha atrapado antes de implementar, en diecisiete fases:** un esquema
+**Lo que el panel ha atrapado antes de implementar, en veintidós fases:** un esquema
 de timestamps inimplementable (F2), un `world.iter` con proxies vivos a 3× el
 presupuesto —medido, no opinado: 1.081 ns/entidad— (F3), el GIL retenido por
 `json.loads` que refundó la arquitectura de assets (F5), una escala objetivo
@@ -712,10 +874,32 @@ línea**: el suelo de la técnica de U2 queda *en* su propio umbral (0,5979–0,
 contra 0,60), y el subsistema 44 entra con el presupuesto gastado —física llana en
 **10,3388 ms** contra los 3,0 del §4— sobre un producto que no usa el terreno.
 
-**Lo que la revisión adversarial ha atrapado después:** entre 10 y 76 defectos
-por fase. Las siete últimas: **23 en la Fase 11**, **33 en la Fase 12**, **45 en
-la Fase 13**, **61 en la Fase 14**, **64 en la Fase 15**, **76 en la Fase 16** y
-**68 en la Fase 17** — todos con número ejecutado.
+En la **F20** derribó los **diez** criterios del diseño antes de escribir una
+línea. Y en la **F21**, los **ocho**: seis no arbitraban, cuatro de sus cinco
+sabotajes no separaban, y **los tres supuestos de reutilización que el diseño
+declaraba «sin verificar» eran falsos** — el material de `InstancedMeshFeature`
+viaja por instancia, `MeshAsset.submeshes` era un campo muerto con cero
+consumidores, y el presupuesto no daba por el camino propuesto (K=16 submallas,
+**1,421 ms** contra 1,5). De ahí salió una enmienda a `engine.rhi` que el diseño
+no contemplaba en ningún sitio, medida en el propio adaptador: exponer
+`first_index` y `first_instance` baja el coste a **1,9 µs por submalla contra
+15**. **Van seis reutilizaciones falsas en dos fases.**
+
+**Lo que la revisión adversarial ha atrapado después:** **23 en la Fase 11**,
+**33 en la 12**, **45 en la 13**, **61 en la 14**, **64 en la 15**, **76 en la
+16**, **68 en la 17** y **~60 en la 21** — todos con número ejecutado.
+
+**Aquí hay que declarar la unidad, porque hay dos series y no son la misma.** La
+de arriba cuenta **hallazgos**; el proceso escrito en `CLAUDE.md` maneja otra que
+cuenta **defectos confirmados** y se mueve entre 10 y 24. De la Fase 21 se sabe
+en las dos: **~60 hallazgos, unos 29 confirmados en la banda seria o crítica**.
+Contra la serie de hallazgos está en mitad de la banda; contra la de confirmados
+**se sale por arriba**, y en la dirección peor — el grueso no estaba en el motor,
+estaba en el aparato que dice si el motor funciona.
+
+**Las fases 18, 19 y 20 no figuran en la serie de hallazgos**, y no porque no
+tuvieran revisión: es que sus informes no publicaron el recuento en esta unidad.
+Se dice en vez de interpolarlo.
 
 Y una tendencia que dice algo del método: los refutadores tumbaron **2 de 26** en
 la Fase 13, **1 de 17** en la 14, **0 de 18** en la 15, **1 de 17** en la 16 y
@@ -740,7 +924,7 @@ sentidos, y en un caso **agrandó** el hallazgo al intentar tumbarlo.
 ### El modo de fallo dominante de este proyecto, y cómo ha mutado
 
 No es escribir código incorrecto. Es **escribir un banco que no puede ver fallar
-lo que juzga**. Van diecisiete fases y la forma concreta ha cambiado seis veces:
+lo que juzga**. Van veintiuna fases y la forma concreta ha cambiado nueve veces:
 
 | Fase | La forma que tomó |
 |---|---|
@@ -751,6 +935,9 @@ lo que juzga**. Van diecisiete fases y la forma concreta ha cambiado seis veces:
 | **15** | **el criterio aprueba el código SIN el mecanismo** — los cinco a la vez: quitar la ficha del cable dejaba la batería entera en verde |
 | **16** | **el criterio no puede fallar por construcción** — una guarda acota el resultado (P1/bytes, recorrido total 0,14 %), el sabotaje no cambia ni un valor (`carga` nace en `np.zeros`), o el mutante edita una copia que nadie importa (`games` no vive en `src`) |
 | **17** | **el criterio mide un artefacto con precisión creciente** — P6 pareaba frames con periodo 2 contra un motor que reconstruye la rejilla cada 8, así que **75 de 76 rebuilds caían en un solo brazo**: más muestras estrechaban el intervalo alrededor del número equivocado |
+| **20** | **el sabotaje no separa, y nadie lo comprobó** — seis mutantes sembrados en el motor pasaban la batería en verde, entre ellos el transporte de plataformas **completamente muerto** publicando su observable **idéntico bit a bit** |
+| **21** | **la referencia sale del mismo sitio que la cosa juzgada** — cinco de seis criterios tenían un brazo que no arbitraba, y en cuatro el oráculo compartía código o datos con el motor. El caso puro: el recorrido del grafo era exponencial **y el oráculo tenía el mismo defecto**, así que `R1` no podía cazarlo jamás |
+| **21 bis** | **la puerta mide la máquina** — `C14` comparaba ms contra 0,5 sin denominador y se puso verde sola cuando la pasada fue rápida. Y **el trinquete que existe para matar eso no podía verla**, porque reconoce un banco por lo que imprime |
 
 La tercera es la peor, porque el banco puede estar impecable y el producto no
 tener nada que ver con él. Lo que la destapó fue **cerrar el lazo**: hasta que no

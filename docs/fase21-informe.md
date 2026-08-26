@@ -30,11 +30,19 @@ Fase 21 volvió a incumplirla, y esta vez con la norma delante.
 | **L0 (a)** | `draw_indexed` con rango: `first_index`, `base_vertex`, `first_instance` | `engine/rhi/_wgpu.py` |
 | **L0 (b)** | `read_texture` lee profundidad (`aspect="depth-only"`) | `engine/rhi/_wgpu.py` |
 
-**Capacidad, con `git diff --shortstat` desde el commit anterior a la fase:**
-producción **+2.125 líneas netas** (15 ficheros), instrumento **+4.274** (17
-ficheros). El cociente es **2,0×**, dentro de la banda de las fases recientes y
-muy por encima del 0,73× de la Fase 20 — que era bajo porque el oráculo de fuerza
-bruta vivía en `src/`. Aquí el instrumento está donde debe y pesa lo que dice.
+**Capacidad, medida al cierre con el comando declarado** —`git diff --shortstat
+<cierre anterior> <cierre> -- src games` frente a `-- tests benchmarks`, **líneas
+netas**—: producción **+1.988**, instrumento **+5.275**, cociente **2,65×**.
+
+Una corrección sobre lo que este mismo informe publicó a media fase: decía «+2.125
+líneas netas» y **eso eran inserciones, no netas** —el neto es 2.125 − 137—, y el
+instrumento estaba contado antes de los dos últimos commits. La cifra buena es la
+de arriba.
+
+**El 2,65× no es celo.** Más de la mitad del instrumento de esta fase se escribió
+**después** de que el código estuviera hecho, arreglando criterios que no
+arbitraban y cerrando el punto ciego de las puertas por absoluto. Es instrumento
+que existe porque el instrumento anterior falló.
 
 ---
 
