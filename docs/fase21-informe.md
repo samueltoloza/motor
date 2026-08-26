@@ -1,7 +1,7 @@
 # Fase 21 — informe: que se vea
 
-**Estado:** cinco subsistemas entregados · dos enmiendas a L0 · **los ocho criterios arbitran** · deuda declarada abajo
-**Tests:** 1.884 · `EXIT = 0` · lint y formato limpios
+**Estado:** **CERRADA** el 2026-08-25 · cinco subsistemas · dos enmiendas a L0 · **los ocho criterios arbitran** · deuda declarada abajo
+**Tests:** 1.894 · `EXIT = 0` con `-Hardware` · lint y formato limpios
 **Diseño:** [v2](design/fase21-v2.md) · **Panel:** [acta](design/fase21-v1-panel.md) · **v1:** [conservado](design/fase21-v1.md)
 
 La Fase 20 construyó un motor que sabe qué es una pared: malla de colisión,

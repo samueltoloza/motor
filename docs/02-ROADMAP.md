@@ -702,7 +702,44 @@ cuerpo se apoya sobre el eje de giro (0,0000 contra 0,0000); y a M=1 el camino d
 Python puro gana a numpy **×21,7**, que es lo que hace que el slice quepa — con la
 Constitución §2 Nivel B diciendo exactamente eso y el v1 citándola al revés.
 
-## Fase 21 — Que se vea 🔨 (abierta 2026-08-25 · [diseño v2](design/fase21-v2.md) · [panel](design/fase21-v1-panel.md) · [diseño v1](design/fase21-v1.md))
+## Fase 21 — Que se vea ✅ (cerrada 2026-08-25 · [informe](fase21-informe.md) · [diseño v2](design/fase21-v2.md) · [panel](design/fase21-v1-panel.md) · [diseño v1](design/fase21-v1.md))
+
+**El hito se cumple sin matices: un nivel hecho fuera del repositorio, cargado y
+visible.** Cinco subsistemas (70–74), dos enmiendas a `engine.rhi` y **los ocho
+criterios arbitrando**, con 1.894 tests en verde y `R6` en 0,2372 suelos contra
+una puerta de 1,0892 — margen ×4,6.
+
+**Y lo que la fase enseña no es el nivel dibujado.** Es que **cinco de los seis
+criterios que se escribieron tenían un brazo que no arbitraba**, y en cuatro de
+ellos la referencia salía del mismo sitio que la cosa juzgada. La Fase 20 terminó
+con esa misma lección y la dejó escrita como cuatro reglas normativas; el diseño
+de esta fase las tenía en la primera línea de su §5 y **las incumplió las cuatro**.
+La revisión adversarial encontró **~60 hallazgos, unos 29 en la banda seria o
+crítica** — el histórico del proyecto son 10–24, y esta se sale por arriba.
+
+Los cinco fallos mudos de motor están en el informe. El más caro: `LevelFeature`
+no sincronizaba la tabla de materiales y **el nivel salía negro** —tres draws,
+cero excepciones, cero logs— mientras los criterios pasaban porque **los tres
+consumidores llamaban a `sync()` a mano**, haciendo el montaje que le tocaba al
+motor. El más silencioso: el recorrido del grafo era **exponencial** —un `.glb`
+de 3,3 KB colgaba el importador—, **y el oráculo tenía el mismo defecto**, así que
+`R1` no podía arbitrarlo jamás.
+
+**El instrumento de `R6` se rehízo tres veces**, y de ahí salió una lección de
+plataforma que gobierna a todos los bancos: el protocolo de dos corridas —una
+caracteriza el suelo, otra juzga— **pide una estabilidad que esta máquina no
+tiene**. Bajo GPU sostenida se calienta de forma monótona, así que la referencia
+tomada en frío y el veredicto tomado después derivan hacia arriba **siempre**. La
+banda de deriva está retirada; cada corrida juzga contra el suelo que ella misma
+midió.
+
+**Dos cierres que no estaban en el alcance** y salieron del propio cierre: la
+dirección retiró el `CONSULTA_MS` inventado de `S6` (0,3 → 0,73 medido, y la
+puerta sigue roja por ×3,46, así que no indulta nada), y se cerró el **punto ciego
+de `TestN1` sobre `tests/`** — el trinquete que mata puertas por absoluto
+reconoce un banco por lo que **imprime**, y un `assert` no imprime. Así sobrevivió
+`C14` seis fases, hasta que el CI de este cierre pasó a XPASS sin que nadie tocara
+el terreno.
 
 **El panel derribó el diseño v1**: seis de sus ocho criterios no arbitraban, cuatro
 de sus cinco sabotajes no separaban, y **los tres supuestos de reutilización que
@@ -749,10 +786,19 @@ fallar la batería cuando un paquete de `engine` no tiene comprobación propia.
 
 ## Fase 22+ — Sin abrir
 
-Dos bloques: lo que la Fase 20 deja recién declarado, y lo que sigue acumulado de
-antes. El punto que no se ha movido en cuatro fases sigue siendo el primero de la
-lista vieja — y la Fase 20 acaba de **confirmarlo por segunda vía**: su `S6`
-tampoco pudo arbitrar en esta máquina.
+Tres bloques: lo que deja la Fase 21, lo que dejó la Fase 20 —con **tres entradas
+ya cerradas y con evidencia**— y lo que sigue acumulado de antes.
+
+**El punto que no se movía en cuatro fases sí se ha movido, y conviene decir cómo.**
+Era que ningún banco de presupuesto conseguía arbitrar en esta máquina: la Fase 20
+lo confirmó por segunda vía cuando su `S6` salió SIN VEREDICTO. La Fase 21 sacó
+`R6` **arbitrando y en verde**, y no fue por suerte ni por aflojar: hizo falta
+medir el **incremental** en vez del total —el ruido del régimen vale 2,823 de
+dispersión con nada dibujado, está en los dos brazos y al restar se cancela—,
+tres brazos intercalados con la posición rotada, un bloque de suelo por brazo, y
+**retirar la banda de deriva** porque pedía una estabilidad térmica que esta
+máquina no tiene. Lo que no se ha movido es `S6` en sí: sigue sin arbitrar, con su
+dispersión de suelo en 1,696 sobre un límite de 1,30.
 
 ### Lo que la Fase 20 deja, con su número
 
@@ -770,27 +816,72 @@ y su propia revisión demostró que una escondía dos corruptores de estado.
    solo cuerpo**— corre por el camino de numpy: **0,61 ms donde podría pagar
    0,019**, un factor **×32,6** medido, y un 40 % del presupuesto de gameplay
    gastado en lanzar numpy sobre arrays de un elemento.
-3. **El listón de `consulta_1000` de `S6` está mal puesto, y es decisión del
-   director.** Se escribió 0,3 ms cuando el panel ya había medido **0,73** para esa
-   misma consulta en su ventana limpia: la única medida disponible contradecía el
-   listón. Hay que **rederivarlo con base o retirarlo con motivo**; no se ha tocado
-   para que pase.
-4. **`import_glb` ignora las transformadas de nodo.** Un nivel autorado se
-   importaría con todas las mallas apiladas en el origen, y el oráculo de fuerza
-   bruta comería la misma malla equivocada sin poder verlo. Por eso **toda** la
-   geometría de la Fase 20 es procedimental. Es la puerta de entrada a cualquier
-   contenido hecho fuera del código.
+3. ~~**El listón de `consulta_1000` de `S6` está mal puesto.**~~ **CERRADA por
+   decisión de la dirección el 2026-08-25**, y no por declaración: el 0,3 está
+   retirado y en su lugar va el **0,73 medido** —el ancla del juez 1, la menos
+   contaminada de las tres ventanas del panel (las otras dos iban infladas ×1,93
+   y ×1,14)—. **No indulta nada, que era la comprobación que hacía falta antes de
+   subir un listón:** ejecutado con la constante nueva, `consulta_1000` da
+   cociente **2,5549 contra una puerta de 0,7387**, roja por ×3,46, donde contra
+   0,3036 fallaba por ×8,4. Deja un **hueco abierto y declarado**: 1,0 + 0,73 =
+   **1,73 ms contra los 1,5** que el §4 da a gameplay.
+4. ~~**`import_glb` ignora las transformadas de nodo.**~~ **CERRADA por el
+   subsistema 70**, con `R1` y sus cuatro sabotajes ejecutados: ignorar la
+   transformada del padre separa **29,955 m** contra un suelo de 7,1e-06;
+   transformar la normal con `M` en vez de `M⁻ᵀ` mueve `ny` de −0,999945 a
+   **−0,689296**; no invertir el winding con `det < 0` deja **12 de 96**
+   triángulos con la normal opuesta **mientras los recuentos por clase no se
+   mueven**. La referencia lee el JSON con `json.loads` y no importa nada de
+   `engine.assets`.
 5. **El cuerpo es esfera, no cápsula.** Todo lo medido —incluido el umbral de 2 mm
    a partir del cual el contacto doble deja de existir— es de esfera y **no se
    extrapola**.
 6. **Solo transformadas rígidas** en las plataformas. Ahora con guarda (`NotRigid`)
    en vez de supuesto mudo —la revisión midió 6 m de error de ida y vuelta con una
    escala de 2×—, pero la capacidad sigue fuera.
-7. **`test_layering` no tiene meta-guardián.** `S11` se cerró añadiendo dos
-   entradas a mano, y el agujero que el propio criterio nombra —«un paquete nuevo
-   sin su comprobación no dispara ningún test»— sigue abierto: hoy están sin
-   entrada `assets`, `compute`, `jobs`, `native`, `physics`, `picking`,
-   `platform`, `render`, `runtime` y `text`.
+7. ~~**`test_layering` no tiene meta-guardián.**~~ **CERRADA por `R8`**, y con su
+   sabotaje ejecutado: se siembra un **paquete vacío** en `src/engine/` y la
+   batería tiene que ponerse roja. Borrando dos comprobaciones, **27 verdes → los
+   cuatro cortes destapan**. Los nueve paquetes sin entrada la tienen. El propio
+   meta-guardián traía un defecto que salió al intentar sembrarle su sabotaje:
+   contaba como cubiertos los paquetes **nombrados en la prosa de un docstring**.
+
+### Lo que la Fase 21 deja, con su número
+
+Todo en [su informe](fase21-informe.md), y aquí vale la misma regla: **ninguna se
+cierra por declaración**.
+
+1. **N materiales que comparten imagen gastan N capas de textura.** **8,0× de
+   VRAM** medido con 8 materiales sobre una 256² única (2.731 KiB contra 349.524 B)
+   y 72 subidas en vez de 9. Duele porque es el caso que el encabezado del módulo
+   pone como motivación —«veinte materiales comparten un atlas»—, en el eje que las
+   clases de tamaño no cubren. No se arregló a propósito: compartir capa exige
+   **contar referencias** en `_liberar`, que vive en el camino de recarga en
+   caliente de la Fase 5c — el único trozo de `materials.py` que la revisión
+   declaró **no** haber auditado.
+2. **El hueco de 1,73 contra 1,5.** `MOVIMIENTO_MS` 1,0 más `CONSULTA_MS` 0,73
+   pasan del techo de gameplay del §4. Los dos brazos miden escalas distintas y el
+   banco no los suma, así que **no es una puerta que falte: es un hueco declarado**.
+   De dónde sale la diferencia es decisión de dirección.
+3. **`base_vertex` no se puede acotar desde la capa RHI.** Es el único de los cinco
+   parámetros de `draw_indexed` que ni la RHI ni el driver validan: medido,
+   `base_vertex=4` dibuja otra banda y `1000` no dibuja nada, **las dos con éxito**.
+   Acotarlo necesita el stride del buffer de vértices y `WgpuPipeline` solo guarda
+   los layouts de enlace. **Declarado en el docstring en vez de prometido.**
+4. **El nodo dinámico se aplana como estático.** El cocinado colapsa el grafo, así
+   que un nodo que quiera moverse en tiempo de ejecución no tiene dónde.
+5. **El slice no corre sobre el bucle de `Engine`**: `correr()` conduce el suyo.
+6. **`read_texture_region` y `_read_backbuffer`, alineación.** Defecto anterior a
+   esta fase, confirmado por la revisión y no tocado.
+7. **El guardián de puertas por absoluto tiene su alcance declarado.** Cierra el
+   punto ciego de `TestN1` sobre `tests/` —cero puertas, sin lista de excepciones—
+   pero solo mira `assert` con comparación: una puerta expresada con
+   `pytest.approx` o dentro de un helper que lanza es invisible, un umbral que sea
+   una **llamada** (`t < presupuesto()`) lo descarta por no-constante, y no ve
+   tiempos leídos de un JSON en vez de un reloj.
+8. **`docs/03-ESTADO-DEL-MOTOR.md` está congelado en la Fase 19** —«Fases 0–19
+   cerradas · 1.668 tests»— y la Fase 20 tampoco lo actualizó. Van **dos fases de
+   retraso** en el único documento transversal del repositorio.
 
 ### El candidato para la Fase 22
 
