@@ -45,11 +45,11 @@ from engine.collision import (
     BODY_RADIUS,
     CollisionMesh,
     ScalarCollider,
+    ScalarDynamicWorld,
     TriangleGrid,
     rigid,
     suggest_cell_size,
 )
-from engine.collision.dynamic import ScalarDynamicWorld
 from engine.collision.resolve import BODY_HEIGHT
 
 POSICION = (6.0, 1.0, 10.0)

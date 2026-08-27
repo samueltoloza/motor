@@ -484,11 +484,55 @@ class ScalarCollider:
             q = self._closest((x, y, z), t)
             dx, dy, dz = x - q[0], y - q[1], z - q[2]
             d2 = dx * dx + dy * dy + dz * dz
-            if d2 < best_d2:
+            # **El desempate, de verdad esta vez.** El docstring de arriba decia
+            # que con `<` gana el indice menor, y era FALSO: `<` conserva el
+            # PRIMERO VISITADO, y `_candidates` recorre celdas `(cz, cx)`, cuyo
+            # orden no es creciente en indice de triangulo. La revision lo midio:
+            # de 1.410 consultas con empate exacto, 15 devolvian otro triangulo;
+            # y en las posiciones de reposo pegadas al perimetro, 360 de 3.120
+            # devolvian la PARED cuando el indice menor era SUELO.
+            #
+            # Eso no es cosmetico: `_pick_support` del mundo escalar pide UN
+            # contacto por fuente, y si le llega la pared descarta la fuente
+            # entera. Medido, con esta linea: las 72 discrepancias de apoyo
+            # contra el camino vectorizado pasan a CERO.
+            #
+            # El `or` cortocircuita, asi que solo se evalua en candidatos que ya
+            # perdieron: +2,47 comparaciones por llamada de media, cronometrado
+            # en x1,00.
+            if d2 < best_d2 or (d2 == best_d2 and best_t >= 0 and t < best_t):
                 best_d2, best_t, best_q = d2, t, q
         if best_t < 0:
             return None
         return best_d2, best_t, best_q[0], best_q[1], best_q[2]
+
+    def contacts_within(self, x: float, y: float, z: float, reach: float):
+        """**Todos** los contactos dentro del alcance. `[(d2, tri, qx, qy, qz)]`.
+
+        `closest_contact` devuelve uno, y eso rompio la eleccion de apoyo del
+        mundo escalar: `_pick_support` pedia UN contacto por fuente y, si ese no
+        sostenia, descartaba **la fuente entera**. Con tres contactos empatados a
+        `d = 0,5` -- dos de suelo y uno de pared-- devolvia la pared, y el cuerpo
+        se quedaba «sin apoyo» para siempre con la posicion identica a la del
+        camino vectorizado. Medido: **72 de 7.744 cuerpos posados**, y **80 de
+        760** pegados al perimetro; arbitrado contra un oraculo independiente,
+        acertaba el vectorizado en 82 de 87.
+
+        **No cuesta mas que `closest_contact`**, y eso esta medido: aquel ya
+        visita todos los candidatos y solo descarta a los perdedores. Lo unico
+        que se anade es la lista -- 0,76 tuplas por frame contra las ~9,6
+        llamadas a `_closest` que la funcion ya paga. Cronometrado en x0,97-1,04
+        sobre el frame entero, +0,19 % del presupuesto.
+        """
+        fuera = []
+        reach2 = reach * reach
+        for t in self._candidates(x, z, y, reach):
+            q = self._closest((x, y, z), t)
+            dx, dy, dz = x - q[0], y - q[1], z - q[2]
+            d2 = dx * dx + dy * dy + dz * dz
+            if d2 <= reach2:
+                fuera.append((d2, t, q[0], q[1], q[2]))
+        return fuera
 
     @property
     def triangle_normals(self):
@@ -531,24 +575,43 @@ class ScalarCollider:
                 continue
             a, b, c = self._v0[t], self._v1[t], self._v2[t]
 
+            # **La contencion XZ se mira PRIMERO, y esa es la correccion.** La
+            # version anterior tomaba la rama de contacto siempre que el cuerpo
+            # estuviera dentro de `reach`, y devolvia `q[1]` -- la altura del
+            # punto mas cercano, desplazado horizontalmente-- **aunque el cuerpo
+            # estuviera justo encima del triangulo**. Medido por la revision:
+            # **1.951 de 63.099 posiciones donde los dos caminos eligen el MISMO
+            # triangulo publicaban alturas distintas**, con 0,3368 m de peor
+            # error. El oraculo -el plano del propio triangulo en (x, z)- daba la
+            # razon al camino de numpy.
+            #
+            # El control de `U4` no lo veia porque sus cuatro posiciones estan
+            # sobre una losa horizontal, donde las dos ramas coinciden.
+            #
+            # Y sale mas barato: quita 2,18 llamadas a `_closest` por frame y
+            # añade 0,76 a `_inside_xz`, que cuesta x2,15 menos. Precio
+            # determinista NEGATIVO.
+            if _inside_xz(a, b, c, x, z):
+                h = _plane_height(a, b, c, x, z)
+                if h is None:
+                    continue
+                gap = (y - h) if not above else (h - y)
+                if gap < 0.0 or gap > window:
+                    continue
+                if best_h is None or ((h > best_h) if not above else (h < best_h)):
+                    best_h, best_t = h, t
+                continue
+
+            # Fuera de la huella: solo cuenta si el cuerpo LO TOCA. Es la rama
+            # que rescata la arista del borde, y la que la consulta de punto no
+            # puede ver.
             q = self._closest((x, y, z), t)
             dx, dy, dz = x - q[0], y - q[1], z - q[2]
-            if dx * dx + dy * dy + dz * dz <= reach * reach:
-                h = q[1]
-                if (h <= y) if not above else (h >= y):
-                    if best_h is None or ((h > best_h) if not above else (h < best_h)):
-                        best_h, best_t = h, t
-                    continue
-
-            if not _inside_xz(a, b, c, x, z):
+            if dx * dx + dy * dy + dz * dz > reach * reach:
                 continue
-            h = _plane_height(a, b, c, x, z)
-            if h is None:
-                continue
-            gap = (y - h) if not above else (h - y)
-            if gap < 0.0 or gap > window:
-                continue
-            if best_h is None or ((h > best_h) if not above else (h < best_h)):
+            h = q[1]
+            reaches = (h <= y) if not above else (h >= y)
+            if reaches and (best_h is None or ((h > best_h) if not above else (h < best_h))):
                 best_h, best_t = h, t
         if best_t < 0:
             return (-math.inf if not above else math.inf), -1
@@ -622,7 +685,15 @@ class ScalarCollider:
             best_d2, best_q = d2a, qa
         else:
             best_d2, best_q = d2b, qb
-        if lo is hi or best_d2 == 0.0:
+        # **`==` y no `is`.** `capsule_segment` construye DOS tuplas, asi que
+        # `lo is hi` no era cierto nunca y el atajo estaba muerto: con
+        # `height = 2*radius` la capsula degenerada pagaba igualmente la prueba
+        # de cruce y los tres tests de arista. El docstring decia «es la consulta
+        # de esfera, bit a bit» -- cierto para el RESULTADO, falso para el COSTE.
+        # Medido por la revision: el cociente capsula(h=2r)/esfera cae de
+        # **x6,4903 a x2,1197** con esta linea, y el x2,12 que queda es el
+        # conjunto de candidatos mas ancho, que es legitimo.
+        if lo == hi or best_d2 == 0.0:
             return best_d2, best_q
 
         # 2. La prueba de CRUCE. Sin ella el segmento que atraviesa la cara
@@ -665,8 +736,25 @@ class ScalarCollider:
         `U1` al montar el frame del producto, porque sin ella el brazo escalar se
         saltaba la consulta que el panel midio como dominante -- y un frame al
         que le falta la partida cara es un frame que aprueba por omision.
+
+        ## El alcance es `radius` EXACTO, y no `radius + SUPPORT_SKIN`
+
+        Lo fue, y estaba mal. El contrato de esta consulta lo fija el camino de
+        numpy -«pares a distancia <= `radius`»- y lo valida `S2b` contra la
+        fuerza bruta; anadirle la piel aqui ensancha la consulta en silencio y
+        el llamante recibe paredes que no toca.
+
+        Lo destapo **migrar el producto a este camino**, no un test: el slice
+        publicaba 270 pares de pared por el camino vectorizado y 333 por este,
+        un +23 %. Barrido sobre el nivel real, 8.100 posiciones: el escalar
+        **inventaba 3 triangulos y no perdia ninguno**, que es la firma exacta
+        de un alcance de mas. Con `radius` los dos conjuntos coinciden.
+
+        La piel si va en `_extreme` y en el apoyo, y ahi no es incoherencia: esas
+        preguntan «que sostiene al cuerpo», donde el contacto rasante cuenta.
+        Esta pregunta «que toca el cuerpo», y tocar es a `radius`.
         """
-        reach = radius + SUPPORT_SKIN
+        reach = radius
         fuera: list[int] = []
         for t in self._candidates(x, z, y, reach):
             if self._surface[t] != _WALL:

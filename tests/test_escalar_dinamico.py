@@ -32,22 +32,61 @@ El panel midió que el suelo de divergencia entre dos implementaciones correctas
 **crece ×200 entre el frame 1 y el 600**. Una tolerancia sin horizonte declarado
 no es un número: medida a 60 frames y aplicada a 600 suspende al motor sano;
 medida a 600 y aplicada a 60 se traga el defecto.
+
+## De dónde sale 5,0e-05 m, y por qué es la anchura de `float32` y no un margen
+
+El vectorizado guarda posiciones en **`float32`** y el escalar en dobles de
+Python. No es un detalle de estilo: es que uno **redondea la posición a una
+rejilla** en cada subpaso y el otro no. Medido con `np.spacing`:
+
+    ulp de float32 a  1,0 m : 1,1921e-07 m
+    ulp de float32 a  8,0 m : 9,5367e-07 m
+    ulp de float32 a 30,0 m : 1,9073e-06 m
+    ulp de float32 a 45,0 m : 3,8147e-06 m
+
+El doble tiene ulp ≈ 4e-15 m a esa distancia: **×5e8 más fino**, así que el
+redondeo es del vectorizado y no compartido.
+
+Sobre el nivel real este motor da **2 subpasos por frame**, así que a 45 frames
+hay 90 redondeos por coordenada. Un paseo aleatorio de 90 pasos de medio ulp, en
+tres coordenadas, sale **1,57e-05 m**. La peor divergencia medida sobre 2.025
+cuerpos posados a ese horizonte es **5,0e-05 m** — ×3,2 sobre esa RMS, que es lo
+que se espera del **peor de 2.025 muestras** y no un exceso.
+
+La cifra lleva el horizonte pegado, y aquí no es retórica: a **120 frames** sobre
+el mismo nivel la peor divergencia sube a **1,804e-04 m**. Aplicar 5,0e-05 a 120
+frames suspendería al motor sano. Por eso el barrido de nivel declara su propio
+horizonte de 45 y no reutiliza el de la escena del cuadrilátero.
+
+## Lo que este criterio NO cubría, y lo destapó la revisión
+
+La escena del cuadrilátero diverge **2,35e-06 m**: ×21 por debajo de la
+tolerancia. Es el régimen correcto para cazar un defecto de contrato —que sale
+×1.400 arriba— y el equivocado para saber si los dos caminos son el mismo motor
+sobre un nivel de verdad. La revisión adversarial midió **0,5391 m** de descalce
+sobre el nivel real con `U3` en verde, porque la causa —el escalar restaba
+velocidad **dentro** del bucle de subpasos y el vectorizado sólo después— no
+existe en una escena de un plano y sin rampas.
+
+Por eso ahora hay dos brazos y no uno: la escena mínima, que aísla el contrato, y
+el **barrido del nivel real**, que es el que habría visto los 0,5391 m.
 """
 
 import math
 
 import numpy as np
 import pytest
+from games.plataformas.nivel import build_level
 
 from engine.collision import (
     CollisionMesh,
     DynamicMesh,
     DynamicWorld,
+    ScalarDynamicWorld,
     TriangleGrid,
     rigid,
     suggest_cell_size,
 )
-from engine.collision.dynamic import ScalarDynamicWorld
 
 #: El horizonte del criterio, en frames. La tolerancia de abajo vale **para
 #: estos frames** y no se extrapola.
@@ -58,11 +97,27 @@ HORIZONTE = 120
 #: por encima de la tolerancia por ×1.400 y no puede confundirse con ruido.
 VELOCIDAD = 2.0
 
-#: Tolerancia de trayectoria a `HORIZONTE` frames. **Medida, no elegida:** las
-#: dos implementaciones divergen 2,35e-06 m —el escalar trabaja en float de
-#: Python y el vectorizado en float32—. A 2,5e-05 hay ×10 sobre ese ruido y
-#: ×1.400 por debajo del defecto de contrato.
-TOLERANCIA_M = 2.5e-05
+#: Tolerancia de trayectoria. **Medida, no elegida**, y es la anchura de
+#: `float32` acumulada por el redondeo del camino vectorizado: ver el encabezado
+#: para la derivación completa. Sobre la escena del cuadrilátero hay ×21 de
+#: holgura; sobre el barrido del nivel real a `HORIZONTE_NIVEL` frames la peor
+#: divergencia medida es 5,0e-05 exacto, y ahí no sobra nada.
+#:
+#: Fue 2,5e-05 mientras el único brazo era la escena del cuadrilátero. Subirla
+#: **no afloja el criterio**: el brazo que se añade abajo no existía, y es el que
+#: habría cazado los 0,5391 m que la revisión encontró con esto en verde.
+TOLERANCIA_M = 5.0e-05
+
+#: El horizonte del barrido de nivel, **en frames y aparte**. A 120 la peor
+#: divergencia sana sube a 1,804e-04 m y `TOLERANCIA_M` suspendería al motor
+#: correcto. Un horizonte por escena, porque el ruido depende del recorrido.
+HORIZONTE_NIVEL = 45
+
+#: Lado de la malla de posiciones del barrido. 15×15 = **225 cuerpos**, y es un
+#: submuestreo declarado: la medida que fijó los 5,0e-05 barrió 45×45 = 2.025
+#: cuerpos y tardó ~3 min, que no cabe en la batería. Con 225 el peor sale
+#: 4,447e-05 — el mismo régimen, con menos cola.
+LADO_DEL_BARRIDO = 15
 
 MEDIO = 3.0
 
@@ -102,6 +157,37 @@ def _correr(velocidad: float, frames: int = HORIZONTE, **kwargs):
     return mundo, escalar, p, sp
 
 
+def _barrer_el_nivel(**kwargs_del_escalar):
+    """Los dos caminos, cuerpo a cuerpo, sobre el nivel del juego.
+
+    Un mundo nuevo por cuerpo y no `M` cuerpos en uno: el vectorizado a `M`
+    grande recorre otras ramas, y lo que este brazo compara es el **régimen del
+    producto**, que es un cuerpo. Devuelve `(peor, donde, cuantos_por_encima)`.
+    """
+    malla = CollisionMesh(*build_level())
+    rejilla = TriangleGrid(malla, cell_size=suggest_cell_size(malla))
+    paso = 43.0 / (LADO_DEL_BARRIDO - 1)
+
+    peor, donde, por_encima = 0.0, None, 0
+    for i in range(LADO_DEL_BARRIDO):
+        for j in range(LADO_DEL_BARRIDO):
+            x, z = 1.0 + i * paso, 1.0 + j * paso
+            mundo = DynamicWorld(rejilla)
+            escalar = ScalarDynamicWorld(rejilla)
+            p = np.array([[x, 3.0, z]], dtype=np.float32)
+            v = np.zeros((1, 3), dtype=np.float32)
+            sp, sv = [(x, 3.0, z)], [(0.0, 0.0, 0.0)]
+            for _ in range(HORIZONTE_NIVEL):
+                p, v = mundo.step(p, v, dt=1 / 60.0, gravity=-18.0)
+                sp, sv = escalar.step(sp, sv, dt=1 / 60.0, gravity=-18.0, **kwargs_del_escalar)
+            divergencia = math.dist(tuple(float(c) for c in p[0]), sp[0])
+            if divergencia > TOLERANCIA_M:
+                por_encima += 1
+            if divergencia > peor:
+                peor, donde = divergencia, (round(x, 1), round(z, 1))
+    return peor, donde, por_encima
+
+
 class TestU3EscalarDinamico:
     def test_la_trayectoria_coincide_con_la_del_vectorizado(self, capsys) -> None:
         _m, _e, p, sp = _correr(VELOCIDAD)
@@ -120,6 +206,57 @@ class TestU3EscalarDinamico:
             f"divergen {divergencia:.3e} m a {HORIZONTE} frames. Si vale ~un frame "
             f"de plataforma ({VELOCIDAD / 60.0:.4f} m) NO es tolerancia: es que el "
             f"transporte usa el soporte del frame actual en vez del anterior"
+        )
+
+    def test_el_barrido_del_nivel_real_no_se_descalza(self, capsys) -> None:
+        """**El brazo que faltaba**, y el que habría visto los 0,5391 m.
+
+        Cuerpos soltados sobre el nivel entero: rampas, voladizo, escalones y
+        paredes. La escena del cuadrilátero no visita ninguno de esos regímenes,
+        y el defecto del bucle de subpasos sólo se manifiesta cuando hay una
+        superficie inclinada de la que deslizar.
+        """
+        peor, donde, por_encima = _barrer_el_nivel()
+        with capsys.disabled():
+            print(
+                f"\nU3/nivel - {LADO_DEL_BARRIDO**2} cuerpos soltados sobre el nivel "
+                f"real, {HORIZONTE_NIVEL} frames\n"
+                f"  peor divergencia {peor:.3e} m en {donde} (umbral "
+                f"{TOLERANCIA_M:.1e})\n"
+                f"  cuerpos por encima del umbral: {por_encima}\n"
+                f"  submuestreo declarado: la medida de referencia barrio 2.025 "
+                f"cuerpos y dio 5,0e-05"
+            )
+        assert peor <= TOLERANCIA_M, (
+            f"los dos caminos se descalzan {peor:.3e} m en {donde} a "
+            f"{HORIZONTE_NIVEL} frames. Por encima de la anchura de float32 esto "
+            f"no es ruido de formato: es que los dos motores han dejado de hacer "
+            f"lo mismo, y la ultima vez la causa fue restar velocidad DENTRO del "
+            f"bucle de subpasos"
+        )
+
+    def test_el_sabotaje_del_barrido_es_desalinear_los_subpasos(self, capsys) -> None:
+        """**Desalinear la integración**, que es la familia entera del defecto.
+
+        No es un saboteador de laboratorio: el descalce de 0,5391 m que la
+        revisión midió era exactamente esto —los dos caminos integrando distinto
+        dentro del frame—, sólo que por el lado del deslizamiento en vez del
+        número de subpasos.
+
+        Se declara lo que NO separa: `passes=1` da **la misma** divergencia que
+        el motor sano (4,447e-05), porque en este nivel la resolución converge en
+        una pasada. Un saboteador que no separa no es un saboteador, y callarlo
+        dejaría creer que este brazo cubre también esa familia.
+        """
+        peor, donde, _por_encima = _barrer_el_nivel(substeps=1)
+        with capsys.disabled():
+            print(
+                f"U3/sabotaje - el escalar con `substeps=1` contra el vectorizado: "
+                f"peor {peor:.3e} m en {donde} = x{peor / TOLERANCIA_M:.0f} el umbral"
+            )
+        assert peor > TOLERANCIA_M * 10, (
+            f"desalinear los subpasos solo produce {peor:.3e} m de descalce: el "
+            f"barrido de arriba no separa un motor alineado de uno que no lo esta"
         )
 
     def test_el_control_es_plataforma_quieta(self, capsys) -> None:

@@ -29,6 +29,23 @@ Es un oráculo geométrico: la distancia punto-triángulo por fuerza bruta sobre
 arbitraría —las dos fallan igual en el borde—, y comparar cápsula contra esfera
 tampoco: el panel midió que ahí las dos fallan.
 
+## `find_walls` se compara contra la FUERZA BRUTA, y no contra nada
+
+La consulta de pared entró tarde —el subsistema 76 la dejó sin escribir y la
+destapó `U1`— y entró **sin árbitro**: nada la comparaba con el camino de numpy
+ni con la fuerza bruta, y `U1` sólo comprobaba que existiera y devolviera una
+lista. Con eso puesto, su alcance era `radius + SUPPORT_SKIN` cuando el contrato
+que numpy documenta y `S2b` valida es **`distancia ≤ radius`**.
+
+Lo levantó migrar el producto, no un test: el slice publicaba 270 pares de pared
+por el camino vectorizado y **333** por el escalar. Barrido de 8.100 posiciones
+sobre el nivel real: el escalar **inventaba 3 triángulos y no perdía ninguno**,
+que es la firma de un alcance de más y no de una recolección rota. Con `radius`
+los dos conjuntos coinciden exactamente y el slice vuelve a 270.
+
+El criterio de abajo es el que faltaba, y su saboteador es justo el defecto que
+tenía: devolver la piel al alcance.
+
 ## La piel, y por qué el criterio la necesita declarada
 
 Un cuerpo posado queda a distancia `radius` **clavada**, así que `d <= r` es una
@@ -52,7 +69,12 @@ from engine.collision import (
     find_floor,
     suggest_cell_size,
 )
-from engine.collision.brute import closest_point_triangle
+from engine.collision.brute import closest_point_triangle, find_walls_brute
+
+# El saboteador replica el interior de la consulta, y para eso necesita su
+# constante de clase: escribir un 2 a mano sería un banco que se cree lo que
+# el código dice en vez de leerlo.
+from engine.collision.resolve import _WALL
 
 RADIO = 0.5
 BORDE_X = 6.0
@@ -206,3 +228,99 @@ class TestU4ElBordeTieneSuelo:
         altura, triangulo = escalar.find_ceiling(10.0, 1.0, Z_DEL_BARRIDO, RADIO)
         assert triangulo >= 0, "no encuentra el techo del voladizo desde debajo"
         assert abs(altura - LEDGE_Y) < 0.01, f"el techo sale a {altura:.4f} y está a {LEDGE_Y}"
+
+
+def _barrido():
+    """8.100 posiciones sobre el nivel real, en cuatro alturas.
+
+    Cuatro y no una porque una pared es una superficie **vertical**: barrer un
+    solo plano de altura visita cada pared por una sola franja y un alcance de
+    más se ve o no se ve según la franja que toque.
+    """
+    return [
+        (1.0 + i * 0.8, y, 1.0 + j * 0.8)
+        for i in range(45)
+        for j in range(45)
+        for y in (0.5, 1.4, 2.5, 4.5)
+    ]
+
+
+class TestU4LasParedesContraLaFuerzaBruta:
+    """**El árbitro que a `find_walls` escalar le faltaba.** Ver el encabezado."""
+
+    @staticmethod
+    def _referencia(malla, posiciones) -> dict[int, set[int]]:
+        pares, triangulos = find_walls_brute(malla, np.array(posiciones, dtype=np.float32), RADIO)
+        salida: dict[int, set[int]] = {}
+        for cuerpo, triangulo in zip(pares.tolist(), triangulos.tolist(), strict=True):
+            salida.setdefault(cuerpo, set()).add(triangulo)
+        return salida
+
+    def test_el_conjunto_coincide_con_la_fuerza_bruta(self, nivel, capsys) -> None:
+        malla, rejilla = nivel
+        escalar = ScalarCollider(rejilla)
+        posiciones = _barrido()
+        referencia = self._referencia(malla, posiciones)
+
+        de_mas = de_menos = distintas = 0
+        total_bruta = total_escalar = 0
+        for indice, (x, y, z) in enumerate(posiciones):
+            esperado = referencia.get(indice, set())
+            obtenido = set(escalar.find_walls(x, y, z, RADIO))
+            total_bruta += len(esperado)
+            total_escalar += len(obtenido)
+            if obtenido != esperado:
+                distintas += 1
+                de_mas += len(obtenido - esperado)
+                de_menos += len(esperado - obtenido)
+
+        with capsys.disabled():
+            print(
+                f"\nU4/paredes - `find_walls` escalar contra la fuerza bruta\n"
+                f"  {len(posiciones)} posiciones, radio {RADIO}, cuatro alturas\n"
+                f"  triangulos de pared: bruta {total_bruta} - escalar {total_escalar}\n"
+                f"  posiciones con conjunto distinto: {distintas}\n"
+                f"  de mas {de_mas} - perdidos {de_menos}"
+            )
+        assert de_menos == 0, f"el escalar PIERDE {de_menos} paredes que el cuerpo sí toca"
+        assert de_mas == 0, (
+            f"el escalar inventa {de_mas} paredes que el cuerpo no toca: el contrato "
+            f"de esta consulta es `distancia <= radius`, no `radius` más nada"
+        )
+
+    def test_el_sabotaje_es_devolverle_la_piel_al_alcance(self, nivel, capsys) -> None:
+        """**El defecto que tenía, sembrado.** Si no separa, el criterio no arbitra.
+
+        No es un saboteador inventado para la ocasión: es literalmente el
+        `reach = radius + SUPPORT_SKIN` que esta consulta llevaba escrito hasta
+        que migrar el producto lo destapó.
+        """
+        malla, rejilla = nivel
+        escalar = ScalarCollider(rejilla)
+        posiciones = _barrido()
+        referencia = self._referencia(malla, posiciones)
+
+        de_mas = 0
+        for indice, (x, y, z) in enumerate(posiciones):
+            # La consulta con la piel de vuelta, escrita aquí tal cual estaba.
+            alcance = RADIO + SUPPORT_SKIN
+            con_piel = set()
+            for triangulo in escalar._candidates(x, z, y, alcance):
+                if escalar._surface[triangulo] != _WALL:
+                    continue
+                q = escalar._closest((x, y, z), triangulo)
+                dx, dy, dz = x - q[0], y - q[1], z - q[2]
+                if dx * dx + dy * dy + dz * dz <= alcance * alcance:
+                    con_piel.add(triangulo)
+            de_mas += len(con_piel - referencia.get(indice, set()))
+
+        with capsys.disabled():
+            print(
+                f"U4/sabotaje - con `radius + SUPPORT_SKIN` de alcance: "
+                f"{de_mas} paredes inventadas sobre {len(posiciones)} posiciones "
+                f"(el slice publicaba 333 pares en vez de 270)"
+            )
+        assert de_mas > 0, (
+            "devolverle la piel al alcance no produce ni una pared de más: el "
+            "criterio de arriba no está midiendo lo que dice medir"
+        )

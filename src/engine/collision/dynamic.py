@@ -1132,20 +1132,31 @@ class ScalarDynamicWorld:
         for px, py, pz in points:
             best = None
             for source_id, owner in self._iter_sources():
-                found = self._contact_from(owner, source_id, px, py, pz, reach)
-                if found is None:
-                    continue
-                dist, dx, dy, dz, qx, qy, qz = found
-                if dy < self._support_ny:
-                    continue
-                # Cuantizar la altura antes de comparar es lo que hace que el
-                # empate sea un empate: sin ello dos placas coplanarias
-                # separadas por el ruido de float eligen ganador distinto en
-                # frames identicos.
-                rank = -math.floor(qy / SUPPORT_EPS_Y)
-                key = (rank, source_id)
-                if best is None or key < best[0]:
-                    best = (key, source_id, (dx, dy, dz), (qx, qy, qz), dist)
+                # **TODOS los contactos de la fuente, no el mas cercano.** Pedir
+                # uno y descartar la fuente si aquel no sostenia era la raiz de
+                # tres hallazgos graves de la revision: con tres contactos
+                # empatados a 0,5 -dos de suelo, uno de pared- llegaba la pared,
+                # el cuerpo se quedaba «sin apoyo» PARA SIEMPRE con la posicion
+                # identica a la del vectorizado, y de ahi salian tambien los
+                # 48,5 grados de discrepancia en `slope_deg` y los 3,7e-02 m de
+                # deriva de trayectoria. Ver `ScalarCollider.contacts_within`.
+                for found in self._contacts_from(owner, source_id, px, py, pz, reach):
+                    dist, dx, dy, dz, qx, qy, qz = found
+                    if dy < self._support_ny:
+                        continue
+                    # Cuantizar la altura antes de comparar es lo que hace que el
+                    # empate sea un empate: sin ello dos placas coplanarias
+                    # separadas por el ruido de float eligen ganador distinto en
+                    # frames identicos.
+                    #
+                    # La DISTANCIA entra entre la altura y la fuente, igual que
+                    # en el `lexsort` del camino vectorizado: sin ella dos
+                    # contactos de la misma fuente a la misma altura empataban en
+                    # todas las claves y decidia el orden de recorrido.
+                    rank = -math.floor(qy / SUPPORT_EPS_Y)
+                    key = (rank, dist, source_id)
+                    if best is None or key < best[0]:
+                        best = (key, source_id, (dx, dy, dz), (qx, qy, qz), dist)
             if best is None:
                 support.append(STATIC_SOURCE - 1)
                 contacts.append(None)
@@ -1164,35 +1175,43 @@ class ScalarDynamicWorld:
         for source in self._dynamic:
             yield source.source_id, source
 
-    def _contact_from(self, owner, source_id, px, py, pz, reach):
-        """El contacto de una fuente contra un punto, en mundo. `None` si no llega."""
+    def _contacts_from(self, owner, source_id, px, py, pz, reach):
+        """**Todos** los contactos de una fuente contra un punto, en mundo.
+
+        Devuelve `[(dist, nx, ny, nz, qx, qy, qz)]`. La direccion es la de
+        salida `(p - q)/|p - q|`, y la normal del triangulo solo cuando el punto
+        cae exactamente encima y aquella es indefinida.
+        """
+        fuera = []
         if source_id == STATIC_SOURCE:
-            found = owner.closest_contact(px, py, pz, reach)
-            if found is None:
-                return None
-            d2, tri, qx, qy, qz = found
+            crudos = owner.contacts_within(px, py, pz, reach)
             normals = owner.triangle_normals
+            local = None
         else:
             inverse = _inv12(owner.transform)
             lx, ly, lz = _point12(inverse, px, py, pz)
-            found = owner.collider.closest_contact(lx, ly, lz, reach)
-            if found is None:
-                return None
-            _d2l, tri, qlx, qly, qlz = found
-            qx, qy, qz = _point12(owner.transform, qlx, qly, qlz)
-            dx, dy, dz = px - qx, py - qy, pz - qz
-            d2 = dx * dx + dy * dy + dz * dz
+            crudos = owner.collider.contacts_within(lx, ly, lz, reach)
             normals = None
-        dist = math.sqrt(d2)
-        if dist > reach:
-            return None
-        if dist > 0.0:
-            return dist, (px - qx) / dist, (py - qy) / dist, (pz - qz) / dist, qx, qy, qz
-        if normals is not None:
-            nx, ny, nz = normals[tri]
-        else:
-            nx, ny, nz = _dir12(owner.transform, *owner.collider.triangle_normals[tri])
-        return 0.0, nx, ny, nz, qx, qy, qz
+            local = owner
+        for d2, tri, qx, qy, qz in crudos:
+            if local is not None:
+                qx, qy, qz = _point12(local.transform, qx, qy, qz)
+                dx, dy, dz = px - qx, py - qy, pz - qz
+                d2 = dx * dx + dy * dy + dz * dz
+            dist = math.sqrt(d2)
+            if dist > reach:
+                continue
+            if dist > 0.0:
+                fuera.append(
+                    (dist, (px - qx) / dist, (py - qy) / dist, (pz - qz) / dist, qx, qy, qz)
+                )
+            elif normals is not None:
+                nx, ny, nz = normals[tri]
+                fuera.append((0.0, nx, ny, nz, qx, qy, qz))
+            else:
+                nx, ny, nz = _dir12(local.transform, *local.collider.triangle_normals[tri])
+                fuera.append((0.0, nx, ny, nz, qx, qy, qz))
+        return fuera
 
     def step(
         self,
@@ -1272,14 +1291,38 @@ class ScalarDynamicWorld:
                     point[0] += nx * push
                     point[1] += ny * push
                     point[2] += nz * push
-                    into = speed[0] * nx + speed[1] * ny + speed[2] * nz
-                    if into < 0.0:
-                        speed[0] -= nx * into
-                        speed[1] -= ny * into
-                        speed[2] -= nz * into
                     resolved += 1
 
+        # **La velocidad NO se toca dentro del bucle de subpasos**, y eso es el
+        # contrato, no una preferencia. `DynamicWorld.step` solo mueve la
+        # POSICION durante los subpasos y desliza dos veces al final; la primera
+        # version de este metodo retiraba la componente entrante en cada pasada
+        # de resolucion de cada subpaso, con los dos docstrings afirmando «mismo
+        # orden, y el orden es el contrato».
+        #
+        # La revision lo midio: **318 de 62.720 posiciones diferian tras UN SOLO
+        # frame**, peor 1,2426e-02 m, y quitar el deslizamiento en bucle bajaba
+        # ese caso a 2,07e-06 -- un factor de 6.000. Ademas `contacts_resolved`,
+        # el observable «honesto» que la fase publica, salia 278 contra 445.
         self._pick_support(points, radius)
+
+        # **Primer deslizamiento: contra el contacto mas CERCANO.** Sin filtro de
+        # penetracion -- el vectorizado pasa `radius=None` a `_deepest` por el
+        # mismo motivo: un cuerpo posado esta exactamente a `radius` y no
+        # penetra, pero tiene que seguir perdiendo la componente que entra, o
+        # acumula gravedad sin cota.
+        reach = radius + SUPPORT_SKIN
+        for row, point in enumerate(points):
+            contact = self._closest_over_sources(point[0], point[1], point[2], reach)
+            if contact is None:
+                continue
+            nx, ny, nz, _dist = self._exit_direction(contact, point[0], point[1], point[2])
+            speed = speeds[row]
+            into = speed[0] * nx + speed[1] * ny + speed[2] * nz
+            if into < 0.0:
+                speed[0] -= nx * into
+                speed[1] -= ny * into
+                speed[2] -= nz * into
 
         # **El segundo deslizamiento, contra el contacto que SOSTIENE.** Sin el,
         # un cuerpo posado y pegado a una pared no pierde nunca su componente

@@ -46,6 +46,7 @@ from engine.collision import (
     DynamicMesh,
     DynamicWorld,
     ScalarCollider,
+    ScalarDynamicWorld,
     TriangleGrid,
     find_ceiling,
     find_floor,
@@ -53,7 +54,6 @@ from engine.collision import (
     rigid,
     suggest_cell_size,
 )
-from engine.collision.dynamic import ScalarDynamicWorld
 from suelo_fijo import SUELO_DE_REFERENCIA_MS, dispersion, muestrear
 
 #: El presupuesto de gameplay del §4, **en unidades del suelo**. No se afloja:

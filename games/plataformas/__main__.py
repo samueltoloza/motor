@@ -34,14 +34,34 @@ desde la Fase 20 con su ruta guionizada y sus observables recogidos en línea.
 Portarlo a los sistemas del `Engine` sería reescribirlo entero con los siete
 observables de física en el aire. Queda como deuda declarada de esta fase.
 
-**No usa `ScalarCollider`.** Es el camino de Python puro que salva el
-presupuesto a M pequeña —×21,7 a M=1— y aquí no tiene llamante, porque
-`DynamicWorld` no tiene variante escalar y el nivel tiene plataforma móvil. Es
-deuda declarada de esta fase, no un olvido: el slice corre por el camino de numpy
-con M=1, que es el régimen caro. Con `M_MOVE = 16` cabe igualmente, pero el
-número que `S6` publique será el del camino equivocado para un jugador solo.
+## Corre por el camino ESCALAR, y ésa es la razón de la Fase 22
+
+Hasta la Fase 21 este bucle usaba `DynamicWorld` y las tres consultas
+vectorizadas, y el encabezado declaraba la deuda así: «no usa `ScalarCollider`
+porque `DynamicWorld` no tiene variante escalar y el nivel tiene plataforma
+móvil». El subsistema 75 escribió esa variante y aquí es donde cobra sentido.
+
+El número, medido por `U1` sobre este mismo frame —`step` con la plataforma más
+las tres consultas, M=1—:
+
+    camino de numpy (el de hasta ayer)   4,6634 suelos = 307,2 % del presupuesto
+    camino ESCALAR (el de este bucle)    0,3170 suelos =  20,9 %
+
+**El producto estaba a tres veces el presupuesto de gameplay del §4.** Con la
+plataforma móvil `DynamicWorld.step` se multiplica por ×3,77, y a M=1 el impuesto
+de crear arrays de un elemento domina el trabajo real. Por eso `U1` no era un
+criterio de rendimiento entre otros: era el que decía si la fase servía para
+algo, y hasta que este fichero cambió de camino estaba verde midiendo una réplica
+del banco en vez del producto —lo levantó la revisión adversarial, no un test.
+
+**Los observables de `S10` no cambian de definición al cambiar de camino**, y por
+eso el cambio es comprobable: los mismos ocho umbrales, la misma ruta guionizada.
+Lo único que cambia de forma es `find_walls`, que en el camino vectorizado
+devuelve pares `(cuerpo, triángulo)` y en el escalar devuelve los triángulos de
+**el** cuerpo. A M=1 es la misma cuenta; con M>1 habría que sumar por cuerpo.
 """
 
+import math
 import pathlib
 import sys
 import tempfile
@@ -54,12 +74,9 @@ from engine.collision import (
     BODY_RADIUS,
     DT,
     CollisionMesh,
-    DynamicMesh,
-    DynamicWorld,
+    ScalarCollider,
+    ScalarDynamicWorld,
     TriangleGrid,
-    find_ceiling,
-    find_floor,
-    find_walls,
     rigid,
 )
 from games.plataformas.nivel import EXTENT, PLATAFORMA_CENTRO
@@ -403,16 +420,21 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
     plataforma_grid = TriangleGrid(
         CollisionMesh(malla_movil.vertices, malla_movil.indices), cell_size=1.25
     )
-    plataforma = DynamicMesh(
-        plataforma_grid, source_id=int(marca["source_id"]), transform=rigid(None, centro_movil)
-    )
+    fuente_movil = int(marca["source_id"])
 
-    mundo = DynamicWorld(mundo_estatico)
-    mundo.add(plataforma)
+    mundo = ScalarDynamicWorld(mundo_estatico)
+    mundo.add(plataforma_grid, source_id=fuente_movil, transform=rigid(None, centro_movil))
+    consultas = ScalarCollider(mundo_estatico)
+    # Donde esta la plataforma AHORA, en Python. El camino vectorizado guardaba
+    # un `DynamicMesh` y el guion leia `plataforma.transform[0, 3]`; el escalar
+    # no expone la matriz porque guarda doce floats, asi que el llamante lleva
+    # la cuenta de lo que el mismo escribe. Se actualiza junto al `set_transform`
+    # para que el guion siga leyendo la posicion del frame ANTERIOR, como antes.
+    plataforma_x = float(centro_movil[0])
 
     camara = FollowCamera(distance=6.0)
-    p = np.array([[6.0, 1.0, 10.0]], dtype=np.float32)
-    v = np.zeros((1, 3), dtype=np.float32)
+    p = [(6.0, 1.0, 10.0)]
+    v = [(0.0, 0.0, 0.0)]
     camara.reset(p[0])
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -433,7 +455,7 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
     # posicion. No es `frames x velocidad`: eso lo escribe el guion y saldria
     # igual con el cuerpo clavado contra una pared.
     metros_recorridos = 0.0
-    posicion_previa = p[0].copy()
+    posicion_previa = p[0]
 
     # Cebar el anillo antes de abrir el flujo: sin esto los primeros underruns
     # miden el arranque y no el motor. Medido en la Fase 10: 4 de 225 bloques.
@@ -449,16 +471,17 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
             # El último objetivo **persigue a la plataforma**: es una diana que
             # se mueve, y apuntar a donde estaba es no subirse nunca.
             if tramo >= len(RUTA):
-                destino = (float(plataforma.transform[0, 3]), float(plataforma.transform[2, 3]))
+                destino = (plataforma_x, PLATAFORMA_CENTRO[2])
             else:
                 destino = RUTA[tramo]
-            hacia = np.array([destino[0] - p[0, 0], 0.0, destino[1] - p[0, 2]])
-            dist = float(np.linalg.norm(hacia))
+            px, py, pz = p[0]
+            vx, vy, vz = v[0]
+            hacia_x, hacia_z = destino[0] - px, destino[1] - pz
+            dist = math.hypot(hacia_x, hacia_z)
             if dist > 0.3:
-                hacia /= dist
-                v[0, 0], v[0, 2] = hacia[0] * VELOCIDAD, hacia[2] * VELOCIDAD
+                vx, vz = hacia_x / dist * VELOCIDAD, hacia_z / dist * VELOCIDAD
             else:
-                v[0, 0] = v[0, 2] = 0.0
+                vx = vz = 0.0
             frames_en_tramo += 1
             if tramo < len(RUTA) and (dist < 1.2 or frames_en_tramo >= FRAMES_POR_TRAMO):
                 tramo += 1
@@ -469,37 +492,43 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
             # y=0,5 con el subsistema 66 publicando 0,0 m transportados. El motor
             # ya sostenía y transportaba bien —soltado encima, el cuerpo se apoya
             # a y=1,400 y viaja con ella—; lo que faltaba era subirse.
-            apoyado = abs(float(v[0, 1])) < 0.6
-            al_pie = tramo >= len(RUTA) and dist < 3.5 and float(p[0, 1]) < PLATAFORMA_CENTRO[1]
+            apoyado = abs(vy) < 0.6
+            al_pie = tramo >= len(RUTA) and dist < 3.5 and py < PLATAFORMA_CENTRO[1]
             if apoyado and (frame % 45 == 0 or al_pie):
-                v[0, 1] = SALTO
+                vy = SALTO
+            v = [(vx, vy, vz)]
 
             # --- la plataforma va y viene --------------------------------
-            offset = PLATAFORMA_RECORRIDO * float(np.sin(t * 0.7))
-            plataforma.set_transform(rigid(None, PLATAFORMA_CENTRO + np.array([offset, 0.0, 0.0])))
+            offset = PLATAFORMA_RECORRIDO * math.sin(t * 0.7)
+            plataforma_x = PLATAFORMA_CENTRO[0] + offset
+            mundo.set_transform(
+                fuente_movil, rigid(None, PLATAFORMA_CENTRO + np.array([offset, 0.0, 0.0]))
+            )
 
             p, v = mundo.step(p, v, dt=DT, gravity=GRAVEDAD, stats=stats_mov)
             obs["65_contactos_resueltos"] += stats_mov.get("contacts_resolved", 0)
             obs["66_metros_transportados"] += stats_mov.get("transported", 0.0)
 
             # --- consultas del cuerpo ------------------------------------
-            altura, indice = find_floor(mundo_estatico, p, max_drop=4.0)
-            if indice[0] >= 0:
+            px, py, pz = p[0]
+            altura, indice = consultas.find_floor(px, py, pz, BODY_RADIUS, max_drop=4.0)
+            if indice >= 0:
                 obs["63_64_frames_con_suelo"] += 1
                 # El rango de alturas visitadas distingue «recorrió el nivel» de
                 # «anduvo por un plano»: sin él, un guion que se quedara en la
                 # zona llana produciría los mismos 1.191 frames con suelo sin
                 # haber ejercido ni la rampa ni el voladizo.
-                suelo_min = min(suelo_min, float(altura[0]))
-                suelo_max = max(suelo_max, float(altura[0]))
-            _techo, techo_i = find_ceiling(mundo_estatico, p, max_rise=6.0)
-            if techo_i[0] >= 0:
+                suelo_min = min(suelo_min, altura)
+                suelo_max = max(suelo_max, altura)
+            _techo, techo_i = consultas.find_ceiling(px, py, pz, BODY_RADIUS, max_rise=6.0)
+            if techo_i >= 0:
                 obs["64_frames_con_techo"] += 1
-            pares, _ = find_walls(mundo_estatico, p, BODY_RADIUS)
-            obs["64_pares_de_pared"] += len(pares)
+            # A M=1 esto son los triangulos de pared del unico cuerpo, que es la
+            # misma cuenta que los pares `(cuerpo, triangulo)` del vectorizado.
+            obs["64_pares_de_pared"] += len(consultas.find_walls(px, py, pz, BODY_RADIUS))
 
-            metros_recorridos += float(np.linalg.norm(p[0] - posicion_previa))
-            posicion_previa = p[0].copy()
+            metros_recorridos += math.dist(p[0], posicion_previa)
+            posicion_previa = p[0]
 
             # --- cámara ---------------------------------------------------
             camara.update(p[0], yaw=t * 0.35, pitch=0.3, dt=DT, grid=mundo_estatico)
@@ -522,7 +551,7 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
                 obs["68_bloques_con_audio"] += 1
             anillo.push(bloque)
 
-            if not np.all(np.isfinite(p)):
+            if not all(math.isfinite(c) for c in p[0]):
                 raise SystemExit(f"frame {frame}: la posición dejó de ser finita ({p})")
     finally:
         dispositivo.stop()
@@ -545,8 +574,8 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
     obs["_submallas_del_nivel"] = len(malla_del_nivel.submeshes)
     obs["_materiales_del_nivel"] = len(malla_del_nivel.materials_used)
     obs["_dentro_del_recinto"] = bool(
-        -BODY_RADIUS <= p[0, 0] <= EXTENT + BODY_RADIUS
-        and -BODY_RADIUS <= p[0, 2] <= EXTENT + BODY_RADIUS
+        -BODY_RADIUS <= p[0][0] <= EXTENT + BODY_RADIUS
+        and -BODY_RADIUS <= p[0][2] <= EXTENT + BODY_RADIUS
     )
 
     if verbose:
