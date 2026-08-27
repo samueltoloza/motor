@@ -189,30 +189,116 @@ sobre el mismo nivel la peor divergencia sana sube a **1,804e-04 m**. Aplicar
 5,0e-05 a 120 frames suspendería al motor correcto. Por eso el barrido de nivel
 declara su propio horizonte de 45 y no reutiliza el de la escena mínima.
 
-## Lo que queda abierto
+## Lo que se cerró después, y con qué números
 
-Con nombre, porque un pendiente sin nombre es un pendiente que no existe.
+Los once pendientes que este acta dejó con nombre están cerrados menos dos. Cada
+bloque tiene su commit con la medida entera; aquí va el resumen.
 
-- `_check_extensions` no se llama desde `import_scene` ni `import_instances`.
-- Índices de malla y de nodo sin validar en el importador de escena.
-- `import_scene` pierde un `.glb` que no traiga `scenes`.
-- `EXTRAS_MAX_DEPTH` no protege de la recursión de `json.loads`.
-- Dos de las cuatro guardas de `extras` son inalcanzables.
-- El slice consume sólo `moviles[0]`.
-- Nada ata el asset versionado a su cocinado.
-- `SUPPORT_NY` sigue exportado y muerto, y
-  `test_reasignar_la_constante_del_modulo_sigue_sin_funcionar` **consagra** el
-  defecto en vez de arbitrarlo.
-- Los criterios `U5`, `U6` y `U9` no arbitran. `U6` publica un ×1,59 que
-  subestima el coste real por ×6: su brazo «esfera» es la misma función.
-- La posición del nodo dinámico en el `.glb` es dato muerto: cambiarla 24 m no
-  mueve ningún observable.
-- **La brecha del §4 sigue abierta y es decisión del director**: 1,0 + 0,73 =
-  1,73 ms contra el presupuesto de 1,5 ms de gameplay.
+### `2293e86` — las cinco puertas del importador que existían y no corrían
+
+Misma familia las cinco: **una guarda que existe y no corre**, que es peor que
+una ausente — la ausente se ve leyendo, la que no corre se lee como cobertura.
+
+| | antes | ahora |
+|---|---|---|
+| `.glb` con Draco por `import_scene` / `import_instances` | sin una queja, malla de 1 triángulo con **max\|posición\| = 0,0** | `AssetError` nombrando la extensión |
+| índice de nodo, de `children`, de malla, de `scene` fuera de rango | `IndexError: list index out of range` | `AssetError` con el índice dentro |
+| `.glb` sin `scenes` por `import_scene` | tupla **vacía** (y así vienen `cubo.glb` y `piramide.glb`) | la misma malla que `import_glb`, comprobada vértice a vértice |
+| chunk JSON de 117 KB con 20.000 niveles | `RecursionError` dentro de `parse_glb` | `AssetError` de `JSON_MAX_DEPTH`, contando bytes **antes** de parsear |
+| `extras` con un `set` o una clave de tupla | inalcanzable desde un `.glb`; `TypeError` mudo al escribir | validado **al escribir**, nombrando la entrada |
+
+`JSON_MAX_DEPTH = 32` sale del fichero real: los tres `.glb` del repositorio
+anidan **7** y los `extras` llegan a 12, así que hay ×2,7 de holgura y ×625 por
+debajo de lo que mata al intérprete. `EXTRAS_MAX_DEPTH` se queda como política de
+alcance, que es lo único que de verdad hacía.
+
+Criterio nuevo: `tests/test_gltf_puertas.py`, 25 brazos, cada defecto con su
+saboteador **ejecutado** y su control.
+
+### `b212488` — `SUPPORT_NY` y `U6`
+
+**`SUPPORT_NY`** estaba exportado y reasignarlo no hacía nada, porque el valor
+por omisión se ataba en la firma al importar el módulo. Y había **un test que
+consagraba el defecto**, llamándolo «comportamiento conocido»: mientras existiera,
+arreglar la constante ponía la batería en rojo. Un defecto con test propio es un
+defecto permanente. Hicieron falta dos cambios — resolver el valor en la llamada,
+y **dejar de re-exportarlo** (un nombre re-exportado es una copia del enlace por
+construcción: esa copia no se arregla, sólo se quita).
+
+**`U6`** publicaba un sobrecoste subestimado. Su brazo «esfera» era
+`closest_contact_capsule(..., height=2·radius)`: la misma función. Y no es un
+camino barato — ejecuta **8 pruebas finas** de las 12 de la cápsula alta.
+
+    capsula h=1,8                          p50  119,03 us
+    capsula h=2r (la «esfera» de antes)    p50   39,78 us
+    closest_contact (la esfera de VERDAD)  p50   11,60 us
+
+      lo que U6 publicaba : x2,9558
+      lo que cuesta       : x9,8310   [8,1018 .. 11,2635]
+      subestimacion       : x3,33
+
+La referencia pasa a ser `closest_contact`, con precondición escrita como brazo:
+las dos responden **lo mismo** sobre 6.400 posiciones — 367 con contacto y **cero
+discrepancias de triángulo**.
+
+### `0a99953` — la posición del nodo dinámico deja de ser dato muerto
+
+    antes  dx= 6 m -> observables que cambian: NINGUNO
+    antes  dx=24 m -> observables que cambian: NINGUNO
+
+    ahora  dx= 6 m -> 65 (2202->1624) · 66 (4,9418->0,6787 m) · posicion
+    ahora  dx=24 m -> 64 · 65 · 66 (4,9418->0,9268 m) · 67 · posicion
+
+El bucle escribía `PLATAFORMA_CENTRO`, una constante de Python, encima de la
+transformada en cada frame. Y ahora consume **todas** las plataformas del `.glb`,
+no `moviles[0]`.
+
+La precondición del criterio nuevo hizo falta: la primera medida corrió a 600
+frames, donde el cuerpo no llega a la plataforma y `66` sale 0,0 — con el
+observable a cero, moverla no puede cambiar nada, y concluí que el arreglo no
+funcionaba.
+
+### `d1066a0` — el asset atado a su receta, y el salto al apoyo de verdad
+
+**Nada ataba el `.glb` versionado a su cocinado**, y era el punto ciego más grande
+de la batería: `R3`, `R5`, `U9`, las puertas del importador y el slice entero leen
+ese fichero y ninguno lo recocinaba. El cocinado es determinista —tres procesos,
+dos cocinados por proceso, **el mismo sha256** las seis veces—, así que se compara
+por bytes. Saboteador: un vértice movido **1 cm**.
+
+**`U5` decía que hay una definición de apoyo y faltaba usarla.** El slice seguía
+decidiendo el salto con `abs(v[1]) < 0.6`, que el propio encabezado de `U5`
+nombra como la peor de las cuatro. Medido, 1.200 frames del nivel real:
+
+    las dos coinciden                    996 frames (83,0 %)
+    `abs(vy)<0,6` dice SI y el motor NO   49 frames ( 4,1 %)
+    el motor dice SI y `abs(vy)<0,6` NO  155 frames (12,9 %)
+
+    altura del cuerpo en los falsos «apoyado»: 1,000 .. **4,209 m**
+
+`S10` mejora sin tocar un umbral: frames con suelo 1.191 → **1.200**, contactos
+resueltos 2.202 → 1.989, cámara pegada 328 → 224.
+
+## Lo que sigue abierto
+
+Dos, y ninguno tiene arreglo que yo pueda decidir.
+
+- **La brecha del §4, y es decisión del director**: 1,0 + 0,73 = **1,73 ms**
+  contra el presupuesto de 1,5 ms de gameplay. No la cierra esta fase: el camino
+  escalar bajó el frame de colisión del 199–307 % al 15–21 %, que es otro sitio
+  del presupuesto.
+
+- **`C14` no se puede arbitrar en esta máquina**, y no lo toca esta fase. En una
+  corrida del CI salió `XPASS(strict)`. Cinco corridas aisladas después dan ROJO
+  las cinco —**119 %, 126 %, 116 %, 109 %, 127 %** del umbral— con la dispersión
+  de la máquina entre **2,06 y 3,04** contra la frontera de 1,30. La distancia al
+  umbral (9–27 %) cabe holgadamente dentro de la dispersión, así que el
+  instrumento no resuelve la pregunta. El `strict=True` hizo exactamente su
+  trabajo: avisar en vez de pasar en silencio.
 
 ## Estado
 
     CI local: todo verde
-    1.966 tests pasan - 1 saltado - 4 xfailed - 408 s
+    1.999 tests pasan - 1 saltado - 4 xfailed - 377 s
     ruff check y ruff format limpios sobre src, tests, games y benchmarks
     estado termico: no controlado, portatil pasivo
