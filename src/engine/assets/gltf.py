@@ -43,6 +43,57 @@ _COMPONENT_TYPES = {
 _TYPE_COUNTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 
 
+#: Anidamiento máximo del chunk JSON, **comprobado antes de parsearlo**.
+#:
+#: `EXTRAS_MAX_DEPTH` no protegía de esto y su propio docstring nombraba el
+#: ataque: «un fichero de 3 KB en una recursión que revienta el intérprete». La
+#: guarda corría **después** de `json.loads`, así que el intérprete ya había
+#: reventado. Medido: un `.glb` de **117 KB** con 20.000 niveles de anidamiento
+#: da `RecursionError` en `parse_glb`, no `AssetError`, y ni `import_scene` ni
+#: `import_glb` llegan a ver un solo `extras`.
+#:
+#: El número sale del fichero real: los tres `.glb` del repositorio anidan **7**
+#: niveles, y los `extras` entran a profundidad 4, así que un nodo con los
+#: `EXTRAS_MAX_DEPTH` permitidos llega a 12. A 32 hay ×2,7 de holgura sobre eso
+#: y ×625 por debajo de lo que mata al intérprete.
+JSON_MAX_DEPTH = 32
+
+
+def _check_json_depth(raw: bytes) -> None:
+    """Cota de anidamiento **sin parsear**: un recorrido lineal de bytes.
+
+    Tiene que ser sin parsear, porque parsear es exactamente lo que revienta. No
+    valida el JSON —de eso ya se encarga `json.loads` justo después— y por eso
+    puede permitirse ser simple: solo cuenta llaves y corchetes, saltándose los
+    que caen dentro de una cadena para que un `"{{{{"` en un nombre de material
+    no cuente como anidamiento.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for byte in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:  # \
+                escaped = True
+            elif byte == 0x22:  # "
+                in_string = False
+            continue
+        if byte == 0x22:
+            in_string = True
+        elif byte in (0x7B, 0x5B):  # { [
+            depth += 1
+            if depth > JSON_MAX_DEPTH:
+                raise AssetError(
+                    f"el chunk JSON del glb anida más de {JSON_MAX_DEPTH} niveles: "
+                    f"es JSON que viene de fuera y parsearlo reventaría el intérprete "
+                    f"antes de que ninguna guarda pudiera mirarlo"
+                )
+        elif byte in (0x7D, 0x5D):  # } ]
+            depth -= 1
+
+
 def parse_glb(data: bytes) -> tuple[dict, memoryview]:
     """Separa el chunk JSON del binario. Sin copias del binario."""
     if len(data) < _GLB_HEADER.size:
@@ -64,7 +115,9 @@ def parse_glb(data: bytes) -> tuple[dict, memoryview]:
         if end > len(data):
             raise AssetError(f"chunk {kind!r} declara {length} bytes pero el fichero se acaba")
         if kind == _CHUNK_JSON:
-            gltf = json.loads(bytes(view[start:end]))
+            raw_json = bytes(view[start:end])
+            _check_json_depth(raw_json)
+            gltf = json.loads(raw_json)
         elif kind == _CHUNK_BIN:
             binary = view[start:end]
         offset = end + (-end % 4)  # los chunks se alinean a 4 bytes
@@ -144,9 +197,10 @@ def read_accessor(gltf: dict, binary: memoryview, index: int) -> np.ndarray:
         out = raw[filas].copy().view(dtype).reshape(count, components)
     return np.ascontiguousarray(out)
 
+    # Los enteros normalizados que glTF admite para TEXCOORD_0, con su divisor.
+    # La spec fija exactamente estos dos y ninguno más para coordenadas de textura.
 
-# Los enteros normalizados que glTF admite para TEXCOORD_0, con su divisor.
-# La spec fija exactamente estos dos y ninguno más para coordenadas de textura.
+
 _UV_NORMALIZADORES = {5121: 255.0, 5123: 65535.0}
 
 
@@ -269,7 +323,28 @@ def scene_instances(gltf: dict) -> list[tuple[int, int, np.ndarray]]:
     scenes = gltf.get("scenes")
     if not scenes or not nodes:
         return []
-    roots = scenes[gltf.get("scene", 0)].get("nodes", [])
+        # **Los índices vienen del fichero y hay que tratarlos como tales.** Sin
+        # esto, un `.glb` cuya escena apunta al nodo 7 de 1 salía por `IndexError:
+        # list index out of range` — una traza que no dice ni qué fichero ni qué
+        # índice, y que el llamante no puede distinguir de un fallo del motor. Los
+        # tres casos están medidos: raíz fuera de rango, `children` fuera de rango y
+        # `mesh` fuera de rango, los tres daban `IndexError`.
+    scene_index = gltf.get("scene", 0)
+    if not 0 <= scene_index < len(scenes):
+        raise AssetError(
+            f"el glb declara `scene` {scene_index} y solo trae {len(scenes)} escena(s)"
+        )
+    roots = scenes[scene_index].get("nodes", [])
+
+    def _node_at(node_index: int, where: str) -> dict:
+        if not 0 <= node_index < len(nodes):
+            raise AssetError(
+                f"{where} apunta al nodo {node_index} y el glb solo trae {len(nodes)} nodo(s)"
+            )
+        return nodes[node_index]
+
+    for r in roots:
+        _node_at(int(r), f"la escena {scene_index}")
 
     out: list[tuple[int, int, np.ndarray]] = []
     seen: set[int] = set()
@@ -286,7 +361,15 @@ def scene_instances(gltf: dict) -> list[tuple[int, int, np.ndarray]]:
         node = nodes[index]
         world = parent @ _local_matrix(node)
         if "mesh" in node:
-            out.append((index, int(node["mesh"]), world))
+            mesh_index = int(node["mesh"])
+            if not 0 <= mesh_index < len(gltf.get("meshes", [])):
+                raise AssetError(
+                    f"el nodo {index} apunta a la malla {mesh_index} y el glb solo trae "
+                    f"{len(gltf.get('meshes', []))} malla(s)"
+                )
+            out.append((index, mesh_index, world))
+        for child in reversed(node.get("children", ())):
+            _node_at(int(child), f"`children` del nodo {index}")
         stack.extend((int(child), world) for child in reversed(node.get("children", ())))
     if repetidos:
         _log.warning(
@@ -649,6 +732,10 @@ def import_instances(data: bytes, instances) -> MeshAsset:
     con la identidad lo trae en espacio local.
     """
     gltf, binary = parse_glb(data)
+    # Igual que en `import_scene`: esta puerta también aceptaba un `.glb` con
+    # Draco y devolvía un `MeshAsset` con el número de vértices correcto y todo
+    # a 0.0. Ver el docstring de `_check_extensions`.
+    _check_extensions(gltf)
     trabajo = [(node.mesh, node.world) for node in instances]
     if not trabajo:
         raise AssetError("no se dio ninguna instancia que fundir")
@@ -665,17 +752,24 @@ def _merge_work(gltf: dict, binary, trabajo) -> MeshAsset:
     index_base = 0
 
     for mesh_index, world in trabajo:
-        # Primitivas que comparten los MISMOS accessors de atributo comparten
-        # bloque de vértices. Es lo que exporta cualquier herramienta real —un
-        # nivel de Blender con dieciséis materiales son dieciséis primitivas
-        # sobre un solo POSITION— y sin esta caché el importador leía el bloque
-        # entero una vez por primitiva: **×16 los vértices del nivel**, con la
-        # geometría correcta y la memoria multiplicada, que es la clase de fallo
-        # que no se ve hasta que no cabe.
-        #
-        # La caché se vacía por trabajo porque la transformada de mundo es
-        # constante dentro de uno: dos nodos que instancian la misma malla la
-        # colocan en sitios distintos y **no** pueden compartir bloque.
+        # `import_instances` recibe los nodos del **llamante**, no del recorrido
+        # del grafo, así que aquí el índice puede venir de un `SceneNode` que el
+        # juego construyó a mano. Se comprueba en las dos puertas.
+        if not 0 <= mesh_index < len(meshes):
+            raise AssetError(
+                f"se pidió fundir la malla {mesh_index} y el glb solo trae {len(meshes)} malla(s)"
+            )
+            # Primitivas que comparten los MISMOS accessors de atributo comparten
+            # bloque de vértices. Es lo que exporta cualquier herramienta real —un
+            # nivel de Blender con dieciséis materiales son dieciséis primitivas
+            # sobre un solo POSITION— y sin esta caché el importador leía el bloque
+            # entero una vez por primitiva: **×16 los vértices del nivel**, con la
+            # geometría correcta y la memoria multiplicada, que es la clase de fallo
+            # que no se ve hasta que no cabe.
+            #
+            # La caché se vacía por trabajo porque la transformada de mundo es
+            # constante dentro de uno: dos nodos que instancian la misma malla la
+            # colocan en sitios distintos y **no** pueden compartir bloque.
         block_cache: dict[tuple, tuple[int, int]] = {}
         for primitive in meshes[mesh_index].get("primitives", ()):
             attrs = primitive.get("attributes", {})
@@ -729,15 +823,15 @@ def _warn_unsupported(gltf: dict) -> None:
     ):
         if gltf.get(key):
             _log.info("el glb trae %s: ignoradas en v1", what)
-    # Los materiales **ya se importan** desde la Fase 21: `import_materials`
-    # devuelve el color base, la metalicidad y la rugosidad, y `submeshes` dice
-    # qué material usa cada primitiva. El aviso de antes decía «v1 NO los
-    # importa» y decirlo ahora sería mentir en el log.
-    #
-    # Lo que sigue fuera es la **URI externa**: `read_image_bytes` lee
-    # `bufferView` y `data:`, y un `.glb` que apunte a un `.png` de al lado no
-    # se puede resolver desde bytes sueltos. Se avisa aquí porque el modelo
-    # carga igual, solo que con esa textura sin resolver.
+            # Los materiales **ya se importan** desde la Fase 21: `import_materials`
+            # devuelve el color base, la metalicidad y la rugosidad, y `submeshes` dice
+            # qué material usa cada primitiva. El aviso de antes decía «v1 NO los
+            # importa» y decirlo ahora sería mentir en el log.
+            #
+            # Lo que sigue fuera es la **URI externa**: `read_image_bytes` lee
+            # `bufferView` y `data:`, y un `.glb` que apunte a un `.png` de al lado no
+            # se puede resolver desde bytes sueltos. Se avisa aquí porque el modelo
+            # carga igual, solo que con esa textura sin resolver.
     externas = [
         i
         for i, imagen in enumerate(gltf.get("images", ()))
@@ -751,8 +845,9 @@ def _warn_unsupported(gltf: dict) -> None:
             externas,
         )
 
+        #: `componentType` de glTF para los tipos que el exportador escribe.
 
-#: `componentType` de glTF para los tipos que el exportador escribe.
+
 _FLOAT32 = 5126
 _UINT32 = 5125
 
@@ -886,6 +981,20 @@ def export_scene_glb(entries, *, materials=()) -> bytes:
         if any(entry.translation):
             node["translation"] = [float(c) for c in entry.translation]
         if entry.extras is not None:
+            # **Validar al ESCRIBIR, y no sólo al leer.** Dos de las cuatro
+            # guardas de `_check_extras` —clave no textual y tipo no
+            # representable— son **inalcanzables desde un `.glb`**: `json.loads`
+            # no puede producir una clave que no sea `str` ni un valor que no
+            # sea JSON. Medido: un `.glb` con `extras` sólo puede disparar las
+            # otras dos. Aquí sí llegan, porque lo que entra es un `dict` de
+            # Python que escribió el juego, y un `set` o una clave de tupla
+            # producían un `TypeError` del fondo de `json.dumps` en vez de un
+            # mensaje que diga qué nodo y qué clave.
+            if not isinstance(entry.extras, dict):
+                raise AssetError(
+                    f"los `extras` de «{entry.name}» son {type(entry.extras).__name__} y no un mapa"
+                )
+            _check_extras(entry.extras, 1, f"la entrada «{entry.name}»")
             node["extras"] = entry.extras
         nodes_out.append(node)
         meshes_out.append({"name": entry.name, "primitives": primitives})
@@ -959,13 +1068,20 @@ def _finish_glb(gltf: dict, binary_data, materials) -> bytes:
         + blob
     )
 
+    #: Profundidad máxima admitida en los `extras` de un nodo, **como política de lo
+    #: que el motor acepta transportar** — no como defensa del intérprete.
+    #:
+    #: Esa distinción es un arreglo, no una precisión: esta constante decía proteger
+    #: de «un fichero de 3 KB en una recursión que revienta el intérprete» y **no
+    #: protegía de nada de eso**, porque corría después de `json.loads`. Medido: un
+    #: `.glb` de 117 KB con 20.000 niveles daba `RecursionError` dentro de
+    #: `parse_glb`, sin que esta guarda llegara a mirarlo. De la recursión se ocupa
+    #: ahora `JSON_MAX_DEPTH`, que cuenta bytes antes de parsear.
+    #:
+    #: Lo que esta cota sí hace es acotar lo que un nodo puede llevar colgado, que es
+    #: una decisión de alcance del motor y sigue valiendo.
 
-#: Profundidad máxima admitida en los `extras` de un nodo. **Acotarla es una
-#: guarda, no un capricho**: los `extras` son JSON libre que viene de fuera del
-#: repositorio, y una estructura anidada sin cota es lo que convierte un fichero
-#: de 3 KB en una recursión que revienta el intérprete. La Fase 21 ya pagó por
-#: una versión de esto —el grafo exponencial— y por cuatro guardas ausentes en
-#: `read_image_bytes`, la función de al lado.
+
 EXTRAS_MAX_DEPTH = 8
 
 #: Los tipos que un valor de `extras` puede tener. El motor **transporta** la
@@ -1072,9 +1188,30 @@ def import_scene(data: bytes) -> tuple[SceneNode, ...]:
     producción y cuatro en la batería— a cambio de nada.
     """
     gltf, _binary = parse_glb(data)
+    # **La comprobación de extensiones va aquí también, y faltaba.** Sólo la
+    # hacía `import_glb`. Medido: un `.glb` que exige `KHR_draco_mesh_compression`
+    # entraba por esta puerta **sin una queja** y salía con sus nodos, porque los
+    # accessors sin `bufferView` caen en la rama de «ceros por spec». Es el
+    # fallo que el docstring de `_check_extensions` llama el peor posible,
+    # entrando por la puerta de al lado.
+    _check_extensions(gltf)
     nodes = gltf.get("nodes", [])
+    instancias = scene_instances(gltf)
+
+    # **Un `.glb` sin `scenes` no se pierde.** `import_glb` lleva su respaldo
+    # desde siempre —carga la biblioteca de mallas en espacio local— y esta
+    # función no lo tenía: devolvía la tupla vacía. No es un caso de laboratorio,
+    # es el caso por omisión del repositorio: `cubo.glb` y `piramide.glb` **no
+    # traen `scenes`**, así que quien migrara un consumidor de `import_glb` a
+    # esta función se quedaba sin geometría y sin un solo mensaje.
+    if not instancias and not gltf.get("scenes"):
+        return tuple(
+            SceneNode(node=-1, mesh=i, world=np.eye(4), extras=None)
+            for i in range(len(gltf.get("meshes", [])))
+        )
+
     fuera = []
-    for node_index, mesh_index, world in scene_instances(gltf):
+    for node_index, mesh_index, world in instancias:
         node = nodes[node_index] if 0 <= node_index < len(nodes) else {}
         fuera.append(
             SceneNode(
