@@ -109,8 +109,20 @@ from engine.collision.resolve import (
 #: obligó el panel de la Fase 22. El símbolo estaba exportado en `__all__` y
 #: reasignarlo **no hacía nada** —el nombre público es una copia del enlace—, así
 #: que prometía un mando que no estaba conectado: la misma clase de defecto que
-#: el `by_grid` muerto que la Fase 20 retiró. Hoy el mando existe y es
-#: `DynamicWorld(support_ny=...)`.
+#: el `by_grid` muerto que la Fase 20 retiró.
+#:
+#: **Ahora sí lo es**, y en dos sitios que hubo que arreglar juntos. La revisión
+#: de la Fase 22 levantó que el arreglo anterior dejaba la trampa puesta: había
+#: un parámetro que funcionaba y una constante pública que no, y un test que
+#: **consagraba** la constante rota en vez de retirarla. Un defecto con test
+#: propio es un defecto permanente.
+#:
+#: 1. El valor por omisión se resuelve **en la llamada** (`support_ny=None`) y no
+#:    en la firma, que era lo que ataba el enlace al importar el módulo.
+#: 2. `engine.collision` **deja de re-exportarlo**. Un nombre re-exportado es una
+#:    copia del enlace por construcción, así que esa segunda copia no se puede
+#:    arreglar: sólo se puede quitar. Quien lo necesite lo lee de
+#:    `engine.collision.dynamic`, que es donde vive y donde sí es un mando.
 #:
 #: **Lo que este número NO decide, medido:** si una pendiente te sostiene para
 #: andar. Cruzar los 60° mueve el desplazamiento de un cuerpo de 4,2986 a
@@ -422,12 +434,15 @@ class DynamicWorld:
         self,
         static_grid: TriangleGrid | None = None,
         *,
-        support_ny: float = SUPPORT_NY,
+        support_ny: float | None = None,
     ) -> None:
-        #: El mando que `SUPPORT_NY` prometia y no estaba conectado. Ver la
-        #: constante: reasignar el modulo no hacia nada porque el nombre publico
-        #: es una copia del enlace.
-        self._support_ny = float(support_ny)
+        #: El mando. **Se resuelve aqui y no en la firma**, y eso es el arreglo:
+        #: `support_ny: float = SUPPORT_NY` ata el valor al importar el modulo,
+        #: asi que reasignar la constante despues no hacia nada y `SUPPORT_NY`
+        #: era un mando pintado. Con `None` por omision, quien reasigne
+        #: `engine.collision.dynamic.SUPPORT_NY` cambia el comportamiento de
+        #: verdad, que es lo unico que justifica que la constante sea publica.
+        self._support_ny = SUPPORT_NY if support_ny is None else float(support_ny)
         self._static = static_grid
         self._dynamic: list[DynamicMesh] = []
         self._support: np.ndarray | None = None
@@ -999,13 +1014,14 @@ class ScalarDynamicWorld:
         self,
         static_grid: TriangleGrid | None = None,
         *,
-        support_ny: float = SUPPORT_NY,
+        support_ny: float | None = None,
     ) -> None:
         self._static = None if static_grid is None else ScalarCollider(static_grid)
         self._dynamic: list[_ScalarSource] = []
         self._support: list[int] | None = None
         self._support_contact: list[SupportContact | None] | None = None
-        self._support_ny = float(support_ny)
+        # Igual que en el vectorizado: resuelto en la llamada, no en la firma.
+        self._support_ny = SUPPORT_NY if support_ny is None else float(support_ny)
         self._transported = 0.0
 
     def add(self, grid: TriangleGrid, source_id: int, transform=None) -> None:

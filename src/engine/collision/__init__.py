@@ -21,7 +21,6 @@ afirmación de la documentación y nadie se enteraría hasta romperla.
 
 from engine.collision.dynamic import (
     STATIC_SOURCE,
-    SUPPORT_NY,
     SUPPORT_SKIN,
     DynamicMesh,
     DynamicWorld,
@@ -61,7 +60,6 @@ __all__ = [
     "NORMAL_Y_FLOOR",
     "RESOLVE_PASSES",
     "STATIC_SOURCE",
-    "SUPPORT_NY",
     "SUPPORT_SKIN",
     "V_MAX",
     "V_MAX_FALL",

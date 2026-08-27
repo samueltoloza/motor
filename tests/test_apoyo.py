@@ -14,6 +14,13 @@ Y midió que `SUPPORT_NY`, exportado en `__all__`, **no se podía cambiar**: el
 nombre público es una copia del enlace, así que reasignarlo no hacía nada. Un
 mando que promete y no está conectado.
 
+Eso se arregló a medias y la revisión de la Fase 22 levantó la otra mitad: había
+un parámetro que funcionaba, una constante pública que no, y **un test que
+consagraba la constante rota** llamándola «comportamiento conocido». Un defecto
+con test propio es un defecto permanente: mientras ese test existiera, arreglar
+la constante ponía la batería en rojo. Hoy la constante es un mando de verdad y
+el paquete ya no la re-exporta — ver los dos brazos del final.
+
 ## La referencia no sale del motor
 
 El ángulo esperado se calcula de la **construcción de la rampa** —`atan` de la
@@ -36,6 +43,7 @@ import numpy as np
 import pytest
 
 import engine.collision as ec
+import engine.collision.dynamic as dinamico
 from engine.collision import (
     STATIC_SOURCE,
     CollisionMesh,
@@ -196,23 +204,69 @@ class TestU5Apoyo:
         assert contacto is not None, "el mando no cambia nada: sigue sin estar conectado"
         assert abs(contacto.slope_deg - empinada) <= TOLERANCIA_GRADOS
 
-    def test_reasignar_la_constante_del_modulo_sigue_sin_funcionar(self) -> None:
-        """**Lo que el panel destapó, fijado como comportamiento conocido.**
+    def test_la_constante_del_modulo_ES_un_mando(self, capsys) -> None:
+        """**La trampa, retirada en vez de consagrada.**
 
-        No es que esté bien: es que **el arreglo es el parámetro**, y este test
-        existe para que nadie vuelva a creer que la constante es un mando. Si
-        algún día `SUPPORT_NY` pasara a ser reasignable de verdad, este test se
-        pone rojo y hay que borrarlo a conciencia, no de rebote.
+        Aquí había un test que afirmaba que reasignar `SUPPORT_NY` **seguía sin
+        funcionar**, y lo llamaba «comportamiento conocido». La revisión de la
+        Fase 22 lo levantó por lo que era: un defecto con test propio es un
+        defecto permanente. Mientras ese test existiera, arreglar la constante
+        ponía la batería en rojo, así que el arreglo estaba prohibido por
+        escrito.
+
+        El arreglo son dos cosas y hacían falta las dos:
+
+        1. El valor por omisión se resuelve **en la llamada** y no en la firma.
+           `support_ny: float = SUPPORT_NY` ata el enlace al importar el módulo.
+        2. `engine.collision` deja de re-exportarlo. Un nombre re-exportado es
+           una copia del enlace **por construcción** — esa copia no se puede
+           arreglar, sólo quitar. El brazo de abajo lo fija.
         """
         empinada = 70.0
-        original = ec.SUPPORT_NY
+        original = dinamico.SUPPORT_NY
         try:
-            ec.SUPPORT_NY = 0.20
-            mundo = _mundo(empinada)
-            _posar(mundo, empinada)
-            assert mundo.support_contacts[0] is None, (
-                "reasignar `engine.collision.SUPPORT_NY` ahora SÍ funciona: el "
-                "docstring de la constante y este test dicen lo contrario"
-            )
+            dinamico.SUPPORT_NY = 0.20  # ~78°: la rampa de 70° pasa a sostener
+            aflojado = _mundo(empinada)
+            _posar(aflojado, empinada)
+            contacto = aflojado.support_contacts[0]
         finally:
-            ec.SUPPORT_NY = original
+            dinamico.SUPPORT_NY = original
+        por_defecto = _mundo(empinada)
+        _posar(por_defecto, empinada)
+
+        with capsys.disabled():
+            print(
+                f"\nU5/mando - rampa de {empinada}°, sin pasar `support_ny`\n"
+                f"  con SUPPORT_NY={original} (por defecto): contacto "
+                f"{'si' if por_defecto.support_contacts[0] else 'no'}\n"
+                f"  con SUPPORT_NY=0,20 reasignado:          contacto "
+                f"{'si' if contacto else 'no'}"
+            )
+        assert por_defecto.support_contacts[0] is None, (
+            "la rampa empinada sostiene con el valor por defecto: la escena no "
+            "separa y este brazo no puede arbitrar nada"
+        )
+        assert contacto is not None, (
+            "reasignar `engine.collision.dynamic.SUPPORT_NY` no cambia nada: la "
+            "constante sigue siendo un mando pintado, y el valor por omisión se "
+            "sigue atando en la firma"
+        )
+        assert abs(contacto.slope_deg - empinada) <= TOLERANCIA_GRADOS
+
+    def test_el_paquete_ya_NO_lo_re_exporta(self) -> None:
+        """La segunda mitad: la copia del enlace que no se puede arreglar.
+
+        Aunque la constante del módulo funcione, `engine.collision.SUPPORT_NY`
+        sería **otro** enlace y reasignarlo no haría nada — exactamente la
+        trampa de antes, con otro nombre. Por eso no está.
+        """
+        assert not hasattr(ec, "SUPPORT_NY"), (
+            "`engine.collision` vuelve a re-exportar `SUPPORT_NY`: reasignar esa "
+            "copia no cambia el comportamiento, así que es un mando pintado. El "
+            "mando vive en `engine.collision.dynamic`"
+        )
+        assert "SUPPORT_NY" not in getattr(ec, "__all__", ())
+        # Y el parámetro, que es la vía documentada, sigue funcionando.
+        mundo = _mundo(70.0, support_ny=0.20)
+        _posar(mundo, 70.0)
+        assert mundo.support_contacts[0] is not None

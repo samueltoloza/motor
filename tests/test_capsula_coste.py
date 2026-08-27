@@ -19,6 +19,33 @@ Por eso la puerta dura de este criterio **no es un tiempo**: es que
 `fine_tests > 0`. Un banco de coste que no ejecuta el código que cronometra no
 mide nada, y esa comprobación no depende de la máquina.
 
+## La referencia es `closest_contact`, y no la cápsula degenerada
+
+**El error más caro de este fichero, y lo levantó la revisión adversarial.** El
+brazo «esfera» era `closest_contact_capsule(..., height=2·radius)`: **la misma
+función**, con el segmento degenerado a un punto. Un brazo así no mide el coste
+de la cápsula sobre la esfera; mide el de una cápsula alta sobre una cápsula
+baja, que es otra pregunta.
+
+Y no es un matiz de estilo: la cápsula degenerada **sigue ejecutando 8 pruebas
+finas** de las 12 de la cápsula alta, así que no es un camino barato. Medido en
+la posición pegada, 41 rondas pareadas de 200 repeticiones:
+
+    capsula h=1,8                            p50  127,040 us
+    capsula h=2r  (la «esfera» de antes)     p50   41,168 us
+    closest_contact (la esfera de VERDAD)    p50   12,927 us
+
+      cociente que este criterio publicaba : x3,0858
+      cociente contra la esfera real       : x9,8271
+      factor de subestimacion              : x3,18
+
+La referencia correcta es **`closest_contact`**, que es la consulta de esfera que
+el motor ya tenía y la que un llamante usaría si no necesitara cápsula. Y las dos
+responden lo mismo: barrido de 6.400 posiciones sobre el nivel real, **367 con
+contacto y cero discrepancias de triángulo**. Esa igualdad es precondición del
+cociente y está escrita como brazo — sin ella el cociente compararía trabajos
+distintos y no sería un sobrecoste.
+
 ## Ningún absoluto en milisegundos
 
 Durante el panel la dispersión intrínseca de esta máquina salió **2,04**, contra
@@ -80,28 +107,49 @@ def _finas(escalar, punto, altura) -> int:
     return stats["fine_tests"]
 
 
-def _cociente_pareado(escalar, punto):
-    """Cápsula contra esfera, **brazos adyacentes dentro de cada ronda**."""
-    for _ in range(3):  # calentar
-        escalar.closest_contact_capsule(*punto, BODY_RADIUS, BODY_HEIGHT)
-        escalar.closest_contact_capsule(*punto, BODY_RADIUS, 2 * BODY_RADIUS)
+def _muestras_pareadas(escalar, punto):
+    """Los **tres** brazos, adyacentes dentro de cada ronda.
 
-    cocientes = []
+    Tres y no dos porque el tercero —la cápsula degenerada— es la referencia
+    equivocada que este criterio usaba, y publicarla al lado de la buena es lo
+    que impide que vuelva. Devuelve microsegundos por llamada, sin dividir:
+    dividir aquí escondería cuál es el denominador.
+    """
+
+    def capsula():
+        return escalar.closest_contact_capsule(*punto, BODY_RADIUS, BODY_HEIGHT)
+
+    def esfera():
+        return escalar.closest_contact(*punto, BODY_RADIUS)
+
+    def degenerada():
+        return escalar.closest_contact_capsule(*punto, BODY_RADIUS, 2 * BODY_RADIUS)
+
+    brazos = {"capsula": capsula, "esfera": esfera, "degenerada": degenerada}
+    for llamar in brazos.values():
+        for _ in range(3):  # calentar
+            llamar()
+
+    fuera: dict[str, list[float]] = {k: [] for k in brazos}
     for ronda in range(RONDAS):
-
-        def brazo(altura):
-            t0 = time.perf_counter()
-            for _ in range(REPETICIONES):
-                escalar.closest_contact_capsule(*punto, BODY_RADIUS, altura)
-            return time.perf_counter() - t0
-
         # El orden se invierte en las impares: así la deriva dentro de la ronda
         # no se le carga siempre al mismo brazo.
-        if ronda % 2 == 0:
-            capsula, esfera = brazo(BODY_HEIGHT), brazo(2 * BODY_RADIUS)
-        else:
-            esfera, capsula = brazo(2 * BODY_RADIUS), brazo(BODY_HEIGHT)
-        cocientes.append(capsula / max(esfera, 1e-12))
+        orden = list(brazos) if ronda % 2 == 0 else list(brazos)[::-1]
+        for nombre in orden:
+            llamar = brazos[nombre]
+            t0 = time.perf_counter()
+            for _ in range(REPETICIONES):
+                llamar()
+            fuera[nombre].append((time.perf_counter() - t0) * 1e6 / REPETICIONES)
+    return fuera
+
+
+def _cociente_pareado(escalar, punto):
+    """El cociente cápsula/esfera, ordenado. La esfera es `closest_contact`."""
+    muestras = _muestras_pareadas(escalar, punto)
+    cocientes = [
+        c / max(e, 1e-12) for c, e in zip(muestras["capsula"], muestras["esfera"], strict=True)
+    ]
     cocientes.sort()
     return cocientes
 
@@ -127,17 +175,70 @@ class TestU6CosteDeLaCapsula:
             f"defecto que el panel encontró en el banco de `S28`"
         )
 
+    def test_la_esfera_de_referencia_responde_LO_MISMO(self, escalar, capsys) -> None:
+        """**Precondición del cociente**, y corre antes que él.
+
+        Un sobrecoste sólo es un sobrecoste si los dos brazos contestan a la
+        misma pregunta. Si `closest_contact` devolviera otro triángulo que la
+        cápsula degenerada, el cociente estaría comparando trabajos distintos y
+        el número no significaría nada.
+        """
+        iguales = distintos = vacios = 0
+        for i in range(40):
+            for j in range(40):
+                for y in (0.6, 1.4, 3.2, 4.6):
+                    x, z = 1.0 + i * 1.1, 1.0 + j * 1.1
+                    esfera = escalar.closest_contact(x, y, z, BODY_RADIUS)
+                    degenerada = escalar.closest_contact_capsule(
+                        x, y, z, BODY_RADIUS, 2 * BODY_RADIUS
+                    )
+                    if esfera is None and degenerada is None:
+                        vacios += 1
+                    elif esfera is None or degenerada is None or esfera[0] != degenerada[0]:
+                        distintos += 1
+                    else:
+                        iguales += 1
+        with capsys.disabled():
+            print(
+                f"\nU6/precondicion - `closest_contact` contra la capsula degenerada, "
+                f"{iguales + distintos + vacios} posiciones\n"
+                f"  mismo triangulo {iguales} · distintos {distintos} · sin contacto {vacios}"
+            )
+        assert iguales > 0, (
+            "el barrido no encuentra ni una posición con contacto: la igualdad "
+            "sale gratis y la precondición no comprueba nada"
+        )
+        assert distintos == 0, (
+            f"la esfera y la cápsula degenerada discrepan en {distintos} posiciones: "
+            f"el cociente compararía trabajos distintos y no sería un sobrecoste"
+        )
+
     def test_el_cociente_se_publica_con_su_covariable(self, escalar, capsys) -> None:
-        cocientes = _cociente_pareado(escalar, PEGADO)
+        muestras = _muestras_pareadas(escalar, PEGADO)
+        cocientes = sorted(
+            c / max(e, 1e-12) for c, e in zip(muestras["capsula"], muestras["esfera"], strict=True)
+        )
         p10 = cocientes[len(cocientes) // 10]
         p50 = statistics.median(cocientes)
         p90 = cocientes[-len(cocientes) // 10 - 1]
         finas = _finas(escalar, PEGADO, BODY_HEIGHT)
+        # **La referencia equivocada, publicada al lado.** Es el sabotaje de este
+        # brazo y no hace falta simularlo: es lo que este criterio medía.
+        con_degenerada = statistics.median(
+            c / max(d, 1e-12)
+            for c, d in zip(muestras["capsula"], muestras["degenerada"], strict=True)
+        )
+        finas_degenerada = _finas(escalar, PEGADO, 2 * BODY_RADIUS)
         with capsys.disabled():
             print(
                 f"U6/coste - cápsula/esfera, escalar, M=1, {RONDAS} rondas pareadas\n"
                 f"  pegado a la geometría: p50 {p50:.4f}  [{p10:.4f} .. {p90:.4f}]\n"
                 f"  pruebas finas por llamada: {finas}\n"
+                f"  us por llamada: capsula {statistics.median(muestras['capsula']):.2f} · "
+                f"esfera {statistics.median(muestras['esfera']):.2f} · "
+                f"degenerada {statistics.median(muestras['degenerada']):.2f}\n"
+                f"  con la referencia EQUIVOCADA (capsula h=2r, {finas_degenerada} finas): "
+                f"x{con_degenerada:.4f} -> subestima x{p50 / max(con_degenerada, 1e-9):.2f}\n"
                 f"  dispersión p90/p10: {p90 / max(p10, 1e-9):.3f}\n"
                 f"  estado térmico: no controlado, portátil pasivo\n"
                 f"  (ningún absoluto en ms: la dispersión intrínseca medida en el "
@@ -145,6 +246,16 @@ class TestU6CosteDeLaCapsula:
             )
         assert finas > 0, "el régimen no se visita: el cociente no dice nada de la cápsula"
         assert math.isfinite(p50) and p50 > 0.0
+        assert finas_degenerada > 0, (
+            f"la cápsula degenerada ejecuta {finas_degenerada} pruebas finas: si "
+            f"fuera 0 sería un camino barato de verdad y usarla de referencia no "
+            f"habría sido el error que fue"
+        )
+        assert p50 > con_degenerada, (
+            f"el cociente contra la esfera real ({p50:.4f}) no es mayor que el "
+            f"cociente contra la cápsula degenerada ({con_degenerada:.4f}): "
+            f"entonces la referencia de antes no subestimaba y este arreglo sobra"
+        )
 
     def test_sin_nada_en_rango_la_capsula_no_cuesta(self, escalar, capsys) -> None:
         """El otro extremo de la banda, que es lo que la hace una banda.
