@@ -71,6 +71,7 @@ import numpy as np
 from engine.audio import FRECUENCIA, AudioRing, Mixer, NullDevice, Voice, load_wav, save_wav
 from engine.camera import FollowCamera
 from engine.collision import (
+    BODY_HEIGHT,
     BODY_RADIUS,
     DT,
     CollisionMesh,
@@ -543,7 +544,12 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
                 mundo.set_transform(fuente, rigid(None, (casa[0] + offset, casa[1], casa[2])))
             plataforma_x = casa_perseguida[0] + offset
 
-            p, v = mundo.step(p, v, dt=DT, gravity=GRAVEDAD, stats=stats_mov)
+            # **El cuerpo es una CAPSULA, y hasta aqui no lo era.** El
+            # subsistema 80 de la Fase 22 entrego `closest_contact_capsule` y el
+            # panel de la 23 midio que tenia **cero llamantes en `games/`**: el
+            # producto simulaba una esfera de 1,0 m de diametro. Es el patron
+            # del subsistema 48 -- codigo con criterio y sin producto.
+            p, v = mundo.step(p, v, dt=DT, gravity=GRAVEDAD, height=BODY_HEIGHT, stats=stats_mov)
             obs["65_contactos_resueltos"] += stats_mov.get("contacts_resolved", 0)
             obs["66_metros_transportados"] += stats_mov.get("transported", 0.0)
 

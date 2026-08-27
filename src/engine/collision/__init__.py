@@ -39,6 +39,7 @@ from engine.collision.mesh import (
 )
 from engine.collision.queries import find_ceiling, find_floor, find_walls, raycast
 from engine.collision.resolve import (
+    BODY_HEIGHT,
     BODY_RADIUS,
     DT,
     M_CROSSOVER,
@@ -53,6 +54,7 @@ from engine.collision.resolve import (
 )
 
 __all__ = [
+    "BODY_HEIGHT",
     "BODY_RADIUS",
     "DT",
     "MAX_CELL_OCCUPANCY",

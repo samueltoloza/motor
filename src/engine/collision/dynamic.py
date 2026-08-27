@@ -141,6 +141,10 @@ SUPPORT_EPS_Y = 1e-4
 #: en un empate exacto gana el mundo, que es el que no se mueve.
 STATIC_SOURCE = -1
 
+#: Cuanto puede desviarse de la vertical el eje Y de una fuente antes de que una
+#: capsula deje de ser una capsula en su espacio local. Ver `_check_upright`.
+_UPRIGHT_EPS = 1e-5
+
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class SupportContact:
@@ -1110,6 +1114,91 @@ class ScalarDynamicWorld:
                 best = (d2, source.source_id, tri, qx, qy, qz, source)
         return best
 
+    def _closest_over_sources_capsule(self, px, py, pz, radius, height):
+        """Como `_closest_over_sources`, pero el cuerpo es una **capsula**.
+
+        Devuelve la misma tupla, y ademas **el punto del EJE que produce la
+        distancia**: para una esfera el empuje sale del centro, para una capsula
+        sale del eje, y confundirlos empuja en la direccion equivocada en cuanto
+        el contacto no esta a la altura del centro.
+
+        Ese punto no hay que pedirselo a la consulta: dado `q`, el punto del eje
+        mas cercano a `q` **es** el que produce la distancia, porque si otro
+        estuviera mas cerca el par no seria el minimo. Asi la consulta conserva
+        su contrato -del que cuelgan `U6` y `U7`- y esto se resuelve con una
+        proyeccion sobre un segmento vertical, que son tres restas.
+        """
+        medio = max(0.0, height * 0.5 - radius)
+        best = None
+        if self._static is not None:
+            found = self._static.closest_contact_capsule(px, py, pz, radius, height)
+            if found is not None:
+                d2, tri, qx, qy, qz = found
+                best = (d2, STATIC_SOURCE, tri, qx, qy, qz, self._static)
+        for source in self._dynamic:
+            inverse = _inv12(source.transform)
+            lx, ly, lz = _point12(inverse, px, py, pz)
+            found = source.collider.closest_contact_capsule(lx, ly, lz, radius, height)
+            if found is None:
+                continue
+            _d2_local, tri, qlx, qly, qlz = found
+            qx, qy, qz = _point12(source.transform, qlx, qly, qlz)
+            sy = min(max(qy, py - medio), py + medio)
+            dx, dy, dz = px - qx, sy - qy, pz - qz
+            d2 = dx * dx + dy * dy + dz * dz
+            if best is None or (d2, source.source_id, tri) < (best[0], best[1], best[2]):
+                best = (d2, source.source_id, tri, qx, qy, qz, source)
+        return best
+
+    def _exit_direction_capsule(self, contact, px, py, pz, height, radius):
+        """La direccion de salida de una **capsula**: del eje al contacto.
+
+        Es `_exit_direction` con el origen movido del centro al punto del eje.
+        Con `height <= 2*radius` el eje degenera a un punto y esto **es**
+        `_exit_direction`, bit a bit.
+        """
+        _d2, _source_id, tri, qx, qy, qz, owner = contact
+        medio = max(0.0, height * 0.5 - radius)
+        sy = min(max(qy, py - medio), py + medio)
+        dx, dy, dz = px - qx, sy - qy, pz - qz
+        dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if dist > 0.0:
+            return dx / dist, dy / dist, dz / dist, dist
+        if owner is self._static or isinstance(owner, ScalarCollider):
+            nx, ny, nz = owner.triangle_normals[tri]
+        else:
+            nx, ny, nz = _dir12(owner.transform, *owner.collider.triangle_normals[tri])
+        return nx, ny, nz, 0.0
+
+    def _check_upright(self, height: float) -> None:
+        """Una capsula vertical en mundo tiene que serlo tambien en local.
+
+        **Fuera del camino caliente**: se llama una vez por `step` y recorre las
+        fuentes, que son unidades. `closest_contact_capsule` supone el eje
+        vertical, asi que una fuente cuya rotacion incline la Y convertiria la
+        capsula en otra cosa **sin que nada lo dijera** -- y eso es la clase de
+        fallo mudo que este proyecto tiene catalogada como la peor.
+
+        Una rotacion en Y (`rotation_y`) pasa: gira la capsula sobre su propio
+        eje, que para un cuerpo de revolucion no la mueve.
+        """
+        if height <= 0.0 or not self._dynamic:
+            return
+        for source in self._dynamic:
+            t = source.transform
+            # La columna Y de la rigida de doce floats: (t[1], t[4], t[7]).
+            if (
+                abs(t[4] - 1.0) > _UPRIGHT_EPS
+                or abs(t[1]) > _UPRIGHT_EPS
+                or abs(t[7]) > _UPRIGHT_EPS
+            ):
+                raise NotRigid(
+                    f"la fuente {source.source_id} inclina el eje Y "
+                    f"({t[1]:.4f}, {t[4]:.4f}, {t[7]:.4f}) y el cuerpo es una capsula "
+                    f"vertical: en espacio local dejaria de serlo. Solo se admiten "
+                    f"traslacion y rotacion en Y mientras el cuerpo sea capsula"
+                )
+
     def _exit_direction(self, contact, px, py, pz):
         """`(p - q)/|p - q|`, y la normal del triangulo solo si el centro cae
         exactamente encima y aquella es indefinida."""
@@ -1155,8 +1244,15 @@ class ScalarDynamicWorld:
         for source in self._dynamic:
             source.previous = source.transform
 
-    def _pick_support(self, points, radius):
+    def _pick_support(self, points, radius, medio_eje: float = 0.0):
         """La fuente que sostiene a cada cuerpo, y su contacto.
+
+        Con `medio_eje > 0` el cuerpo es una **capsula** y el apoyo se busca
+        desde el centro del **casquete inferior**, no desde el centro del cuerpo.
+        No es un ajuste: con `BODY_HEIGHT = 1.8` y `BODY_RADIUS = 0.5` el fondo
+        de la capsula esta a 0,9 m del centro y el de la esfera a 0,5, asi que
+        buscar el apoyo desde el centro lo situaria **0,4 m demasiado arriba** y
+        el cuerpo flotaria o se hundiria segun el terreno.
 
         Sostiene el contacto dentro de `radius + SUPPORT_SKIN` cuya direccion de
         salida apunta suficientemente hacia arriba. Entre los que sostienen gana
@@ -1166,7 +1262,8 @@ class ScalarDynamicWorld:
         reach = radius + SUPPORT_SKIN
         support: list[int] = []
         contacts: list[SupportContact | None] = []
-        for px, py, pz in points:
+        for px, py_centro, pz in points:
+            py = py_centro - medio_eje
             best = None
             for source_id, owner in self._iter_sources():
                 # **TODOS los contactos de la fuente, no el mas cercano.** Pedir
@@ -1263,6 +1360,7 @@ class ScalarDynamicWorld:
         substeps: int | None = None,
         v_limit: float = V_MAX,
         v_max_fall: float = V_MAX_FALL,
+        height: float | None = None,
         stats: dict | None = None,
     ):
         """Un frame: transportar, integrar en subpasos, resolver y recalcular.
@@ -1282,6 +1380,15 @@ class ScalarDynamicWorld:
             else substeps_for(v_limit=v_limit, radius=radius, dt=dt)
         )
         sub_dt = dt / k
+
+        # **`height=None` es esfera, y ese valor por omision es deliberado.** El
+        # camino vectorizado no tiene capsula, asi que cambiar el valor por
+        # omision haria que `U3` comparase dos cuerpos distintos y su
+        # equivalencia dejaria de significar nada. Quien quiera capsula la pide.
+        capsula = height is not None and height > 2.0 * radius
+        medio_eje = (height * 0.5 - radius) if capsula else 0.0
+        self._check_upright(height if capsula else 0.0)
+
         points = []
         speeds = []
         for p0, v0 in zip(positions, velocities, strict=True):
@@ -1320,10 +1427,22 @@ class ScalarDynamicWorld:
                 point[2] += speed[2] * sub_dt
 
                 for _ in range(passes):
-                    contact = self._closest_over_sources(point[0], point[1], point[2], radius)
+                    if capsula:
+                        contact = self._closest_over_sources_capsule(
+                            point[0], point[1], point[2], radius, height
+                        )
+                    else:
+                        contact = self._closest_over_sources(point[0], point[1], point[2], radius)
                     if contact is None:
                         break
-                    nx, ny, nz, dist = self._exit_direction(contact, point[0], point[1], point[2])
+                    if capsula:
+                        nx, ny, nz, dist = self._exit_direction_capsule(
+                            contact, point[0], point[1], point[2], height, radius
+                        )
+                    else:
+                        nx, ny, nz, dist = self._exit_direction(
+                            contact, point[0], point[1], point[2]
+                        )
                     push = radius - dist
                     point[0] += nx * push
                     point[1] += ny * push
@@ -1341,7 +1460,7 @@ class ScalarDynamicWorld:
         # frame**, peor 1,2426e-02 m, y quitar el deslizamiento en bucle bajaba
         # ese caso a 2,07e-06 -- un factor de 6.000. Ademas `contacts_resolved`,
         # el observable «honesto» que la fase publica, salia 278 contra 445.
-        self._pick_support(points, radius)
+        self._pick_support(points, radius, medio_eje)
 
         # **Primer deslizamiento: contra el contacto mas CERCANO.** Sin filtro de
         # penetracion -- el vectorizado pasa `radius=None` a `_deepest` por el
