@@ -270,3 +270,128 @@ class TestU5Apoyo:
         mundo = _mundo(70.0, support_ny=0.20)
         _posar(mundo, 70.0)
         assert mundo.support_contacts[0] is not None
+
+
+class TestU5ElProductoUsaESTADefinicion:
+    """**El criterio decía «hay una definición y es alcanzable». Faltaba usarla.**
+
+    El encabezado de este fichero nombra las cuatro nociones de apoyo que el
+    motor tenía y dice cuál era la peor: `abs(v[1]) < 0.6` en el slice, «la que
+    de verdad decidía si se podía saltar, y que dice *apoyado* en el vértice del
+    salto». El subsistema 77 escribió la buena — `SupportContact`, con su fuente
+    y su pendiente — y el producto **siguió usando la mala**.
+
+    Es el mismo hallazgo que la revisión levantó contra `U1`: un criterio verde
+    sobre una pieza que el producto no toca. Un motor con la definición correcta
+    entregada y sin llamante no la ha entregado.
+
+    ## Lo que separa a las dos, medido y no argumentado
+
+    1.200 frames del nivel real, guion mínimo de caminar y saltar:
+
+        las dos coinciden                    996 frames (83,0 %)
+        `abs(vy)<0,6` dice SI y el motor NO   49 frames ( 4,1 %)
+        el motor dice SI y `abs(vy)<0,6` NO  155 frames (12,9 %)
+
+        altura del cuerpo en los falsos «apoyado»: 1,000 .. **4,209 m**
+
+    Los 49 son el vértice del salto: el cuerpo a más de cuatro metros del suelo,
+    con la vertical pasando por cero, y la regla vieja diciendo que se puede
+    volver a saltar. Los 155 son lo contrario — apoyado de verdad y con vertical
+    distinta de cero, que es lo que pasa en una rampa o el frame de aterrizar —,
+    y ahí la regla vieja **niega** un salto legítimo.
+    """
+
+    FRAMES = 1200
+
+    @staticmethod
+    def _discrepancias():
+        from games.plataformas.nivel import PLATAFORMA_CENTRO, build_level, build_platform
+
+        from engine.collision import (
+            DT,
+            ScalarDynamicWorld,
+            rigid,
+        )
+
+        malla = CollisionMesh(*build_level())
+        rejilla = TriangleGrid(malla, cell_size=suggest_cell_size(malla))
+        plataforma = TriangleGrid(CollisionMesh(*build_platform()), cell_size=1.25)
+        mundo = ScalarDynamicWorld(rejilla)
+        mundo.add(plataforma, source_id=1, transform=rigid(None, PLATAFORMA_CENTRO))
+
+        p, v = [(6.0, 1.0, 10.0)], [(0.0, 0.0, 0.0)]
+        falsos, negados, alturas = 0, 0, []
+        for frame in range(TestU5ElProductoUsaESTADefinicion.FRAMES):
+            _vx, vy, _vz = v[0]
+            contactos = mundo.support_contacts
+            del_motor = bool(contactos) and contactos[0] is not None
+            de_la_vertical = abs(vy) < 0.6
+            if de_la_vertical and not del_motor:
+                falsos += 1
+                alturas.append(p[0][1])
+            elif del_motor and not de_la_vertical:
+                negados += 1
+            if de_la_vertical and frame % 45 == 0:
+                vy = 8.0
+            v = [(3.0, vy, 0.0)]
+            p, v = mundo.step(p, v, dt=DT, gravity=-18.0)
+        return falsos, negados, alturas
+
+    def test_la_vertical_dice_apoyado_EN_EL_AIRE(self, capsys) -> None:
+        """El saboteador es la regla vieja, y no hay que inventarlo: estaba
+        escrita en el producto hasta esta fase."""
+        falsos, negados, alturas = self._discrepancias()
+        with capsys.disabled():
+            print(
+                f"\nU5/producto - {self.FRAMES} frames, `abs(vy)<0,6` contra "
+                f"`support_contacts`\n"
+                f"  falso «apoyado» (en el aire): {falsos} frames, a "
+                f"{min(alturas, default=0.0):.3f} .. {max(alturas, default=0.0):.3f} m\n"
+                f"  apoyo NEGADO estando apoyado: {negados} frames"
+            )
+        assert falsos > 0, (
+            "la regla de la vertical no dice «apoyado» ni una vez en el aire: "
+            "entonces las dos definiciones coinciden y sustituirla no arreglaba "
+            "nada. Revisa el guion antes de creerte este verde"
+        )
+        assert max(alturas) > 2.0, (
+            f"el falso «apoyado» más alto está a {max(alturas):.3f} m: por debajo "
+            f"de un salto no distingue el vértice de estar rozando el suelo"
+        )
+        assert negados > 0, (
+            "la regla de la vertical nunca niega un apoyo real: le falta la mitad "
+            "del defecto y el número publicado arriba estaría mal"
+        )
+
+    def test_el_slice_decide_el_salto_con_el_contacto_del_motor(self) -> None:
+        """**La frontera, y por qué es de forma y no de tiempo.**
+
+        Un producto que volviera a `abs(vy) < 0.6` publicaría los mismos ocho
+        observables de `S10` —los ocho pasaron con las dos reglas— así que
+        ningún umbral lo cazaría. Lo que lo caza es leer el código.
+        """
+        import inspect
+        import io
+        import tokenize
+
+        import games.plataformas.__main__ as slice_
+
+        # **Sólo los tokens de CÓDIGO.** La primera versión buscaba sobre el
+        # texto crudo y se cazó a sí misma: el comentario que explica el arreglo
+        # cita la regla vieja, así que el brazo salía rojo con el producto ya
+        # arreglado. Un banco que lea comentarios no está leyendo el programa.
+        crudo = inspect.getsource(slice_.correr)
+        fuente = " ".join(
+            token.string
+            for token in tokenize.generate_tokens(io.StringIO(crudo).readline)
+            if token.type not in (tokenize.COMMENT, tokenize.STRING)
+        )
+        assert "support_contacts" in fuente, (
+            "el slice ya no decide el salto con `support_contacts`: la definición "
+            "de apoyo del subsistema 77 vuelve a estar entregada y sin llamante"
+        )
+        assert "abs ( vy ) < 0.6" not in fuente, (
+            "la regla de la vertical ha vuelto al producto: dice «apoyado» con el "
+            "cuerpo a 4,2 m del suelo"
+        )

@@ -515,7 +515,20 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
             # y=0,5 con el subsistema 66 publicando 0,0 m transportados. El motor
             # ya sostenía y transportaba bien —soltado encima, el cuerpo se apoya
             # a y=1,400 y viaja con ella—; lo que faltaba era subirse.
-            apoyado = abs(vy) < 0.6
+            # **Apoyado lo dice el MOTOR, no la velocidad vertical.** Era
+            # `abs(vy) < 0.6`, y el encabezado de `U5` la nombra como la peor de
+            # las cuatro nociones de apoyo que el motor tenia: dice «apoyado» en
+            # el **vertice del salto**, donde el cuerpo esta en el aire con la
+            # vertical a cero. El subsistema 77 publica el contacto de apoyo con
+            # su fuente y su pendiente, y `U5` decia que hay una sola definicion
+            # y que es alcanzable -- mientras el producto usaba otra.
+            #
+            # Se lee el contacto del frame ANTERIOR, que es el que hay antes de
+            # integrar: `step` lo recalcula al final de cada frame. En el frame
+            # cero aun no hay ninguno -y el cuerpo arranca en el aire a y=1,0,
+            # asi que «no apoyado» es la respuesta correcta, no un apano-.
+            contactos = mundo.support_contacts
+            apoyado = bool(contactos) and contactos[0] is not None
             al_pie = tramo >= len(RUTA) and dist < 3.5 and py < casa_perseguida[1]
             if apoyado and (frame % 45 == 0 or al_pie):
                 vy = SALTO
