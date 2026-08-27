@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha:** 2026-08-25 · **Fases 0–21 cerradas** · **1.894 tests** con `--hardware`
+**Fecha:** 2026-08-26 · **Fases 0–22 cerradas** · **2.002 tests** con `--hardware`
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -13,7 +13,7 @@ pieza**. No sustituye a los informes de fase: cada número de aquí sale de uno 
 ellos y enlaza a él. Lo que añade es la vista de conjunto — qué se optimizó, con
 qué factor, y qué sigue sin cerrarse.
 
-**Máquina de referencia, la misma en las veintidós fases:** Intel Core i7-1065G7 (Ice
+**Máquina de referencia, la misma en las veintitrés fases:** Intel Core i7-1065G7 (Ice
 Lake, 4c/8t) · 16 GB · Intel Iris Plus (iGPU) · Windows 10 · CPython 3.14.6
 (MSVC, GIL) · numpy 2.5.1 · wgpu-py 0.31.1 · glfw 2.10.2.
 
@@ -56,7 +56,8 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 
 **Dos paquetes nuevos en dos fases**, los dos de la [20](fase20-informe.md): `engine.collision`, que es
 lo que separa un motor de agentes sobre un plano de uno que sabe qué es una pared,
-y `engine.camera`. La Fase 21 no añadió paquete: creció `assets` y `render`.
+y `engine.camera`. Ni la Fase 21 ni la 22 añadieron paquete: creció `assets`,
+`render` y, en la 22, `collision`.
 
 | | |
 |---|---|
@@ -104,7 +105,7 @@ criterios que no arbitraban —cinco de seis— y cerrando el punto ciego de las
 puertas por absoluto. Es instrumento que existe porque el instrumento anterior
 falló, no porque la fase fuera cuidadosa.
 
-No es celo. Es que en veintidós fases el modo de fallo dominante no ha sido
+No es celo. Es que en veintitrés fases el modo de fallo dominante no ha sido
 escribir código incorrecto, sino **medirlo con un instrumento que no podía verlo
 fallar**. La Fase 15 lo llevó al extremo —sus **cinco criterios nuevos aprobaban
 el código sin el mecanismo que existían para medir**— y la 16 lo repitió en el
@@ -584,6 +585,29 @@ grafo de nodos y no importaba materiales.
 | **Malla única** (`R5`) | Lo que se ve y contra lo que se choca es el mismo objeto | winding invertido: **6 suelos pasan a 14** |
 | **Fronteras** (`R8`) | Un paquete nuevo sin comprobación pone la batería roja | paquete vacío sembrado; borrar dos comprobaciones: **27 verdes → 4 cortes destapan** |
 
+### El cuerpo, el apoyo y el régimen de un jugador solo ([Fase 22](fase22-informe.md))
+
+El hito: **el frame del producto vuelve al presupuesto**. Un plataformas 3D simula
+**un** cuerpo de jugador, y ése era justo el régimen que el camino vectorizado no
+sirve: a M=1 el impuesto de crear arrays de un elemento domina el trabajo real.
+
+| Pieza | Qué se garantiza | El número |
+|---|---|---|
+| **Frame del producto** (`U1`) | El bucle real cabe en los 1,5 ms del §4 | de **208–307 %** a **16–21 %** del presupuesto — y lo paga el producto, no una réplica del banco |
+| **Camino escalar** (`U2`) | No toca numpy en ninguna de sus seis entradas | una trampa que lanza en cualquier acceso a `np`; la fuga más barata **no la distingue el cronómetro** (banda [0,890 · 2,011], cruza 1,0) |
+| **Equivalencia** (`U3`) | Los dos caminos son el mismo motor | descalce de **0,5391 m → 5,000e-05 m**, factor 10.782; `contacts_resolved` 0,62 → **0,9980** |
+| | El delta de plataforma no es pegajoso | sin `_consume`: el cuerpo acaba en **x=2,000 en vez de 1,000** |
+| **Consultas con radio** (`U4`) | El borde tiene suelo | la consulta de punto: **19/19 sin suelo**, y con `max_drop=inf` **4,0000 m de error** |
+| | `find_walls` no inventa paredes | contra la fuerza bruta, 8.100 posiciones: **112 = 112**, cero de más y cero perdidas |
+| **Apoyo publicado** (`U5`) | Una sola definición, con fuente y pendiente | peor error de ángulo **2,3e-04°**; la normal del triángulo separa **17,5°** en una arista |
+| | Y la usa el producto | `abs(vy)<0,6` dice «apoyado» con el cuerpo a **4,209 m** del suelo, 49 frames de 1.200 |
+| **Cápsula** (`U6`, `U7`) | Ve lo que la esfera no ve, y su coste se publica | sin prueba de cruce: **0,40 m**; coste **×9,83 [8,10 · 11,26]** con su covariable |
+| **Semántica del nodo** (`U8`) | Los `extras` llegan del fichero al consumidor | dos nodos marcados con tipos distintos, uno hijo de otro |
+| **Nodo dinámico** (`U9`) | Sale vivo del cocinado, y su posición es dato **vivo** | geometría fantasma: **744 contra 712** triángulos; desplazarlo 6 m mueve la plataforma 6 m **según el motor** |
+| **Puertas del importador** | Cinco guardas que existían y **no corrían** | Draco por `import_scene`: malla con `max\|posición\| = 0,0` **sin una línea de log**; 117 KB de JSON dan `RecursionError` |
+| **Asset atado a su receta** | El `.glb` versionado es el que su cocinado produce | determinista: **el mismo sha256** en tres procesos; un vértice movido **1 cm** separa |
+| **Mutantes** (`u10`) | 17 corridos, 17 con el veredicto esperado | 12 mueren; de los 5 que sobreviven, **ninguno es un hueco** — 2 controles, 1 reescritura, 1 de coste, 1 equivalente medido |
+
 ### Plataforma y contenido
 
 | Pieza | Qué se garantiza | El número |
@@ -836,16 +860,19 @@ exactamente lo que esta lista existe para impedir.
 | 50 | ~~**`test_layering` no tiene meta-guardián**~~ | **cerrada en la Fase 21 por arreglo** (`R8`), Fase 20: paquete vacío sembrado y batería en rojo; borrar dos comprobaciones deja **27 verdes → 4 cortes destapan** |
 | 51 | ~~**El listón de `consulta_1000` de `S6` está inventado**: 0,3 ms escrito con los 0,73 del panel ya medidos~~ | **cerrada el 2026-08-25 por decisión de dirección**, Fase 20: el 0,3 retirado, el **0,73 medido** en su lugar. **No indulta**: la consulta sigue roja por **×3,46** |
 | 52 | **El lote por instancia del subsistema 66: medido y no implementado.** El panel midió **×39,81** con 64 plataformas (7,8205 ms → 0,2144); el código consulta una vez por instancia | Fase 20 |
-| 53 | **`ScalarCollider` no tiene variante dinámica**: el slice, con **un solo cuerpo**, corre por el camino de numpy — **0,61 ms donde podría pagar 0,019**, ×32,6 | Fase 20 |
-| 54 | **El cuerpo es esfera, no cápsula.** Todo lo medido, incluido el umbral de 2 mm del contacto doble, es de esfera y **no se extrapola** | Fase 20 |
+| 53 | ~~**`ScalarCollider` no tiene variante dinámica**~~ | **cerrada en la Fase 22 por arreglo** (subsistema 75 + `U1`): `ScalarDynamicWorld` escrito **y el producto migrado a él**. El frame pasa del **208–307 %** del presupuesto de gameplay al **16–21 %**. Migrarlo destapó dos defectos que ningún test veía |
+| 54 | ~~**El cuerpo es esfera, no cápsula**~~ | **cerrada en la Fase 22 por arreglo** (subsistema 80 + `U6`, `U7`): `closest_contact_capsule` con su coste publicado — **×9,83 [8,10 · 11,26]** sobre la esfera, con la covariable (pruebas finas) al lado. El primer número que publiqué, ×2,96, **subestimaba por ×3,33**: su referencia era la misma función |
 | 55 | **Solo transformadas rígidas en plataformas**, hoy con guarda `NotRigid` en vez de supuesto mudo —la revisión midió **6 m** de error con escala 2×—, pero la capacidad sigue fuera | Fase 20 |
 | 56 | **N materiales que comparten imagen gastan N capas de textura**: **8,0× de VRAM** medido (2.731 KiB contra 349.524 B) y 72 subidas en vez de 9. No se arregla porque exige **contar referencias** en `_liberar`, en el camino de recarga en caliente de la Fase 5c — el único trozo de `materials.py` que la revisión declaró **no** haber auditado | Fase 21 |
 | 57 | **El hueco de 1,73 contra 1,5**: `MOVIMIENTO_MS` 1,0 más `CONSULTA_MS` 0,73 pasan del techo de gameplay del §4. Los dos brazos miden escalas distintas y el banco no los suma, así que **no es una puerta que falte: es un hueco declarado**. De dónde sale la diferencia es decisión de dirección | Fase 21 |
 | 58 | **`base_vertex` no se puede acotar desde la capa RHI**: es el único de los cinco parámetros de `draw_indexed` que ni la RHI ni el driver validan —`base_vertex=4` dibuja otra banda y `1000` no dibuja nada, **las dos con éxito**—. Acotarlo necesita el stride y `WgpuPipeline` solo guarda los layouts. **Declarado en el docstring en vez de prometido** | Fase 21 |
-| 59 | **El nodo dinámico se aplana como estático**: el cocinado colapsa el grafo, así que un nodo que quiera moverse en tiempo de ejecución no tiene dónde | Fase 21 |
+| 59 | ~~**El nodo dinámico se aplana como estático**~~ | **cerrada en la Fase 22 por arreglo** (subsistemas 78 y 79 + `U8`, `U9`): sale como nodo propio, con su malla en local, su transformada y sus `extras`. **Y su posición es dato vivo**: desplazarla en el `.glb` mueve observables, comprobado con `source_origin`, que el motor no publicaba |
 | 60 | **El slice no corre sobre el bucle de `Engine`**: `correr()` conduce el suyo | Fase 21 |
 | 61 | **`read_texture_region` y `_read_backbuffer`, alineación.** Defecto anterior a la Fase 21, confirmado por su revisión y no tocado | Fase 21 |
 | 62 | **El guardián de puertas por absoluto tiene su alcance declarado**: cierra el punto ciego de `TestN1` sobre `tests/` —cero puertas, sin excepciones— pero solo mira `assert` con comparación. Una puerta con `pytest.approx` o dentro de un helper que lanza es invisible, un umbral que sea una **llamada** lo descarta por no-constante, y no ve tiempos leídos de un JSON | Fase 21 |
+| 63 | **`C14` no se puede arbitrar en esta máquina.** Salió `XPASS(strict)` una vez bajo la carga del CI completo; **cinco corridas aisladas después dan ROJO las cinco** —119 %, 126 %, 116 %, 109 %, 127 % del umbral— con la dispersión de la máquina entre **2,06 y 3,04** contra la frontera de 1,30. La distancia al umbral (9–27 %) cabe dentro de la dispersión: el instrumento no resuelve la pregunta. El `strict=True` hizo su trabajo — avisar en vez de pasar en silencio | Fase 22 |
+| 64 | **El desempate por distancia de `closest_contact` puede ser código muerto.** Entró para arreglar 72 discrepancias de apoyo y era cierto entonces; el arreglo posterior de `_pick_support` absorbió su trabajo. Medido: **0 diferencias en 16.813 contactos de 100.800 posiciones**, batería completa sin fallos, 484 cuerpos idénticos. **No se retira**: «no encontré un caso» no es «no existe ninguno», y el coste está cronometrado en ×1,00 | Fase 22 |
+| 65 | **Los 23 cuerpos de `U3` entre 2,5e-05 y 5,0e-05 m** de divergencia entre los dos caminos. Es ruido de `float32` acumulado y está dentro del régimen que la tolerancia declara, pero conviene que se sepa que existen: el peor de 2.025 es exactamente el listón | Fase 22 |
 
 ---
 
@@ -857,7 +884,7 @@ verde**. El panel juzga el diseño *antes de la primera línea de código*. El
 séptimo paso existe porque faltaba: la Fase 11 entera se cerró en local y se
 acumularon 38 commits sin subir.
 
-**Lo que el panel ha atrapado antes de implementar, en veintidós fases:** un esquema
+**Lo que el panel ha atrapado antes de implementar, en veintitrés fases:** un esquema
 de timestamps inimplementable (F2), un `world.iter` con proxies vivos a 3× el
 presupuesto —medido, no opinado: 1.081 ns/entidad— (F3), el GIL retenido por
 `json.loads` que refundó la arquitectura de assets (F5), una escala objetivo

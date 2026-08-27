@@ -784,7 +784,7 @@ piezas que no lo eran.
 Y esta fase **paga la deuda 7 de la anterior**: el meta-guardián de capas que hace
 fallar la batería cuando un paquete de `engine` no tiene comprobación propia.
 
-## Fase 22 — El cuerpo, el apoyo y la semántica del nivel 🔨 (abierta 2026-08-26 · [diseño v2](design/fase22-v2.md) · [panel](design/fase22-v1-panel.md) · [diseño v1](design/fase22-v1.md))
+## Fase 22 — El cuerpo, el apoyo y la semántica del nivel ✅ (cerrada 2026-08-26 · [informe](fase22-informe.md) · [revisión](fase22-revision.md) · [diseño v2](design/fase22-v2.md) · [panel](design/fase22-v1-panel.md) · [diseño v1](design/fase22-v1.md))
 
 **Los cinco huecos de MOTOR que separan la Fase 21 de un plataformas jugable.** El
 resto —máquina de estados de movimiento, coleccionables, HUD, enemigos— es código
@@ -815,6 +815,21 @@ lo que el v1 daba por hecho que sí tenía. Y `SUPPORT_NY`, exportado en `__all_
 **Seis subsistemas:** 75 `ScalarCollider` dinámico · 76 consultas escalares con
 radio · 77 el contacto de apoyo publicado · 78 `extras` de glTF · 79 nodo
 dinámico vivo · 80 cápsula.
+
+**Cerrada con los nueve criterios arbitrando y 2.002 tests.** El frame del
+producto pasa del **208–307 %** del presupuesto de gameplay al **16–21 %**, y lo
+paga el producto de verdad: `games/plataformas/__main__.py` corre por el camino
+escalar, que es lo que `U1` no medía.
+
+**La revisión adversarial encontró tres criterios verdes sobre defectos reales**,
+incluido `U1` —estaba en verde midiendo **una réplica escrita en el banco**—, y
+un descalce de **0,5391 m** entre los dos caminos de colisión con `U3`
+declarando 2,5e-05 de tolerancia. Siete arreglos medidos uno a uno, cinco guardas
+del importador que existían y no corrían, y una campaña de mutantes que destapó
+dos huecos más: uno donde **ningún banco visitaba el régimen del defecto** y otro
+donde el criterio leía **lo que el guion escribía**. El acta está en
+[`fase22-revision.md`](fase22-revision.md) y la campaña en
+`benchmarks/u10_mutantes.py`.
 
 ## Fase 22+ — Sin abrir
 
