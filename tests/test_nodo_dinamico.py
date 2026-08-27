@@ -157,3 +157,101 @@ class TestU9NodoDinamico:
         assert salida.returncode == 0, (
             f"`R1` se ha roto con el nodo dinámico:\n{salida.stdout[-2000:]}"
         )
+
+
+class TestU9LaPosicionDelNodoEsUnDatoVIVO:
+    """**El dato cocinado tiene que mover un observable, o es decoración.**
+
+    Este criterio existe porque la revisión adversarial midió lo contrario:
+    desplazar el nodo dinámico **24 m** en el `.glb` no movía **ninguno** de los
+    siete observables de física del slice. El bucle escribía `PLATAFORMA_CENTRO`,
+    una constante de Python, encima de la transformada en cada frame, así que la
+    posición del fichero sólo vivía el frame cero.
+
+    Es exactamente el modo de fallo del subsistema 48 —código con llamante y sin
+    efecto— con la forma de un dato cocinado que el producto ignora. Y el
+    subsistema 74 de la Fase 21 se abrió por lo mismo: el importador entregado y
+    sin tocar una línea del producto.
+
+    ## Por qué corre el slice entero y no una maqueta
+
+    Porque lo que se comprueba es que el dato llegue **hasta el observable**. Una
+    maqueta que llamara a `set_transform` con la posición del nodo comprobaría
+    que la función acepta un argumento, que es lo que ya no estaba en duda. Y
+    cuesta poco: 0,8 s por corrida de 1.200 frames.
+
+    ## Por qué 1.200 frames y no 600
+
+    Porque a 600 el cuerpo **no ha llegado** a la plataforma y `66` sale 0,0. Con
+    el observable a cero, mover la plataforma no puede cambiar nada y el brazo
+    pasaría por la razón equivocada. La primera versión de esta medida corrió a
+    600 y concluyó que el arreglo no funcionaba. El brazo de precondición de
+    abajo cierra esa puerta.
+    """
+
+    FRAMES = 1200
+    OBSERVABLES = (
+        "65_contactos_resueltos",
+        "66_metros_transportados",
+        "_posicion_final",
+    )
+
+    @staticmethod
+    def _correr(dx: float) -> dict:
+        import games.plataformas.__main__ as slice_
+
+        original = slice_._nivel_del_glb
+
+        def desplazado():
+            malla, gltf, binario, materiales, moviles = original()
+            return (
+                malla,
+                gltf,
+                binario,
+                materiales,
+                [(m, (c[0] + dx, c[1], c[2]), marca) for m, c, marca in moviles],
+            )
+
+        slice_._nivel_del_glb = desplazado
+        try:
+            return slice_.correr(TestU9LaPosicionDelNodoEsUnDatoVIVO.FRAMES, verbose=False)
+        finally:
+            slice_._nivel_del_glb = original
+
+    def test_la_corrida_de_referencia_SI_llega_a_la_plataforma(self, capsys) -> None:
+        """**Precondición, y corre antes que la medida.** Ver el encabezado."""
+        obs = self._correr(0.0)
+        with capsys.disabled():
+            print(
+                f"\nU9/precondicion - {self.FRAMES} frames sin desplazar: "
+                f"66 = {obs['66_metros_transportados']:.4f} m transportados"
+            )
+        assert obs["66_metros_transportados"] > 1.0, (
+            f"el cuerpo transporta {obs['66_metros_transportados']:.4f} m: no llega "
+            f"a la plataforma, así que moverla no puede cambiar nada y el brazo de "
+            f"abajo pasaría por la razón equivocada"
+        )
+
+    @pytest.mark.parametrize("dx", (6.0, 24.0))
+    def test_desplazar_el_nodo_mueve_los_observables(self, dx, capsys) -> None:
+        base = self._correr(0.0)
+        movido = self._correr(dx)
+        cambian = [k for k in self.OBSERVABLES if base[k] != movido[k]]
+        with capsys.disabled():
+            print(
+                f"U9/dato-vivo - nodo dinamico desplazado {dx} m en el .glb\n"
+                f"  observables que cambian: {len(cambian)} de {len(self.OBSERVABLES)} "
+                f"-> {cambian}\n"
+                f"  66 transportados: {base['66_metros_transportados']:.4f} -> "
+                f"{movido['66_metros_transportados']:.4f} m"
+            )
+        assert cambian, (
+            f"desplazar la plataforma {dx} m en el `.glb` no mueve ni un "
+            f"observable: la posición del nodo es dato muerto y el cocinado está "
+            f"escribiendo algo que el producto ignora"
+        )
+        assert base["66_metros_transportados"] != movido["66_metros_transportados"], (
+            "el transporte sale idéntico con la plataforma en otro sitio: es el "
+            "mismo síntoma que el observable 66 de la Fase 20, que salía igual "
+            "bit a bit con el transporte muerto"
+        )

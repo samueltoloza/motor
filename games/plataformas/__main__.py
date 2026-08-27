@@ -79,7 +79,7 @@ from engine.collision import (
     TriangleGrid,
     rigid,
 )
-from games.plataformas.nivel import EXTENT, PLATAFORMA_CENTRO
+from games.plataformas.nivel import EXTENT
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -416,21 +416,44 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
     # **La plataforma sale del `.glb`, no de `build_platform()`.** Es el
     # subsistema 79: hasta la Fase 22 el cocinado la aplanaba, asi que habia que
     # construirla en Python al lado de un nivel que si venia del fichero.
-    malla_movil, centro_movil, marca = mundo_del_nivel["moviles"][0]
-    plataforma_grid = TriangleGrid(
-        CollisionMesh(malla_movil.vertices, malla_movil.indices), cell_size=1.25
-    )
-    fuente_movil = int(marca["source_id"])
-
+    #
+    # **Y su POSICION tambien sale del `.glb`.** Hasta la revision no salia: el
+    # bucle escribia `PLATAFORMA_CENTRO`, una constante de Python, encima de la
+    # transformada en cada frame, asi que la del fichero solo vivia el frame
+    # cero. Medido: desplazar el nodo dinamico **24 m** en el `.glb` no movia
+    # NINGUNO de los siete observables de fisica. Es el modo de fallo del
+    # subsistema 48 -- codigo con llamante y sin efecto-- con la forma de un
+    # dato cocinado que el producto ignora.
+    #
+    # **Y se consumen TODAS**, no `moviles[0]`. Coger la primera y callar las
+    # demas es un recorte silencioso: quien anadiera una segunda plataforma al
+    # `.glb` la veria dibujada por el importador y atravesable por el motor, sin
+    # un mensaje. Hoy el nivel trae una; el bucle no depende de eso.
     mundo = ScalarDynamicWorld(mundo_estatico)
-    mundo.add(plataforma_grid, source_id=fuente_movil, transform=rigid(None, centro_movil))
+    plataformas = []
+    for malla_movil, centro_movil, marca in mundo_del_nivel["moviles"]:
+        grid = TriangleGrid(
+            CollisionMesh(malla_movil.vertices, malla_movil.indices), cell_size=1.25
+        )
+        fuente = int(marca["source_id"])
+        casa = tuple(float(c) for c in centro_movil)
+        mundo.add(grid, source_id=fuente, transform=rigid(None, casa))
+        plataformas.append((fuente, casa))
+    if not plataformas:
+        raise SystemExit(
+            "el .glb no trae ningun nodo marcado como dinamico: sin plataforma "
+            "movil el observable 66 sale 0,0 y el slice no ejerce el transporte"
+        )
+
     consultas = ScalarCollider(mundo_estatico)
-    # Donde esta la plataforma AHORA, en Python. El camino vectorizado guardaba
-    # un `DynamicMesh` y el guion leia `plataforma.transform[0, 3]`; el escalar
-    # no expone la matriz porque guarda doce floats, asi que el llamante lleva
-    # la cuenta de lo que el mismo escribe. Se actualiza junto al `set_transform`
-    # para que el guion siga leyendo la posicion del frame ANTERIOR, como antes.
-    plataforma_x = float(centro_movil[0])
+    # La casa de la plataforma que el guion persigue, y donde esta AHORA. El
+    # camino vectorizado guardaba un `DynamicMesh` y el guion leia
+    # `plataforma.transform[0, 3]`; el escalar no expone la matriz porque guarda
+    # doce floats, asi que el llamante lleva la cuenta de lo que el mismo
+    # escribe. Se actualiza junto al `set_transform` para que el guion siga
+    # leyendo la posicion del frame ANTERIOR, como antes.
+    _fuente_perseguida, casa_perseguida = plataformas[0]
+    plataforma_x = casa_perseguida[0]
 
     camara = FollowCamera(distance=6.0)
     p = [(6.0, 1.0, 10.0)]
@@ -471,7 +494,7 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
             # El último objetivo **persigue a la plataforma**: es una diana que
             # se mueve, y apuntar a donde estaba es no subirse nunca.
             if tramo >= len(RUTA):
-                destino = (plataforma_x, PLATAFORMA_CENTRO[2])
+                destino = (plataforma_x, casa_perseguida[2])
             else:
                 destino = RUTA[tramo]
             px, py, pz = p[0]
@@ -493,17 +516,19 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
             # ya sostenía y transportaba bien —soltado encima, el cuerpo se apoya
             # a y=1,400 y viaja con ella—; lo que faltaba era subirse.
             apoyado = abs(vy) < 0.6
-            al_pie = tramo >= len(RUTA) and dist < 3.5 and py < PLATAFORMA_CENTRO[1]
+            al_pie = tramo >= len(RUTA) and dist < 3.5 and py < casa_perseguida[1]
             if apoyado and (frame % 45 == 0 or al_pie):
                 vy = SALTO
             v = [(vx, vy, vz)]
 
             # --- la plataforma va y viene --------------------------------
+            # Cada plataforma se mueve alrededor de **su** casa, la que el
+            # `.glb` le da. Antes el bucle escribia `PLATAFORMA_CENTRO` encima y
+            # la del fichero moria en el frame cero.
             offset = PLATAFORMA_RECORRIDO * math.sin(t * 0.7)
-            plataforma_x = PLATAFORMA_CENTRO[0] + offset
-            mundo.set_transform(
-                fuente_movil, rigid(None, PLATAFORMA_CENTRO + np.array([offset, 0.0, 0.0]))
-            )
+            for fuente, casa in plataformas:
+                mundo.set_transform(fuente, rigid(None, (casa[0] + offset, casa[1], casa[2])))
+            plataforma_x = casa_perseguida[0] + offset
 
             p, v = mundo.step(p, v, dt=DT, gravity=GRAVEDAD, stats=stats_mov)
             obs["65_contactos_resueltos"] += stats_mov.get("contacts_resolved", 0)
