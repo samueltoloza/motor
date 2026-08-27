@@ -75,6 +75,12 @@ CELL_PERCENTILE = 20.0
 #: Ocupación máxima de celda por encima de la cual la rejilla ya perdió. No es
 #: un límite duro: es la guarda que se publica para que la degradación se vea
 #: venir sin cronometrar nada.
+#: Dilatación de la caja de celda, en fracción de celda, antes de decidir si un
+#: triángulo la toca. **Existe para equivocarse hacia el lado seguro**: un par
+#: conservado de más cuesta un candidato; un par perdido es un contacto que el
+#: motor deja de ver, y eso es corrupción silenciosa. Ver `_footprint_mask`.
+_FOOTPRINT_EPS = 1e-6
+
 MAX_CELL_OCCUPANCY = 30
 
 #: Techo duro de celdas. `MAX_CELL_OCCUPANCY` guarda la dirección contraria
@@ -188,7 +194,11 @@ class TriangleGrid:
             np.repeat(cx0, per_tri) + offset % width
         )
 
+        # **Aquí se recorta por HUELLA, no por caja.** Ver `_footprint_mask`.
         n_cells = self._cells_x * self._cells_z
+        keep = self._footprint_mask(cell, tri)
+        cell, tri = cell[keep], tri[keep]
+
         self._counts = np.bincount(cell, minlength=n_cells).astype(np.int64)
         self._start = np.zeros(n_cells + 1, dtype=np.int64)
         np.cumsum(self._counts, out=self._start[1:])
@@ -214,6 +224,87 @@ class TriangleGrid:
             self._y_low[nonempty] = np.minimum.reduceat(y_range[:, 0], starts)
             self._y_high[nonempty] = np.maximum.reduceat(y_range[:, 1], starts)
         self._max_occupancy = int(self._counts.max())
+
+    def _footprint_mask(self, cell: np.ndarray, tri: np.ndarray) -> np.ndarray:
+        """Qué pares `(celda, triángulo)` sobreviven: los que se **tocan** de verdad.
+
+        ## Por qué existe, con el número
+
+        La expansión de arriba mete cada triángulo en todas las celdas que corta
+        su **caja XZ**. El docstring de esta clase promete la huella, y la caja
+        no es la huella: la caja XZ mediana de un triángulo de la referencia mide
+        entre **2,00 y 3,63 veces** el área real del triángulo.
+
+        Eso no es un desperdicio de memoria, es un **suelo de ocupación que
+        ninguna celda baja**. Con `cell_size -> 0` la ocupación converge al
+        número máximo de cajas que cubren un mismo punto, y ese número no depende
+        de la celda. Medido sobre la colisión real de la referencia:
+
+            nivel            suelo por CAJA   por huella EXACTA   ganancia
+            castle_grounds         16                 5            x3,20
+            bob                    38                 6            x6,33
+            castle_inside          25                 6            x4,17
+            bbh                    30                12            x2,50
+
+        En `bob` y `bbh` el suelo por caja está en o por encima de
+        `MAX_CELL_OCCUPANCY`, así que **ninguna parametrización de rejilla
+        uniforme podía cumplirlo**. La causa era la política de inserción, no la
+        geometría, y por eso el arreglo es esto y no un BVH.
+
+        ## Es CONSERVADOR, y esa palabra es el contrato
+
+        Sólo se quitan pares donde el triángulo **no toca** la caja de la celda.
+        Un par que se quede de más cuesta un candidato; un par que se pierda es
+        un contacto que el motor deja de ver, y eso sería una corrupción
+        silenciosa. Por eso la caja se dilata `_FOOTPRINT_EPS` antes de decidir:
+        ante la duda, se conserva.
+
+        ## El mecanismo: SAT 2D, tres ejes
+
+        Los dos ejes de la caja no dicen nada aquí —la expansión por caja ya
+        garantiza el solape en X y en Z—, así que sólo quedan las **tres normales
+        de las aristas** del triángulo. Para cada una se proyecta el triángulo y
+        la caja y se mira si los intervalos se cortan.
+        """
+        if len(cell) == 0:
+            return np.ones(0, dtype=bool)
+        mesh = self._mesh
+        cs = self._cell_size
+        half = 0.5 * cs + _FOOTPRINT_EPS * cs
+
+        cx = (cell % self._cells_x).astype(np.float64)
+        cz = (cell // self._cells_x).astype(np.float64)
+        center_x = self._min_x + (cx + 0.5) * cs
+        center_z = self._min_z + (cz + 0.5) * cs
+
+        ax = mesh.v0[tri, 0].astype(np.float64)
+        az = mesh.v0[tri, 2].astype(np.float64)
+        bx = mesh.v1[tri, 0].astype(np.float64)
+        bz = mesh.v1[tri, 2].astype(np.float64)
+        gx = mesh.v2[tri, 0].astype(np.float64)
+        gz = mesh.v2[tri, 2].astype(np.float64)
+
+        keep = np.ones(len(cell), dtype=bool)
+        for (p0x, p0z), (p1x, p1z) in (
+            ((ax, az), (bx, bz)),
+            ((bx, bz), (gx, gz)),
+            ((gx, gz), (ax, az)),
+        ):
+            # Normal de la arista en XZ. Si la arista es degenerada en XZ -- un
+            # triangulo visto de canto-- la normal sale cero y el eje no separa
+            # nada: `radius` y las tres proyecciones valen 0, el intervalo se
+            # corta consigo mismo y el par se conserva. Que es lo correcto.
+            nx = -(p1z - p0z)
+            nz = p1x - p0x
+            radius = half * (np.abs(nx) + np.abs(nz))
+            centro = nx * center_x + nz * center_z
+            pa = nx * ax + nz * az
+            pb = nx * bx + nz * bz
+            pc = nx * gx + nz * gz
+            lo = np.minimum(np.minimum(pa, pb), pc)
+            hi = np.maximum(np.maximum(pa, pb), pc)
+            keep &= (lo <= centro + radius) & (hi >= centro - radius)
+        return keep
 
     def _cell_span(self, bbox: np.ndarray):
         """Rango de celdas `(cx0, cz0, cx1, cz1)` que cubre cada caja XZ."""
