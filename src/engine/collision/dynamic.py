@@ -1047,6 +1047,27 @@ class ScalarDynamicWorld:
                 return
         raise KeyError(f"no hay ninguna fuente con identificador {source_id}")
 
+    def source_origin(self, source_id: int) -> tuple[float, float, float]:
+        """Donde esta el origen de una fuente **segun el motor**. `(x, y, z)`.
+
+        Existe porque sin el no habia forma de preguntarselo. El bucle del
+        producto llevaba su propia cuenta en Python de donde habia puesto la
+        plataforma, y un criterio que leyera esa cuenta estaria leyendo lo que el
+        guion escribe -- el defecto catalogado del observable escrito por el
+        banco, que ya costo la Fase 20 entera con el transporte muerto
+        publicando su observable identico bit a bit.
+
+        Lo destapo un mutante: cablear la plataforma a la constante en vez de a
+        su casa del `.glb` **sobrevivia** al criterio `U9`, porque el guion
+        seguia persiguiendo la casa y eso movia observables por otra via. El
+        criterio detectaba que el dato afectaba a algo, no que la plataforma
+        estuviera donde el fichero dice.
+        """
+        for source in self._dynamic:
+            if source.source_id == source_id:
+                return (source.transform[9], source.transform[10], source.transform[11])
+        raise KeyError(f"no hay ninguna fuente con identificador {source_id}")
+
     @property
     def support(self) -> list[int] | None:
         """Que fuente sostiene a cada cuerpo. Mismo contrato que el vectorizado."""

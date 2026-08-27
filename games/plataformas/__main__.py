@@ -600,6 +600,13 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
     obs["67_frames_camara_acortada"] = camara.shortened_frames
     obs["_frames"] = frames
     obs["_posicion_final"] = tuple(float(c) for c in p[0])
+    # **Donde acabo la plataforma, y lo dice el MOTOR.** No `casa[0] + offset`,
+    # que es lo que este bucle escribio: un observable que el guion calcula no
+    # puede distinguir «la plataforma esta donde el `.glb` dice» de «el guion
+    # cree que esta ahi». Lo destapo un mutante -- cablear la plataforma a la
+    # constante sobrevivia al criterio `U9`, porque la casa seguia moviendo
+    # otros observables por la via del guion que la persigue.
+    obs["_plataformas"] = tuple(mundo.source_origin(fuente) for fuente, _casa in plataformas)
     obs["_bloques_consumidos"] = dispositivo.bloques_consumidos
     obs["_underruns"] = anillo.underruns
     obs["_camara_pegada"] = camara.close_frames

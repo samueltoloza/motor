@@ -362,3 +362,125 @@ class TestU3EscalarDinamico:
             escalar.step([(0.0, 0.5, 0.0)], [(0.0, 0.0, 0.0)], dt=1 / 60.0, gravity=-9.81)
         finally:
             modulo.np = original
+
+
+class TestU3ElDeltaNoEsPEGAJOSO:
+    """**Un `step` sin `set_transform` delante no vuelve a transportar.**
+
+    Lo destapó un mutante de `u10_mutantes.py`: quitar `_consume()` del mundo
+    escalar **sobrevivía a la batería completa** —2.000 tests, cero fallos—. Y no
+    era un mutante equivalente: el cuerpo acaba en **x=2,000 en vez de 1,000**
+    con la plataforma en x=1,000, o sea que el transporte se aplica dos veces.
+
+    ## Por qué ningún banco lo veía, y es el defecto de criterio y no del motor
+
+    Porque `set_transform` hace `previous = transform` **cada vez que se le
+    llama**. Todos los bancos de esta fase llaman a `set_transform` una vez por
+    frame —que es lo que hace el producto—, y en ese régimen `_consume` es
+    redundante: `previous` ya se está actualizando por la otra puerta.
+
+    El único régimen donde importa es **`set_transform` una vez y `step` dos**, y
+    ningún banco lo visitaba. Es el defecto catalogado del banco que no visita el
+    régimen del defecto, y el que este proyecto lleva persiguiendo toda la fase.
+
+    Y no es un régimen de laboratorio: un juego con paso fijo que acumule dos
+    subpasos de simulación por frame de plataforma cae aquí, y también uno que
+    haga un `step` de recuperación tras una pausa.
+    """
+
+    @staticmethod
+    def _dos_steps_con_un_solo_transform(mundo):
+        p, v = [(0.0, 0.5, 0.0)], [(0.0, 0.0, 0.0)]
+        for _ in range(30):  # posar el cuerpo sobre el cuadrilátero
+            p, v = mundo.step(p, v, dt=1 / 60.0, gravity=-9.81)
+        mundo.set_transform(1, rigid(None, (1.0, 0.0, 0.0)))
+        stats: dict = {}
+        p, v = mundo.step(p, v, dt=1 / 60.0, gravity=-9.81, stats=stats)
+        primero = (p[0][0], stats["transported"])
+        p, v = mundo.step(p, v, dt=1 / 60.0, gravity=-9.81, stats=stats)
+        return primero, (p[0][0], stats["transported"])
+
+    def test_el_segundo_step_no_reaplica_el_delta(self, capsys) -> None:
+        rejilla = _rejilla()
+        mundo = ScalarDynamicWorld(None)
+        mundo.add(rejilla, source_id=1)
+        (x1, t1), (x2, t2) = self._dos_steps_con_un_solo_transform(mundo)
+        with capsys.disabled():
+            print(
+                f"\nU3/pegajoso - `set_transform` UNA vez a x=1,0 y `step` DOS veces\n"
+                f"  tras el 1er step: x={x1:.6f} · transportado {t1:.6f}\n"
+                f"  tras el 2o, SIN mover: x={x2:.6f} · transportado {t2:.6f}"
+            )
+        assert abs(t1 - 1.0) < 1e-6, (
+            f"el primer step transporta {t1:.6f} m y la plataforma se movió 1,0: la "
+            f"escena no ejerce el transporte y el brazo de abajo no diría nada"
+        )
+        assert t2 == 0.0, (
+            f"el segundo step transporta {t2:.6f} m sin que la plataforma se haya "
+            f"movido: el delta es PEGAJOSO y se reaplica mientras nadie llame a "
+            f"`set_transform`. Falta `_consume()` al cerrar el frame"
+        )
+        assert abs(x2 - x1) < 1e-6, (
+            f"el cuerpo se desplaza de {x1:.6f} a {x2:.6f} en un frame en el que la "
+            f"plataforma no se movió"
+        )
+
+    def test_el_sabotaje_es_no_consumir_el_delta(self, capsys) -> None:
+        """**El mutante, sembrado aquí.** Si no separa, el brazo de arriba pasa
+        por la razón equivocada — que es exactamente lo que pasaba."""
+        rejilla = _rejilla()
+        mundo = ScalarDynamicWorld(None)
+        mundo.add(rejilla, source_id=1)
+        original = ScalarDynamicWorld._consume
+        ScalarDynamicWorld._consume = lambda self: None
+        try:
+            (x1, _t1), (x2, t2) = self._dos_steps_con_un_solo_transform(mundo)
+        finally:
+            ScalarDynamicWorld._consume = original
+        with capsys.disabled():
+            print(
+                f"U3/sabotaje - sin `_consume`: x={x1:.6f} -> {x2:.6f} en un frame "
+                f"quieto, transportando {t2:.6f} m de mas"
+            )
+        assert t2 > 0.5, (
+            f"quitar `_consume` solo reaplica {t2:.6f} m: el brazo de arriba no "
+            f"separa un motor que consume el delta de uno que no"
+        )
+
+    def test_un_solo_step_por_transform_NO_lo_habria_visto(self, capsys) -> None:
+        """**Por qué ningún banco lo veía, comprobado y no argumentado.**
+
+        Con `set_transform` una vez por frame —que es lo que hace el producto y
+        lo que hacen todos los demás bancos— el mutante y el motor sano dan
+        **exactamente lo mismo**. Este brazo lo fija: si algún día dejaran de
+        coincidir en ese régimen, el encabezado de arriba está mal.
+        """
+
+        def correr():
+            rejilla = _rejilla()
+            mundo = ScalarDynamicWorld(None)
+            mundo.add(rejilla, source_id=1)
+            p, v = [(0.0, 0.5, 0.0)], [(0.0, 0.0, 0.0)]
+            for f in range(60):
+                mundo.set_transform(1, rigid(None, (f / 60.0, 0.0, 0.0)))
+                p, v = mundo.step(p, v, dt=1 / 60.0, gravity=-9.81)
+            return p[0]
+
+        sano = correr()
+        original = ScalarDynamicWorld._consume
+        ScalarDynamicWorld._consume = lambda self: None
+        try:
+            mutante = correr()
+        finally:
+            ScalarDynamicWorld._consume = original
+        with capsys.disabled():
+            print(
+                f"U3/regimen - con `set_transform` en CADA frame: sano "
+                f"x={sano[0]:.6f} · mutante x={mutante[0]:.6f} -> "
+                f"{'iguales' if sano == mutante else 'DISTINTOS'}"
+            )
+        assert sano == mutante, (
+            "con `set_transform` una vez por frame el mutante YA se separa: "
+            "entonces la explicación de por qué ningún banco lo veía es falsa y "
+            "hay que reescribirla"
+        )

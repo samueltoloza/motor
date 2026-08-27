@@ -190,7 +190,16 @@ class TestU9LaPosicionDelNodoEsUnDatoVIVO:
     """
 
     FRAMES = 1200
-    OBSERVABLES = (
+
+    #: **El observable que decide, y lo publica el MOTOR** — `source_origin`, no
+    #: la cuenta que el bucle lleva en Python. Los otros tres son informativos
+    #: aquí, y la razón es un mutante: cablear la plataforma a la constante en
+    #: vez de a su casa del `.glb` **sobrevivía** a la primera versión de este
+    #: criterio, porque el guion sigue persiguiendo la casa y eso mueve los tres
+    #: por otra vía. El criterio detectaba que el dato afectaba a *algo*, no que
+    #: la plataforma estuviera donde el fichero dice.
+    DECIDE = "_plataformas"
+    INFORMATIVOS = (
         "65_contactos_resueltos",
         "66_metros_transportados",
         "_posicion_final",
@@ -236,22 +245,24 @@ class TestU9LaPosicionDelNodoEsUnDatoVIVO:
     def test_desplazar_el_nodo_mueve_los_observables(self, dx, capsys) -> None:
         base = self._correr(0.0)
         movido = self._correr(dx)
-        cambian = [k for k in self.OBSERVABLES if base[k] != movido[k]]
+        antes = base[self.DECIDE]
+        despues = movido[self.DECIDE]
+        cambian = [k for k in self.INFORMATIVOS if base[k] != movido[k]]
         with capsys.disabled():
             print(
                 f"U9/dato-vivo - nodo dinamico desplazado {dx} m en el .glb\n"
-                f"  observables que cambian: {len(cambian)} de {len(self.OBSERVABLES)} "
-                f"-> {cambian}\n"
-                f"  66 transportados: {base['66_metros_transportados']:.4f} -> "
-                f"{movido['66_metros_transportados']:.4f} m"
+                f"  la plataforma, SEGUN EL MOTOR: {antes} -> {despues}\n"
+                f"  informativos que cambian: {len(cambian)} de "
+                f"{len(self.INFORMATIVOS)} -> {cambian}"
             )
-        assert cambian, (
-            f"desplazar la plataforma {dx} m en el `.glb` no mueve ni un "
-            f"observable: la posición del nodo es dato muerto y el cocinado está "
-            f"escribiendo algo que el producto ignora"
-        )
-        assert base["66_metros_transportados"] != movido["66_metros_transportados"], (
-            "el transporte sale idéntico con la plataforma en otro sitio: es el "
-            "mismo síntoma que el observable 66 de la Fase 20, que salía igual "
-            "bit a bit con el transporte muerto"
-        )
+        assert antes and despues, "el slice no publica ninguna plataforma"
+        for (x0, y0, z0), (x1, y1, z1) in zip(antes, despues, strict=True):
+            assert abs((x1 - x0) - dx) < 1e-6, (
+                f"la plataforma acabó en x={x1:.4f} y con el nodo desplazado {dx} m "
+                f"tenía que acabar en {x0 + dx:.4f}. La posición del `.glb` es dato "
+                f"muerto: el producto la está sustituyendo por otra cosa"
+            )
+            assert (y1, z1) == (y0, z0), (
+                "desplazar el nodo en X ha movido también Y o Z: el producto no "
+                "está usando la casa del fichero, está calculando otra"
+            )
