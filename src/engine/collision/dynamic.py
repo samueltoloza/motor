@@ -137,9 +137,27 @@ SUPPORT_NY = 0.5
 #: lo decide el ruido de float32 y el resultado cambia entre frames idénticos.
 SUPPORT_EPS_Y = 1e-4
 
+#: Umbral de la componente Y de la normal por encima del cual una pendiente es
+#: **andable**: por debajo, el cuerpo resbala. `cos(30 grados)`, que es el mismo
+#: que usa `mario_floor_is_steep` en la referencia.
+#:
+#: **Es un umbral DISTINTO de `SUPPORT_NY`, y confundirlos deja al motor sin
+#: topografia.** `SUPPORT_NY` (0,5 = 60 grados) decide si el suelo te SOSTIENE;
+#: este decide si te deja QUIETO. Con un solo umbral a 60 grados una cuesta de
+#: 45 se anda igual que un suelo llano, y medido: el cuerpo subia 80 grados
+#: andando.
+WALKABLE_NY = 0.8660254
+
+#: Coeficiente de rozamiento por omision del producto. Aguanta pendientes de
+#: hasta `atan(0,30) = 16,7 grados` sin que el cuerpo se mueva solo, que es
+#: donde la referencia empieza a poner cuestas resbaladizas.
+DEFAULT_FRICTION = 0.30
+
+
 #: Identificador de la fuente estática. Menor que cualquier plataforma, así que
 #: en un empate exacto gana el mundo, que es el que no se mueve.
 STATIC_SOURCE = -1
+
 
 #: Cuanto puede desviarse de la vertical el eje Y de una fuente antes de que una
 #: capsula deje de ser una capsula en su espacio local. Ver `_check_upright`.
@@ -175,12 +193,31 @@ class SupportContact:
 
     @property
     def slope_deg(self) -> float:
-        """Inclinación de la superficie de apoyo, en grados desde la horizontal.
-
-        **El motor la reporta; el umbral de lo andable lo pone el juego.** Esa
-        frontera es la del §0 del diseño de la Fase 22 y aquí es donde vive.
-        """
+        """Inclinación de la superficie de apoyo, en grados desde la horizontal."""
         return math.degrees(math.acos(max(-1.0, min(1.0, self.normal[1]))))
+
+    @property
+    def walkable(self) -> bool:
+        """Si esta pendiente deja al cuerpo **quieto** o lo hace resbalar.
+
+        ## Por qué el umbral lo pone ahora el motor, y en la Fase 22 no
+
+        El docstring de `slope_deg` decía «el motor la reporta; el umbral de lo
+        andable lo pone el juego», y eso era coherente mientras el motor no
+        tuviera física de pendiente. Con el rozamiento del subsistema 85 la
+        tiene: `_apply_friction` **necesita** saber dónde deja de agarrar, y si
+        el juego tuviera su propio umbral habría **dos fuentes de verdad** — el
+        motor frenando con una y el juego decidiendo con otra.
+
+        La referencia lo resuelve igual: `mario_floor_is_steep` vive en el motor
+        (`src/game/mario.c`) y las acciones lo **leen**. Lo que sigue siendo del
+        juego es qué hacer con la respuesta.
+
+        Ojo a la diferencia con `SUPPORT_NY`, que decide si el suelo te
+        **sostiene**: por encima de 60° no hay ni contacto de apoyo. Este otro
+        decide, entre los que te sostienen, cuáles te dejan quieto.
+        """
+        return self.normal[1] >= WALKABLE_NY
 
     @property
     def is_static(self) -> bool:
@@ -811,13 +848,13 @@ class DynamicWorld:
             stats["substeps"] = k
             stats["rho"] = rho(k, v_limit=v_limit, radius=radius, dt=dt)
 
-        # `transport=False` deja el transporte en manos del llamante y **sigue
-        # consumiendo los deltas**, que es lo que impide que se reapliquen. Existe
-        # para que un banco pueda sustituir el transporte por una versión
-        # saboteada sin que el frame lo aplique **dos veces**: los sabotajes de
-        # `S7a` hacían justo eso —1.201 llamadas a `transport` en 600 frames— y
-        # publicaban 357,6 y 408,6 cm donde el sabotaje honesto da 287,67 y 13,0.
-        # Un sabotaje que separa por transportar doble no mide lo que dice medir.
+            # `transport=False` deja el transporte en manos del llamante y **sigue
+            # consumiendo los deltas**, que es lo que impide que se reapliquen. Existe
+            # para que un banco pueda sustituir el transporte por una versión
+            # saboteada sin que el frame lo aplique **dos veces**: los sabotajes de
+            # `S7a` hacían justo eso —1.201 llamadas a `transport` en 600 frames— y
+            # publicaban 357,6 y 408,6 cm donde el sabotaje honesto da 287,67 y 13,0.
+            # Un sabotaje que separa por transportar doble no mide lo que dice medir.
         if transport:
             self.transport(p, policy=policy)
         else:
@@ -866,10 +903,10 @@ class DynamicWorld:
         """
         if contacto is None:
             return
-        # Indexado y no desempaquetado: aqui llegan DOS formas -la de
-        # `_direccion_de`, de dos elementos, y la del contacto de soporte, que
-        # desde la Fase 22 lleva ademas punto, distancia y fuente para poder
-        # publicarse-. Desempaquetar ataria este metodo a una de las dos.
+            # Indexado y no desempaquetado: aqui llegan DOS formas -la de
+            # `_direccion_de`, de dos elementos, y la del contacto de soporte, que
+            # desde la Fase 22 lleva ademas punto, distancia y fuente para poder
+            # publicarse-. Desempaquetar ataria este metodo a una de las dos.
         rows, direction = contacto[0], contacto[1]
         if len(rows) == 0:
             return
@@ -879,20 +916,19 @@ class DynamicWorld:
             idx = rows[incoming]
             v[idx] -= direction[incoming] * into[incoming, None]
 
-
-# --- el camino escalar con plataformas moviles (subsistema 75) ---------------
-#
-# **El algebra de la rigida se reescribe en Python puro sobre 12 floats**, y no
-# es una preferencia de estilo: el panel de la Fase 22 midio que consumir
-# `DynamicMesh` tal cual -`.delta()`, `invert_rigid`, matrices 4x4 de numpy- le
-# cuesta al camino escalar el **273,6 % de su propio presupuesto con cuatro
-# plataformas** y el **1041 % con dieciseis**. El objeto que existe para no tocar
-# numpy lo tocaria antes de mirar un triangulo.
-#
-# Con el paquete rigido en Python puro se mide **x3,2 a favor** frente a numpy, y
-# el paso completo sale a x1,27 sobre el estatico.
-#
-# La representacion es `(r00,r01,r02, r10,r11,r12, r20,r21,r22, tx,ty,tz)`.
+            # --- el camino escalar con plataformas moviles (subsistema 75) ---------------
+            #
+            # **El algebra de la rigida se reescribe en Python puro sobre 12 floats**, y no
+            # es una preferencia de estilo: el panel de la Fase 22 midio que consumir
+            # `DynamicMesh` tal cual -`.delta()`, `invert_rigid`, matrices 4x4 de numpy- le
+            # cuesta al camino escalar el **273,6 % de su propio presupuesto con cuatro
+            # plataformas** y el **1041 % con dieciseis**. El objeto que existe para no tocar
+            # numpy lo tocaria antes de mirar un triangulo.
+            #
+            # Con el paquete rigido en Python puro se mide **x3,2 a favor** frente a numpy, y
+            # el paso completo sale a x1,27 sobre el estatico.
+            #
+            # La representacion es `(r00,r01,r02, r10,r11,r12, r20,r21,r22, tx,ty,tz)`.
 
 
 def _rigid12(matrix) -> tuple[float, ...]:
@@ -1278,15 +1314,15 @@ class ScalarDynamicWorld:
                     dist, dx, dy, dz, qx, qy, qz = found
                     if dy < self._support_ny:
                         continue
-                    # Cuantizar la altura antes de comparar es lo que hace que el
-                    # empate sea un empate: sin ello dos placas coplanarias
-                    # separadas por el ruido de float eligen ganador distinto en
-                    # frames identicos.
-                    #
-                    # La DISTANCIA entra entre la altura y la fuente, igual que
-                    # en el `lexsort` del camino vectorizado: sin ella dos
-                    # contactos de la misma fuente a la misma altura empataban en
-                    # todas las claves y decidia el orden de recorrido.
+                        # Cuantizar la altura antes de comparar es lo que hace que el
+                        # empate sea un empate: sin ello dos placas coplanarias
+                        # separadas por el ruido de float eligen ganador distinto en
+                        # frames identicos.
+                        #
+                        # La DISTANCIA entra entre la altura y la fuente, igual que
+                        # en el `lexsort` del camino vectorizado: sin ella dos
+                        # contactos de la misma fuente a la misma altura empataban en
+                        # todas las claves y decidia el orden de recorrido.
                     rank = -math.floor(qy / SUPPORT_EPS_Y)
                     key = (rank, dist, source_id)
                     if best is None or key < best[0]:
@@ -1361,6 +1397,8 @@ class ScalarDynamicWorld:
         v_limit: float = V_MAX,
         v_max_fall: float = V_MAX_FALL,
         height: float | None = None,
+        friction: float = 0.0,
+        walkable_ny: float = WALKABLE_NY,
         stats: dict | None = None,
     ):
         """Un frame: transportar, integrar en subpasos, resolver y recalcular.
@@ -1449,17 +1487,17 @@ class ScalarDynamicWorld:
                     point[2] += nz * push
                     resolved += 1
 
-        # **La velocidad NO se toca dentro del bucle de subpasos**, y eso es el
-        # contrato, no una preferencia. `DynamicWorld.step` solo mueve la
-        # POSICION durante los subpasos y desliza dos veces al final; la primera
-        # version de este metodo retiraba la componente entrante en cada pasada
-        # de resolucion de cada subpaso, con los dos docstrings afirmando «mismo
-        # orden, y el orden es el contrato».
-        #
-        # La revision lo midio: **318 de 62.720 posiciones diferian tras UN SOLO
-        # frame**, peor 1,2426e-02 m, y quitar el deslizamiento en bucle bajaba
-        # ese caso a 2,07e-06 -- un factor de 6.000. Ademas `contacts_resolved`,
-        # el observable «honesto» que la fase publica, salia 278 contra 445.
+                    # **La velocidad NO se toca dentro del bucle de subpasos**, y eso es el
+                    # contrato, no una preferencia. `DynamicWorld.step` solo mueve la
+                    # POSICION durante los subpasos y desliza dos veces al final; la primera
+                    # version de este metodo retiraba la componente entrante en cada pasada
+                    # de resolucion de cada subpaso, con los dos docstrings afirmando «mismo
+                    # orden, y el orden es el contrato».
+                    #
+                    # La revision lo midio: **318 de 62.720 posiciones diferian tras UN SOLO
+                    # frame**, peor 1,2426e-02 m, y quitar el deslizamiento en bucle bajaba
+                    # ese caso a 2,07e-06 -- un factor de 6.000. Ademas `contacts_resolved`,
+                    # el observable «honesto» que la fase publica, salia 278 contra 445.
         self._pick_support(points, radius, medio_eje)
 
         # **Primer deslizamiento: contra el contacto mas CERCANO.** Sin filtro de
@@ -1480,10 +1518,10 @@ class ScalarDynamicWorld:
                 speed[1] -= ny * into
                 speed[2] -= nz * into
 
-        # **El segundo deslizamiento, contra el contacto que SOSTIENE.** Sin el,
-        # un cuerpo posado y pegado a una pared no pierde nunca su componente
-        # vertical -la pared esta mas cerca que el suelo- y acumula gravedad
-        # hasta el tope: -30 m/s con la posicion identica a la del caso sano.
+                # **El segundo deslizamiento, contra el contacto que SOSTIENE.** Sin el,
+                # un cuerpo posado y pegado a una pared no pierde nunca su componente
+                # vertical -la pared esta mas cerca que el suelo- y acumula gravedad
+                # hasta el tope: -30 m/s con la posicion identica a la del caso sano.
         for row, contact in enumerate(self._support_contact or ()):
             if contact is None:
                 continue
@@ -1495,9 +1533,76 @@ class ScalarDynamicWorld:
                 speed[1] -= ny * into
                 speed[2] -= nz * into
 
+                # **El rozamiento, y va DESPUES de los dos deslizamientos.** Antes, la
+                # componente que el deslizamiento va a quitar entraria en el modulo
+                # tangencial y el rozamiento frenaria de mas.
+        if friction > 0.0:
+            self._apply_friction(speeds, friction, walkable_ny, gravity, dt)
+
         if stats is not None:
             stats["substeps"] = k
             stats["transported"] = self._transported
             stats["contacts_resolved"] = resolved
 
         return [tuple(p) for p in points], [tuple(v) for v in speeds]
+
+    def _apply_friction(self, speeds, friction, walkable_ny, gravity, dt) -> None:
+        """Rozamiento de Coulomb sobre el contacto de apoyo.
+
+        ## Por qué Coulomb y no una caída exponencial
+
+        Porque una exponencial **nunca para**: deja una velocidad residual que
+        con el tiempo mueve al cuerpo, y lo que hace falta aquí es que un cuerpo
+        soltado sobre el césped se quede donde está. Medido antes de esto, con
+        rozamiento cero: una pendiente de **0,2 grados** —la del césped real de
+        la referencia— desplaza el cuerpo **0,282 m en 3 s** y 12,6 m en 20.
+
+        Coulomb tiene un umbral: si la fuerza tangencial no supera `mu` por la
+        carga normal, el cuerpo **no se mueve**. Con `mu = 0,30` el rozamiento
+        aguanta pendientes hasta `atan(0,30) = 16,7 grados`, que es donde la
+        referencia empieza a poner cuestas resbaladizas.
+
+        ## Y sobre pendiente empinada NO se aplica
+
+        Es lo que convierte una ladera en una ladera. La referencia lo decide con
+        `mario_floor_is_steep`, que compara la normal contra `cos(30 grados)` —un
+        umbral **distinto** del que decide si hay apoyo—, y por debajo de él
+        Mario resbala. `SUPPORT_NY` decide si el suelo te sostiene; `walkable_ny`
+        decide si te deja quieto. Confundirlos fue lo que dejó al motor sin
+        topografía: con un solo umbral a 60 grados, una cuesta de 45 se anda
+        igual que un suelo llano.
+
+        ## Lo que NO hace todavía, dicho
+
+        El umbral y el coeficiente son **del mundo**, no del triángulo. La
+        referencia los saca del tipo de superficie —`VERY_SLIPPERY` a 10 grados,
+        `NOT_SLIPPERY` sin umbral— y eso llega con el subsistema 82, que necesita
+        el canal por triángulo. Hasta entonces el motor tiene una topografía y
+        no tiene hielo.
+        """
+        load = abs(gravity)
+        for row, contact in enumerate(self._support_contact or ()):
+            if contact is None:
+                continue
+            nx, ny, nz = contact.normal
+            if ny < walkable_ny:
+                continue
+            speed = speeds[row]
+            # La tangencial es lo que queda tras quitar la normal. Los dos
+            # deslizamientos de arriba ya dejaron la entrante a cero, asi que
+            # esto es la componente que de verdad desliza sobre el plano.
+            vn = speed[0] * nx + speed[1] * ny + speed[2] * nz
+            tx = speed[0] - nx * vn
+            ty = speed[1] - ny * vn
+            tz = speed[2] - nz * vn
+            mag = math.sqrt(tx * tx + ty * ty + tz * tz)
+            if mag <= 0.0:
+                continue
+                # `mu * carga_normal * dt`: lo maximo que el rozamiento puede quitar
+                # en un frame. La carga es `|g| * ny` -- en una cuesta el cuerpo pesa
+                # menos contra el plano, y por eso resbala antes.
+            delta = friction * load * ny * dt
+            scale = 0.0 if mag <= delta else (mag - delta) / mag
+            speed[0] = tx * scale + nx * vn
+            speed[1] = ty * scale + ny * vn
+            speed[2] = tz * scale + nz * vn

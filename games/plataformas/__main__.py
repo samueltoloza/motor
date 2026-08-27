@@ -73,6 +73,7 @@ from engine.camera import FollowCamera
 from engine.collision import (
     BODY_HEIGHT,
     BODY_RADIUS,
+    DEFAULT_FRICTION,
     DT,
     CollisionMesh,
     ScalarCollider,
@@ -138,6 +139,12 @@ PUERTAS = {
 GRAVEDAD = -18.0
 VELOCIDAD = 6.0
 SALTO = 8.0
+
+#: Rozamiento del cuerpo contra el suelo. **Hasta el subsistema 85 valia cero**,
+#: y el panel de la Fase 23 midio lo que eso significaba: sobre la pendiente real
+#: del cesped de la referencia -0,2 grados- el cuerpo derivaba **0,282 m en 3 s**
+#: y 12,6 m en 20. No se podia estar quieto en ninguna parte del nivel.
+ROZAMIENTO = DEFAULT_FRICTION
 
 #: Recorrido guionizado. No hay input en headless, y el guion es el que hace que
 #: el criterio ejerza algo: si el cuerpo se queda quieto en mitad del nivel,
@@ -529,7 +536,13 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
             # cero aun no hay ninguno -y el cuerpo arranca en el aire a y=1,0,
             # asi que «no apoyado» es la respuesta correcta, no un apano-.
             contactos = mundo.support_contacts
-            apoyado = bool(contactos) and contactos[0] is not None
+            apoyo = contactos[0] if contactos else None
+            # **Y tiene que ser una pendiente ANDABLE.** El motor publica
+            # `walkable` desde el subsistema 85: por encima de 30 grados el
+            # cuerpo resbala, y saltar desde una ladera de la que estas
+            # resbalando no es estar apoyado. El umbral lo pone el motor porque
+            # su rozamiento lo necesita; que hacer con la respuesta es del juego.
+            apoyado = apoyo is not None and apoyo.walkable
             al_pie = tramo >= len(RUTA) and dist < 3.5 and py < casa_perseguida[1]
             if apoyado and (frame % 45 == 0 or al_pie):
                 vy = SALTO
@@ -549,7 +562,15 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
             # panel de la 23 midio que tenia **cero llamantes en `games/`**: el
             # producto simulaba una esfera de 1,0 m de diametro. Es el patron
             # del subsistema 48 -- codigo con criterio y sin producto.
-            p, v = mundo.step(p, v, dt=DT, gravity=GRAVEDAD, height=BODY_HEIGHT, stats=stats_mov)
+            p, v = mundo.step(
+                p,
+                v,
+                dt=DT,
+                gravity=GRAVEDAD,
+                height=BODY_HEIGHT,
+                friction=ROZAMIENTO,
+                stats=stats_mov,
+            )
             obs["65_contactos_resueltos"] += stats_mov.get("contacts_resolved", 0)
             obs["66_metros_transportados"] += stats_mov.get("transported", 0.0)
 

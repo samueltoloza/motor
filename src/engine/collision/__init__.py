@@ -20,8 +20,10 @@ afirmación de la documentación y nadie se enteraría hasta romperla.
 """
 
 from engine.collision.dynamic import (
+    DEFAULT_FRICTION,
     STATIC_SOURCE,
     SUPPORT_SKIN,
+    WALKABLE_NY,
     DynamicMesh,
     DynamicWorld,
     ScalarDynamicWorld,
@@ -56,6 +58,7 @@ from engine.collision.resolve import (
 __all__ = [
     "BODY_HEIGHT",
     "BODY_RADIUS",
+    "DEFAULT_FRICTION",
     "DT",
     "MAX_CELL_OCCUPANCY",
     "M_CROSSOVER",
@@ -65,6 +68,7 @@ __all__ = [
     "SUPPORT_SKIN",
     "V_MAX",
     "V_MAX_FALL",
+    "WALKABLE_NY",
     "CollisionMesh",
     "DynamicMesh",
     "DynamicWorld",
