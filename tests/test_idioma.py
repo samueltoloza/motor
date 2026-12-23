@@ -366,6 +366,10 @@ DEUDA: dict[str, list[str]] = {
         # leído desde fuera; `indices` es además plural correcto en inglés.
         "indices",
     ],
+    "src/engine/geometry/solid.py": [
+        # Mismo precedente que `render/level.py`: es el campo `MeshAsset.indices`.
+        "indices",
+    ],
     "src/engine/geometry/validate.py": [
         # Mismo precedente que `render/level.py`: es el campo `MeshAsset.indices`.
         "indices",

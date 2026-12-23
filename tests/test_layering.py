@@ -390,7 +390,7 @@ def _check_l2_limpio(paquete: str) -> str:
     return (
         f"import sys; import engine.{paquete}; "
         "leaked = [m for m in ('wgpu', 'glfw', 'engine.rhi', 'engine.platform', "
-        "'engine.render') if m in sys.modules]; "
+        "'engine.render', 'engine.runtime') if m in sys.modules]; "
         "sys.exit(1 if leaked else 0)"
     )
 

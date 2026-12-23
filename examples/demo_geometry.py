@@ -20,7 +20,7 @@ escalon = box(4.2, 0.4, 4.2) | move(0, 1.0, 0) | paint("top", 2)
 rampa = ramp(2.0, 0.8, 2.2) | move(0, 0.4, -4.1) | paint("side", 1)
 columna = cylinder(0.32, 3.0, 16) | move(0, 2.7, 0) | material(3)
 columnas = columna | radial(4, 2.0)
-techo = box(4.8, 0.4, 4.8) | move(0, 4.4, 0) | slice(0, 4.5, 0, 0.25, 1, 0, 4) | paint("top", 1)
+techo = box(4.8, 0.4, 4.8) | move(0, 4.4, 0) | paint("top", 1) | slice(0, 4.5, 0, 0.25, 1, 0, 4)
 base + escalon + rampa + columnas + techo
 """
 

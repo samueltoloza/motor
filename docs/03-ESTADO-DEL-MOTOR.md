@@ -34,7 +34,7 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | `engine.net` | 10 | 3.896 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
 | `engine.rhi` | 4 | 3.001 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
 | `engine.collision` | 7 | 2.604 | **Fase 20/23.** Malla de triángulos, rejilla con **huella exacta SAT 2D**, consultas, raycast, cápsula cableada, rozamiento y pendiente |
-| `engine.geometry` | 7 | 2.500 | **Fase 24.** Sólidos inmutables, DSL declarativo `pipe`, auditoría/reparación topológica, simplificación coplanar y preview PNG sin GPU |
+| `engine.geometry` | 7 | 3.633 | **Fase 24.** Sólidos inmutables, DSL declarativo `pipe`, auditoría/reparación topológica, simplificación coplanar y preview PNG sin GPU |
 | `engine.ecs` | 8 | 1.846 | Arquetipos columnar, queries duales, command buffers, prefabs y escenas |
 | `engine.light` | 4 | 1.142 | Luces, clustering Forward+, IBL difuso y especular |
 | `engine.anim` | 5 | 1.041 | Contactos, mezcla por peso, grafo con *stride warping*, root motion |
@@ -62,9 +62,9 @@ y `engine.camera`. Ni la Fase 21 ni la 22 añadieron paquete: creció `assets`,
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **41.283 líneas** · 135 ficheros |
+| **Motor** (`src/engine`, Python) | **42.416 líneas** · 135 ficheros |
 | **Nivel C** (`src/engine/native/*.c`) | **713 líneas** |
-| **Tests** | **47.654 líneas** · 111 ficheros · 2.062 passed (+4 de plataforma/deuda) |
+| **Tests** | **48.184 líneas** · 111 ficheros · 2.062 passed (+4 de plataforma/deuda en corrida `-Hardware`) |
 | **Bancos** (`benchmarks/`) | **15.768 líneas** · 58 ficheros |
 | **Juegos** (`games/`) | **5.659 líneas** · 19 ficheros |
 | **Documentación** (`docs/`) | **30.446 líneas** · 106 ficheros |
@@ -625,7 +625,7 @@ sirve: a M=1 el impuesto de crear arrays de un elemento domina el trabajo real.
 | **Simplificación coplanar** (`G3`) | Reduce mallas coplanares preservando volumen y sin tapar huecos | cubo `n=8`: **768 → 12 tri** (22,17 ms, V=1,000000); parche con hueco intacto (**16 tri**) |
 | **Sólidos y `pipe`** (`G4`–`G6`) | 9 primitivas/casos estancos, reflexión segura, `slice_plane` con tapa, DSL sin `eval` | todas `is_watertight=True`, `winding_conflicts=0`; `pipe` determinista y acotado por `max_ops` |
 | **Preview PNG sin GPU** (`G7`) | Round-trip PNG bit a bit y cuadrícula 2×2 ortográfica con z-buffer | 4 cuadrantes distintos, *backface culling* verificado, malla vacía = 0 px de primer plano |
-| **Circuito `.glb` y mutantes** (`G8`) | `to_glb` → `import_scene`/`import_instances` + `CollisionMesh` + `validate_glb_topology` | **6/7** mutantes reales muertos (`M3` defensa redundante de área, `M8` control inocuo vivo) |
+| **Circuito `.glb` y revisión adversarial** (`G8`) | `to_glb` válido sin paleta, `validate_glb_topology` sin colisiones y revisión de 2 tandas ([acta](fase24-revision.md)) | **37/37** confirmados y corregidos (**10 corruptores, 19 serios, 8 menores**); **13/14** mutantes reales muertos (`M7` redundante, `M15` control vivo) |
 
 ### Plataforma y contenido
 
@@ -934,7 +934,8 @@ no contemplaba en ningún sitio, medida en el propio adaptador: exponer
 
 **Lo que la revisión adversarial ha atrapado después:** **23 en la Fase 11**,
 **33 en la 12**, **45 en la 13**, **61 en la 14**, **64 en la 15**, **76 en la
-16**, **68 en la 17** y **~60 en la 21** — todos con número ejecutado.
+16**, **68 en la 17**, **~60 en la 21** y **37 en la 24** (**37/37 confirmados**:
+10 corruptores, 19 serios, 8 menores; 0 refutados; [acta](fase24-revision.md)) — todos con número ejecutado.
 
 **Aquí hay que declarar la unidad, porque hay dos series y no son la misma.** La
 de arriba cuenta **hallazgos**; el proceso escrito en `CLAUDE.md` maneja otra que
