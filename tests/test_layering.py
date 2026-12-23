@@ -383,7 +383,7 @@ class TestLosSabotajesNoSonAPI:
 #: y el de materiales podrían haber empezado a importar `engine.render` para
 #: resolver texturas y nadie se habría enterado — y de hecho la tentación existía,
 #: porque `load_gltf_textures` **vive en `engine.render` justo por eso**.
-_L2_LIMPIOS = ("assets", "jobs", "native", "physics", "text")
+_L2_LIMPIOS = ("assets", "geometry", "jobs", "native", "physics", "text")
 
 
 def _check_l2_limpio(paquete: str) -> str:

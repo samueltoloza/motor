@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha:** 2026-08-26 · **Fases 0–22 cerradas** · **2.002 tests** con `--hardware`
+**Fecha:** 2026-12-23 · **Fases 0–24 cerradas** · **2.062 passed (+4 fallos de plataforma/deuda declarados)** con `--hardware`
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -33,7 +33,8 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | `engine.assets` | 12 | 4.301 | Identidad, cocinado, glTF **con grafo de nodos y materiales**, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
 | `engine.net` | 10 | 3.896 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
 | `engine.rhi` | 4 | 3.001 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
-| `engine.collision` | 7 | 2.604 | **Fase 20.** Malla de triángulos, rejilla, las tres consultas, raycast, resolución de movimiento, plataformas móviles |
+| `engine.collision` | 7 | 2.604 | **Fase 20/23.** Malla de triángulos, rejilla con **huella exacta SAT 2D**, consultas, raycast, cápsula cableada, rozamiento y pendiente |
+| `engine.geometry` | 7 | 2.500 | **Fase 24.** Sólidos inmutables, DSL declarativo `pipe`, auditoría/reparación topológica, simplificación coplanar y preview PNG sin GPU |
 | `engine.ecs` | 8 | 1.846 | Arquetipos columnar, queries duales, command buffers, prefabs y escenas |
 | `engine.light` | 4 | 1.142 | Luces, clustering Forward+, IBL difuso y especular |
 | `engine.anim` | 5 | 1.041 | Contactos, mezcla por peso, grafo con *stride warping*, root motion |
@@ -61,9 +62,9 @@ y `engine.camera`. Ni la Fase 21 ni la 22 añadieron paquete: creció `assets`,
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **36.981 líneas** · 128 ficheros |
+| **Motor** (`src/engine`, Python) | **41.283 líneas** · 135 ficheros |
 | **Nivel C** (`src/engine/native/*.c`) | **713 líneas** |
-| **Tests** | **43.001 líneas** · 94 ficheros · 1.894 tests |
+| **Tests** | **47.654 líneas** · 111 ficheros · 2.062 passed (+4 de plataforma/deuda) |
 | **Bancos** (`benchmarks/`) | **15.768 líneas** · 58 ficheros |
 | **Juegos** (`games/`) | **5.659 líneas** · 19 ficheros |
 | **Documentación** (`docs/`) | **30.446 líneas** · 106 ficheros |
@@ -608,6 +609,24 @@ sirve: a M=1 el impuesto de crear arrays de un elemento domina el trabajo real.
 | **Asset atado a su receta** | El `.glb` versionado es el que su cocinado produce | determinista: **el mismo sha256** en tres procesos; un vértice movido **1 cm** separa |
 | **Mutantes** (`u10`) | 17 corridos, 17 con el veredicto esperado | 12 mueren; de los 5 que sobreviven, **ninguno es un hueco** — 2 controles, 1 reescritura, 1 de coste, 1 equivalente medido |
 
+### Huella exacta, cápsula y rozamiento ([Fase 23, reencuadrada](fase23-informe.md))
+
+| Pieza | Qué se garantiza | El número |
+|---|---|---|
+| **Huella exacta** (83) | `TriangleGrid` inserta por rasterización conservadora SAT 2D | 24 agujas: **9.874 → 1.356 entradas (−86,3 %)**, **0** discrepancias en 4.000 consultas |
+| **Cápsula cableada** (84) | `ScalarDynamicWorld.step` usa la cápsula real de 1,8 m | hueco de 1,30 m: esfera llega a z=4,000, cápsula se frena en **z=1,500** |
+| **Rozamiento y pendiente** (85) | Se para en pendiente suave y no sube ladera empinada | pendiente 0,2° en 3 s: **0,0022 m** con μ=0,3 contra **0,2818 m** sin rozamiento (×128) |
+
+### Geometría sólida, topología y preview sin GPU ([Fase 24](fase24-informe.md))
+
+| Pieza | Qué se garantiza | El número |
+|---|---|---|
+| **Topología y reparación** (`G1`, `G2`) | Auditoría de cubo con normales duras, detección de defectos y reparación completa | 36 vértices → 8 soldados, χ=2, V=1,0; cubo invertido **12 caras vueltas** con `orient_outward=True` |
+| **Simplificación coplanar** (`G3`) | Reduce mallas coplanares preservando volumen y sin tapar huecos | cubo `n=8`: **768 → 12 tri** (22,17 ms, V=1,000000); parche con hueco intacto (**16 tri**) |
+| **Sólidos y `pipe`** (`G4`–`G6`) | 9 primitivas/casos estancos, reflexión segura, `slice_plane` con tapa, DSL sin `eval` | todas `is_watertight=True`, `winding_conflicts=0`; `pipe` determinista y acotado por `max_ops` |
+| **Preview PNG sin GPU** (`G7`) | Round-trip PNG bit a bit y cuadrícula 2×2 ortográfica con z-buffer | 4 cuadrantes distintos, *backface culling* verificado, malla vacía = 0 px de primer plano |
+| **Circuito `.glb` y mutantes** (`G8`) | `to_glb` → `import_scene`/`import_instances` + `CollisionMesh` + `validate_glb_topology` | **6/7** mutantes reales muertos (`M3` defensa redundante de área, `M8` control inocuo vivo) |
+
 ### Plataforma y contenido
 
 | Pieza | Qué se garantiza | El número |
@@ -873,6 +892,7 @@ exactamente lo que esta lista existe para impedir.
 | 63 | **`C14` no se puede arbitrar en esta máquina.** Salió `XPASS(strict)` una vez bajo la carga del CI completo; **cinco corridas aisladas después dan ROJO las cinco** —119 %, 126 %, 116 %, 109 %, 127 % del umbral— con la dispersión de la máquina entre **2,06 y 3,04** contra la frontera de 1,30. La distancia al umbral (9–27 %) cabe dentro de la dispersión: el instrumento no resuelve la pregunta. El `strict=True` hizo su trabajo — avisar en vez de pasar en silencio | Fase 22 |
 | 64 | **El desempate por distancia de `closest_contact` puede ser código muerto.** Entró para arreglar 72 discrepancias de apoyo y era cierto entonces; el arreglo posterior de `_pick_support` absorbió su trabajo. Medido: **0 diferencias en 16.813 contactos de 100.800 posiciones**, batería completa sin fallos, 484 cuerpos idénticos. **No se retira**: «no encontré un caso» no es «no existe ninguno», y el coste está cronometrado en ×1,00 | Fase 22 |
 | 65 | **Los 23 cuerpos de `U3` entre 2,5e-05 y 5,0e-05 m** de divergencia entre los dos caminos. Es ruido de `float32` acumulado y está dentro del régimen que la tolerancia declara, pero conviene que se sepa que existen: el peor de 2.025 es exactamente el listón | Fase 22 |
+| 66 | **`test_backbuffer.py::TestC21` (×2) difiere 1 LSB en verde**: `(137, 188, 225, 255)` contra `(137, 187, 225, 255)` en clear `0,5` lineal. El valor sRGB exacto es `187,516`, justo en la frontera de redondeo del driver/GPU. Observado al cerrar la Fase 24 (ajeno a `engine.geometry`) | Fase 24 |
 
 ---
 

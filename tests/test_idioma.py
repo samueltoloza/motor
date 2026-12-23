@@ -361,6 +361,15 @@ DEUDA: dict[str, list[str]] = {
         "tablas",
         "vistas",
     ],
+    "src/engine/geometry/preview.py": [
+        # Mismo precedente que `render/level.py`: es el campo `MeshAsset.indices`
+        # leído desde fuera; `indices` es además plural correcto en inglés.
+        "indices",
+    ],
+    "src/engine/geometry/validate.py": [
+        # Mismo precedente que `render/level.py`: es el campo `MeshAsset.indices`.
+        "indices",
+    ],
     "src/engine/render/level.py": [
         # Igual que en `instanced.py`: `indices` es plural de `index` **en
         # inglés** además de castellano, el detector no puede distinguirlos, y
