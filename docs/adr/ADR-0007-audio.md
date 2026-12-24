@@ -75,8 +75,8 @@ ve.
 El callback de PortAudio corre en un **hilo nativo** y, al llamar a Python,
 adquiere el GIL. Por tanto:
 
-- **La mezcla NO ocurre en el callback.** Ocurre en el hilo del frame, con
-  numpy, y deja el resultado en un **anillo de bloques preasignado**.
+- La mezcla ocurre en un productor único, con numpy, y deja el resultado
+  en un **anillo de bloques preasignado**. El callback sólo consume.
 - **El callback solo copia** un bloque del anillo a la salida: una asignación de
   `memoryview`, sin asignar memoria, sin tocar el GC y sin ramas de longitud
   variable. Es el mismo principio que el hot path de la RHI.
@@ -107,6 +107,13 @@ Consecuencias operativas:
   lista blanca **con esta medición repetida**, no por analogía.
 
 ### 4. Profundidad del anillo: 8 bloques (42,7 ms)
+
+> **Enmienda de la fase 25.** En el servidor, trece consumos por fotograma
+> agotan la reserva de ocho. La escena completa tiene un productor independiente
+> que comprueba el espacio cada medio plazo, mezcla sólo los bloques libres y
+> se detiene al cerrar. El hilo de dibujo publica el azimut. La lista de voces
+> se configura antes del arranque y el consumidor conserva su cadencia.
+> El retenedor atómico del GIL sigue siendo una limitación.
 
 > **Enmienda del 2026-08-07, traída por el slice.** Este apartado decía **4
 > bloques** y el razonamiento era del CONSUMIDOR. Estaba incompleto: lo que ata

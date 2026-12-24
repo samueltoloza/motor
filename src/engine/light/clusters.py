@@ -217,10 +217,9 @@ fn cluster_of(frag: vec4f) -> u32 {{
     let tile = cluster_params.shape.w;
     let tx = min(u32(frag.x) / tile, cluster_params.shape.x - 1u);
     let ty = min(u32(frag.y) / tile, cluster_params.shape.y - 1u);
-    // **`frag.w` es 1/w_clip, no w.** En el fragment, `@builtin(position)` llega
-    // ya dividido por w, y su componente w es el RECÍPROCO — no la profundidad
-    // de vista. Tomarlo como profundidad manda casi todos los píxeles al primer
-    // corte y el fragmento acaba iluminado por las luces de otro sitio.
+    // Contrato del llamante: frag.xy en píxeles y frag.w = 1/w_clip.
+    // InstancedMeshFeature construye esta última desde la profundidad
+    // interpolada para evitar diferencias entre adaptadores.
     //
     // El banco lo midió antes de que llegara a ninguna imagen: mismo número de
     // píxeles no negros (13.842 en los dos caminos) y media de 85,4 contra

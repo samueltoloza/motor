@@ -328,6 +328,7 @@ class ScalarCollider:
 
     __slots__ = (
         "_bounds",
+        "_cell_cache",
         "_cell_size",
         "_cells_x",
         "_cells_z",
@@ -363,6 +364,7 @@ class ScalarCollider:
         self._start = grid.start.tolist()
         self._counts = grid.counts.tolist()
         self._cells_x, self._cells_z = grid.shape
+        self._cell_cache = None
         self._cell_size = grid.cell_size
         self._min_x, self._min_z = grid.origin
 
@@ -413,20 +415,27 @@ class ScalarCollider:
         cz1 = 0 if cz1 < 0 else (self._cells_z - 1 if cz1 >= self._cells_z else cz1)
 
         vertical_reach = radius if y_reach is None else y_reach
-        out: list[int] = []
-        seen: set[int] = set()
-        for cz in range(cz0, cz1 + 1):
-            base = cz * self._cells_x
-            for cx in range(cx0, cx1 + 1):
-                cell = base + cx
-                lo = self._start[cell]
-                for t in self._order[lo : lo + self._counts[cell]]:
-                    if t in seen:
-                        continue
-                    if self._y_lo[t] - vertical_reach <= y <= self._y_hi[t] + vertical_reach:
-                        seen.add(t)
-                        out.append(t)
-        return out
+        # Los subpasos suelen recorrer las mismas celdas. Conservar sólo la
+        # última caja pequeña, en orden de primera visita para los empates.
+        # La altura y el alcance pueden cambiar incluso dentro de un subpaso.
+        key = (cx0, cx1, cz0, cz1)
+        cached = self._cell_cache
+        if cached is not None and cached[0] == key:
+            triangles = cached[1]
+        else:
+            unique = {}
+            for cz in range(cz0, cz1 + 1):
+                base = cz * self._cells_x
+                for cx in range(cx0, cx1 + 1):
+                    cell = base + cx
+                    lo = self._start[cell]
+                    for t in self._order[lo : lo + self._counts[cell]]:
+                        unique[t] = None
+            triangles = tuple(unique)
+            if len(triangles) <= 256:
+                self._cell_cache = (key, triangles)
+        low, high = self._y_lo, self._y_hi
+        return [t for t in triangles if low[t] - vertical_reach <= y <= high[t] + vertical_reach]
 
     def ray_distance(self, origin, direction, limit: float) -> float:
         """Primer impacto a dos caras de un rayo unitario, o infinito sin impacto.
@@ -596,6 +605,9 @@ class ScalarCollider:
         fuera = []
         reach2 = reach * reach
         for t in self._candidates(x, z, y, reach):
+            x0, z0, x1, z1 = self._bounds[t]
+            if not (x0 - reach <= x <= x1 + reach and z0 - reach <= z <= z1 + reach):
+                continue
             q = self._closest((x, y, z), t)
             dx, dy, dz = x - q[0], y - q[1], z - q[2]
             d2 = dx * dx + dy * dy + dz * dz

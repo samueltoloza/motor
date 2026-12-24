@@ -576,3 +576,127 @@ class TestLaImagenFinalEsObservable:
             f"solo {claros} píxeles claros en la franja del HUD: la imagen final "
             "no lleva el HUD, así que el tone mapping está leyendo otro target"
         )
+
+
+class TestProductorAudio:
+    @pytest.mark.parametrize("arranco", [True, False])
+    def test_fallo_de_arranque_no_deja_consumidor_y_permite_reintentar(self, monkeypatch, arranco):
+        import threading
+
+        from games.gargantua.completo import Slice, _ProductorAudio
+
+        from engine.audio import AudioRing, Mixer, NullDevice
+
+        escena = Slice.__new__(Slice)
+        escena.anillo = AudioRing()
+        escena.audio = NullDevice(escena.anillo)
+        escena.productor = _ProductorAudio(escena.anillo, Mixer(), 0.005)
+        iniciar = threading.Thread.start
+        abrir = NullDevice.start
+
+        def sin_hilo(hilo):
+            if hilo.name == "audio-null":
+                raise OSError("sin recursos")
+            iniciar(hilo)
+
+        def parcial(dispositivo):
+            abrir(dispositivo)
+            raise OSError("fallo parcial")
+
+        try:
+            with monkeypatch.context() as cambios:
+                if arranco:
+                    cambios.setattr(NullDevice, "start", parcial)
+                else:
+                    cambios.setattr(threading.Thread, "start", sin_hilo)
+                with pytest.raises(OSError):
+                    escena.arrancar_audio()
+            assert escena.productor.hilo is None
+            assert escena.audio._hilo is None
+            escena.arrancar_audio()
+            assert escena.productor.hilo.is_alive()
+            assert escena.audio._hilo.is_alive()
+        finally:
+            escena.cerrar()
+
+    def test_ceba_antes_del_dispositivo_y_cierra_si_este_falla(self):
+        from games.gargantua.completo import Slice, _ProductorAudio
+
+        from engine.audio import AudioRing, Mixer
+
+        class Fallo:
+            def start(self):
+                assert escena.anillo.pendientes == escena.anillo.profundidad
+                raise OSError("dispositivo ausente")
+
+            def stop(self):
+                pass
+
+        escena = Slice.__new__(Slice)
+        escena.audio = Fallo()
+        escena.anillo = AudioRing()
+        escena.productor = _ProductorAudio(escena.anillo, Mixer(), 60.0)
+        try:
+            with pytest.raises(OSError, match="ausente"):
+                escena.arrancar_audio()
+            assert escena.productor.hilo is None
+        finally:
+            escena.productor.cerrar()
+
+    def test_repone_sin_frames_y_sin_descartar_mezclas(self):
+        import time
+
+        from games.gargantua.completo import _ProductorAudio
+
+        from engine.audio import AudioRing, Mixer
+
+        class Contador(Mixer):
+            total = 0
+
+            def mezclar(self):
+                self.total += 1
+                return super().mezclar()
+
+        anillo, mezclador = AudioRing(), Contador()
+        productor = _ProductorAudio(anillo, mezclador, 0.005)
+        salida = np.empty((anillo.bloque, 2), np.float32)
+        productor.arrancar()
+        try:
+            with pytest.raises(RuntimeError, match="activo"):
+                productor.arrancar()
+            for _ in range(4):
+                for _ in range(anillo.profundidad):
+                    assert anillo.pop(salida)
+                limite = time.monotonic() + 5
+                while anillo.pendientes < anillo.profundidad and time.monotonic() < limite:
+                    productor.comprobar()
+                    time.sleep(0.001)
+                assert anillo.pendientes == anillo.profundidad
+        finally:
+            productor.cerrar()
+        assert mezclador.total == 5 * anillo.profundidad
+        productor.cerrar()
+
+    def test_el_error_del_productor_llega_al_cierre(self):
+        from games.gargantua.completo import _ProductorAudio
+
+        from engine.audio import AudioRing, Mixer
+
+        class Fallo:
+            def mezclar(self):
+                raise ValueError("fallo provocado")
+
+        anillo = AudioRing()
+        bloque = Mixer().mezclar()
+        for _ in range(anillo.profundidad):
+            assert anillo.push(bloque)
+        productor = _ProductorAudio(anillo, Fallo(), 0.005)
+        productor.arrancar()
+        try:
+            assert anillo.pop(np.empty_like(bloque))
+            productor.hilo.join(timeout=5)
+            with pytest.raises(RuntimeError, match="mezcla") as error:
+                productor.cerrar()
+            assert isinstance(error.value.__cause__, ValueError)
+        finally:
+            productor.cerrar()

@@ -1037,13 +1037,23 @@ def _dir12(t, x, y, z):
 class _ScalarSource:
     """Una fuente del mundo escalar: su malla en local y su rigida del frame."""
 
-    __slots__ = ("collider", "previous", "source_id", "transform")
+    __slots__ = ("collider", "inverse", "last_update", "previous", "source_id", "transform")
 
     def __init__(self, collider: ScalarCollider, source_id: int, transform) -> None:
         self.collider = collider
         self.source_id = source_id
-        self.transform = transform
-        self.previous = transform
+        self.transform = self.previous = tuple(map(float, transform))
+        self.inverse = _inv12(self.transform)
+        self.last_update = -1
+
+    def move(self, transform, step):
+        """Fija la inversa por pose y conserva el origen del transporte."""
+        inverse = _inv12(transform)
+        # Varias correcciones antes del paso comparten la misma pose inicial.
+        if self.last_update != step:
+            self.previous = self.transform
+            self.last_update = step
+        self.transform, self.inverse = transform, inverse
 
 
 class ScalarDynamicWorld:
@@ -1074,6 +1084,7 @@ class ScalarDynamicWorld:
     __slots__ = (
         "_dynamic",
         "_static",
+        "_step_index",
         "_support",
         "_support_contact",
         "_support_ny",
@@ -1088,6 +1099,7 @@ class ScalarDynamicWorld:
     ) -> None:
         self._static = None if static_grid is None else ScalarCollider(static_grid)
         self._dynamic: list[_ScalarSource] = []
+        self._step_index = 0
         self._support: list[int] | None = None
         self._support_contact: list[SupportContact | None] | None = None
         # Igual que en el vectorizado: resuelto en la llamada, no en la firma.
@@ -1112,8 +1124,18 @@ class ScalarDynamicWorld:
         la 4x4 de numpy a los doce floats ocurre aqui y no por cuerpo y frame."""
         for source in self._dynamic:
             if source.source_id == source_id:
-                source.previous = source.transform
-                source.transform = matrix if len(matrix) == 12 else _rigid12(matrix)
+                pose = tuple(map(float, matrix)) if len(matrix) == 12 else _rigid12(matrix)
+                source.move(pose, self._step_index)
+                return
+        raise KeyError(f"no hay ninguna fuente con identificador {source_id}")
+
+    def set_translation(self, source_id: int, x: float, y: float, z: float) -> None:
+        """Mueve el origen, conservando la rotación ya validada de la plataforma."""
+        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+            raise ValueError("la traslación de la plataforma debe ser finita")
+        for source in self._dynamic:
+            if source.source_id == source_id:
+                source.move((*source.transform[:9], float(x), float(y), float(z)), self._step_index)
                 return
         raise KeyError(f"no hay ninguna fuente con identificador {source_id}")
 
@@ -1164,7 +1186,7 @@ class ScalarDynamicWorld:
                 d2, tri, qx, qy, qz = found
                 best = (d2, STATIC_SOURCE, tri, qx, qy, qz, self._static)
         for source in self._dynamic:
-            inverse = _inv12(source.transform)
+            inverse = source.inverse
             lx, ly, lz = _point12(inverse, px, py, pz)
             found = source.collider.closest_contact(lx, ly, lz, radius)
             if found is None:
@@ -1202,7 +1224,7 @@ class ScalarDynamicWorld:
                 d2, tri, qx, qy, qz = found
                 best = (d2, STATIC_SOURCE, tri, qx, qy, qz, self._static)
         for source in self._dynamic:
-            inverse = _inv12(source.transform)
+            inverse = source.inverse
             lx, ly, lz = _point12(inverse, px, py, pz)
             found = source.collider.closest_contact_capsule(lx, ly, lz, radius, height)
             if found is None:
@@ -1403,7 +1425,7 @@ class ScalarDynamicWorld:
             normals = owner.triangle_normals
             local = None
         else:
-            inverse = _inv12(owner.transform)
+            inverse = owner.inverse
             lx, ly, lz = _point12(inverse, px, py, pz)
             crudos = owner.collider.contacts_within(lx, ly, lz, reach)
             normals = None
@@ -1503,6 +1525,7 @@ class ScalarDynamicWorld:
             # veces. Un sabotaje que separa por transportar doble no mide lo que
             # dice medir.
             self._consume()
+        self._step_index += 1
 
         resolved = 0
         for _ in range(k):

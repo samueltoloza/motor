@@ -1,6 +1,6 @@
 """Mezclador y anillo de bloques (L2) — subsistema 4 de la Fase 10.
 
-**La mezcla ocurre en el hilo del frame**, con numpy, y deja bloques en un
+La mezcla ocurre en un único productor, con numpy, y deja bloques en un
 anillo preasignado. El callback del dispositivo solo copia. Esa separación es la
 decisión central del ADR-0007 y sale de un número: un retenedor atómico del GIL
 —`zlib.decompress` de 48 MiB— saca del plazo el **46,5 %** de los bloques, y
@@ -26,7 +26,7 @@ FRECUENCIA = 48000
 #:
 #: El ADR-0007 fijó 4 razonando sobre el CONSUMIDOR: 21,3 ms contra un p99 de
 #: despertar de ~1,0 ms son 13× de margen. El razonamiento estaba incompleto. Lo
-#: que ata el anillo es el **PRODUCTOR**: el hilo del frame lo rellena una vez
+#: que ataba el anillo era el **PRODUCTOR** original: el hilo del frame lo rellenaba una vez
 #: por frame, así que la profundidad tiene que cubrir el **periodo del frame**
 #: (16,7 ms a 60 Hz), no el plazo del bloque (5,3 ms). Con 21,3 ms quedan 4,6 ms
 #: de holgura y cualquier frame largo —una lectura de textura, un pico de GC—

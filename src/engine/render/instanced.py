@@ -227,6 +227,7 @@ struct VSOut {{
     @location(1) world: vec3f,
     @location(2) @interpolate(flat) slot: u32,
     @location(3) normal: vec3f,
+    @location(4) @interpolate(perspective, center) clip_depth: f32,
 }}
 
 @vertex
@@ -236,6 +237,7 @@ fn vs(in: VSIn) -> VSOut {{
     let world = instance_world(in.pos, in.ipos, iquat, iscale);
     var out: VSOut;
     out.clip = cam.view_proj * vec4f(world, 1.0);
+    out.clip_depth = out.clip.w;
     out.uv = in.uv;
     // El sombreado se hace en el FRAGMENT desde que hay luces de punto: una
     // caída 1/d² evaluada por vértice e interpolada linealmente **no es** 1/d²,
@@ -259,12 +261,11 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
     // un material no puede depender de si la escena tiene PBR encendido.
     var base = material_base_color(in.slot, in.uv);
     let n = normalize(in.normal);
-    // `1/in.clip.w` y no `in.clip.w`: en el FRAGMENT, `@builtin(position).w` es
-    // el recíproco de la w de clip. Es la misma trampa que costó el subsistema
-    // 37, y aquí se pagaría igual de callada — la cascada elegida sería la del
-    // extremo opuesto del tronco, o sea sombra nítida a lo lejos y borrosa de
-    // cerca, que se lee como «el sesgo está mal» y no como una w invertida.
-    let view_z = 1.0 / in.clip.w;
+    // La w de posición del fragmento difiere entre los adaptadores medidos.
+    // Interpolar la w del vértice con perspectiva recupera la profundidad
+    // de la superficie. El contrato de cluster_of pide su recíproco.
+    let view_z = in.clip_depth;
+    let screen = vec4f(in.clip.xyz, 1.0 / view_z);
     // Las dos sombras se multiplican: la direccional y la de punto tapan la
     // misma luz directa. Sumarlas o quedarse con la menor daría una caja
     // cerrada iluminada por la sombra que NO la tapa.
@@ -308,9 +309,9 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
         // El bucle NO recorre «las luces»: recorre las que le tocan a este
         // fragmento. En modo directo la indirección es la identidad, así que
         // esto es el mismo bucle de la Fase 10 (criterio C3).
-        let cuenta = visible_light_count(in.clip);
+        let cuenta = visible_light_count(screen);
         for (var k: u32 = 0u; k < cuenta; k = k + 1u) {{
-            let i = visible_light_index(in.clip, k);
+            let i = visible_light_index(screen, k);
             let e = light_irradiance(i, in.world, n) * sombra_f;
             let l = light_direction_to(i, in.world);
             color = color + pbr_shade(n, v, l, e, base.rgb, metallic, roughness);
@@ -320,7 +321,7 @@ fn fs(in: VSOut) -> @location(0) vec4f {{
     // La sombra multiplica la luz DIRECTA, no el ambiente.
     // Sin PBR el IBL sigue entrando, y por el mismo sitio que el ambiente:
     // es ambiente medido en vez de ambiente declarado.
-    let shade = light_ambient() + ibl_diffuse(n) + sombra_f * lighting_direct(in.world, n, in.clip);
+    let shade = light_ambient() + ibl_diffuse(n) + sombra_f * lighting_direct(in.world, n, screen);
     return vec4f(base.rgb * shade, 1.0);
 }}
 """

@@ -85,12 +85,14 @@ class FollowCamera:
     """
 
     __slots__ = (
+        "_angles",
         "_close_frames",
         "_distance",
         "_focus",
         "_focus_height",
         "_frames",
         "_min_distance",
+        "_offset",
         "_shortened",
         "_shortened_frames",
         "_skin",
@@ -117,6 +119,7 @@ class FollowCamera:
                 "cuerpo mete la cámara dentro de él"
             )
         self._distance = float(distance)
+        self._angles = None
         self._focus_height = float(focus_height)
         self._tau = float(tau)
         self._min_distance = float(min_distance)
@@ -198,6 +201,7 @@ class FollowCamera:
         silencio. Ahora hay que escribir `grid=None` para desactivarlo, que es un
         acto deliberado y se ve en el diff.
         """
+        yaw, pitch = float(yaw), float(pitch)
         if not (math.isfinite(yaw) and math.isfinite(pitch)):
             raise ValueError(
                 f"yaw={yaw} pitch={pitch}: un no-finito no lanzaba, hacía que la "
@@ -215,12 +219,15 @@ class FollowCamera:
             alpha = 1.0 - math.exp(-dt / self._tau) if self._tau > 0.0 else 1.0
             self._focus += (goal - self._focus) * alpha
 
-        cp = math.cos(pitch)
-        offset = np.array(
-            [cp * math.sin(yaw), math.sin(pitch), cp * math.cos(yaw)], dtype=np.float64
-        )
-        norm = float(np.linalg.norm(offset))
-        offset = offset / norm if norm > 0.0 else np.array([0.0, 0.0, 1.0])
+        if self._angles != (yaw, pitch):
+            cp = math.cos(pitch)
+            offset = np.array(
+                [cp * math.sin(yaw), math.sin(pitch), cp * math.cos(yaw)], dtype=np.float64
+            )
+            norm = float(np.linalg.norm(offset))
+            self._offset = offset / norm if norm > 0.0 else np.array([0.0, 0.0, 1.0])
+            self._angles = (yaw, pitch)
+        offset = self._offset
 
         length = self._distance
         if isinstance(grid, ScalarCollider):

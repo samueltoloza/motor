@@ -48,15 +48,14 @@ _CRUDAS = [
     (
         "C04-audio-sin-cebar",
         "el anillo sin cebar antes de abrir el flujo",
-        "        while self.anillo.push(self.mezclador.mezclar()):\n"
-        "            pass\n        self.audio.start()",
-        "        self.audio.start()",
+        "        self.rellenar()\n        hilo = threading.Thread",
+        "        hilo = threading.Thread",
     ),
     (
         "C05-audio-sin-arrancar",
         "el dispositivo de audio que nunca se abre",
-        "        self.audio.start()",
-        "        pass",
+        "            self.audio.start()",
+        "            pass",
     ),
     (
         "C06-blit-encima-de-las-mallas",
@@ -66,7 +65,7 @@ _CRUDAS = [
     ),
     (
         "C07-sin-paso-de-audio",
-        "el frame que no alimenta el audio ni mueve el azimut",
+        "el frame que deja de mover el azimut",
         "        self.paso_audio(engine, ojo)\n",
         "",
     ),
@@ -148,11 +147,10 @@ _CRUDAS = [
         "        self.malla.set_camera(vista @ perspective(0.9, aspecto, 0.1, 400.0))",
     ),
     (
-        "C20-audio-un-bloque-por-frame",
-        "el productor que empuja un solo bloque por frame en vez de llenar",
-        "        while self.anillo.push(self.mezclador.mezclar()):\n"
-        "            pass\n\n    @staticmethod",
-        "        self.anillo.push(self.mezclador.mezclar())\n\n    @staticmethod",
+        "C20-audio-solo-cebado",
+        "el productor se detiene justo después del cebado",
+        "        self.productor.arrancar()\n",
+        "        self.productor.arrancar()\n        self.productor.cerrar()\n",
     ),
 ]
 

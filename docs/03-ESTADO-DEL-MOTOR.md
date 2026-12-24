@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-24 · **Fases 0–24 cerradas** · [Fase 25, Valle del Arco](fase25-informe.md) implementada en local con reservas de rendimiento y hardware. 1.851 pruebas aprobadas sin GPU. Publicación remota pendiente de autorización.
+**Fecha de revisión** 2026-12-24 · **Fases 0–24 cerradas** · [Fase 25, Valle del Arco](fase25-informe.md) en local. Cuatro fallos corregidos y 2.136 pruebas aprobadas con hardware en el servidor. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la autorización para publicar.
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -33,17 +33,17 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 
 | Paquete | Ficheros | Líneas | Qué es |
 |---|---|---|---|
-| `engine.render` | 23 | 8.984 | Features, pases, PBR, sombras y cascadas, post, raymarcher, partículas, skinning, transform, terreno, **nivel por submalla** |
+| `engine.render` | 23 | 8.985 | Features, pases, PBR, sombras y cascadas, post, raymarcher, partículas, skinning, transform, terreno, **nivel por submalla** |
 | `engine.assets` | 12 | 4.700 | Identidad, cocinado, glTF **con grafo de nodos y materiales**, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
 | `engine.net` | 10 | 3.896 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
 | `engine.rhi` | 4 | 3.001 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
-| `engine.collision` | 7 | 4.171 | Malla de triángulos, rejilla SAT 2D, consultas, rayos, cápsula y reglas por superficie |
+| `engine.collision` | 7 | 4.206 | Malla de triángulos, rejilla SAT 2D, consultas, rayos, cápsula y reglas por superficie |
 | `engine.geometry` | 8 | 3.964 | Sólidos, `pipe`, topología, simplificación, vista PNG, jerarquía, terrenos y cocinado de niveles |
 | `engine.ecs` | 8 | 1.846 | Arquetipos columnar, queries duales, command buffers, prefabs y escenas |
-| `engine.light` | 4 | 1.142 | Luces, clustering Forward+, IBL difuso y especular |
+| `engine.light` | 4 | 1.141 | Luces, clustering Forward+, IBL difuso y especular |
 | `engine.anim` | 5 | 1.041 | Contactos, mezcla por peso, grafo con *stride warping*, root motion |
 | `engine.physics` | 3 | 947 | Colisión de círculos, solver Jacobi, verificadores, velocidad/masa/gravedad |
-| `engine.audio` | 6 | 915 | Mezclador, panoramización, atenuación, **decodificador WAV** |
+| `engine.audio` | 6 | 918 | Mezclador, panoramización, atenuación, **decodificador WAV** |
 | `engine.platform` | 4 | 901 | Ventana, entrada, mando |
 | `engine.spatial` | 3 | 878 | Rejilla uniforme, raycast, consulta por radio |
 | `engine.serial` | 4 | 858 | Guardado, carga, checksum, scratch de módulo y su arena por-`World` |
@@ -56,7 +56,7 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | `engine.jobs` | 3 | 480 | Scheduler declarativo, ejecutores |
 | `engine.ai` | 3 | 361 | Utilidad y decisión vectorizada |
 | `engine.compute` | 2 | 289 | Kernels de compute |
-| `engine.camera` | 2 | 279 | Cámara de seguimiento con rayos vectorizados o escalares |
+| `engine.camera` | 2 | 286 | Cámara de seguimiento con rayos vectorizados o escalares |
 | `engine.ui` | 3 | 251 | Interfaz inmediata |
 
 **Dos paquetes nuevos en dos fases**, los dos de la [20](fase20-informe.md): `engine.collision`, que es
@@ -66,14 +66,14 @@ y `engine.camera`. Ni la Fase 21 ni la 22 añadieron paquete: creció `assets`,
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **42.916 líneas** · 136 ficheros |
+| **Motor** (`src/engine`, Python) | **42.961 líneas** · 136 ficheros |
 | **Nivel C** (`src/engine/native/*.c`) | **713 líneas** |
-| **Tests** | **48.550 líneas** · 112 ficheros |
-| **Bancos** (`benchmarks/`) | **16.252 líneas** · 60 ficheros Python |
-| **Juegos** (`games/`) | **6.321 líneas** · 21 ficheros |
+| **Tests** | **48.797 líneas** · 112 ficheros |
+| **Bancos** (`benchmarks/`) | **16.374 líneas** · 60 ficheros Python |
+| **Juegos** (`games/`) | **6.382 líneas** · 21 ficheros |
 
-En Python hay **64.802 líneas de pruebas y bancos frente a 49.237 de motor y
-juegos** (31,6 % más). Se cuentan todos los `.py` de esos cuatro directorios.
+En Python hay **65.171 líneas de pruebas y bancos frente a 49.343 de motor y
+juegos** (32,1 % más). Se cuentan todos los `.py` de esos cuatro directorios.
 
 La Fase 14 lo enseñó en un cociente extremo: 294 líneas de producción contra
 2.870 de instrumento, **9,8×**. Y aquí hay que declarar la unidad, porque la
@@ -634,7 +634,8 @@ sirve: a M=1 el impuesto de crear arrays de un elemento domina el trabajo real.
 | Escena dual | Cocinado y recarga con 120 piezas | 22.898 triángulos visuales y 2.498 físicos, incluyendo la balsa |
 | Recorrido sin GPU | Cruce del puente, hielo, barro, paso cubierto y balsa | 7/7 hitos en 585 pasos, 1,035 m de transporte |
 | Control negativo | Omitir la colisión del puente | Lo rechaza el inventario. Si se omite esa puerta, el personaje cae tras 1/7 |
-| Presupuesto | 2.925 pasos de producto | p99 global de 1,9412 ms, 0,7363 suelos. El tiempo absoluto varía por ronda |
+| Presupuesto | 2.925 pasos sin GPU | p99 global de 0,7453 ms, 0,3044 suelos. Mediana de p99 de 0,6580 ms en el servidor |
+| Regresiones | C5, C3 y alimentación del audio | Se recuperan las diferencias entre sombras sanas y rotas, la equivalencia de luces y el audio con dibujo |
 
 ### Plataforma y contenido
 
@@ -902,8 +903,8 @@ exactamente lo que esta lista existe para impedir.
 | 64 | **El desempate por distancia de `closest_contact` puede ser código muerto.** Entró para arreglar 72 discrepancias de apoyo y era cierto entonces; el arreglo posterior de `_pick_support` absorbió su trabajo. Medido: **0 diferencias en 16.813 contactos de 100.800 posiciones**, batería completa sin fallos, 484 cuerpos idénticos. **No se retira**: «no encontré un caso» no es «no existe ninguno», y el coste está cronometrado en ×1,00 | Fase 22 |
 | 65 | **Los 23 cuerpos de `U3` entre 2,5e-05 y 5,0e-05 m** de divergencia entre los dos caminos. Es ruido de `float32` acumulado y está dentro del régimen que la tolerancia declara, pero conviene que se sepa que existen: el peor de 2.025 es exactamente el listón | Fase 22 |
 | 66 | **Cerrada en F25.** En `test_backbuffer.py::TestC21` (×2) el canal verde de 0,5 lineal da 187,516 sRGB. Se admiten sólo 187 o 188 con los otros bytes exactos | Fase 24 |
-| 67 | **Cuatro casos con hardware** reproducidos también sobre `bf2cbef`. Dos de cascadas, uno de equivalencia de luces y uno de audio con dibujo. [Resultados y control](fase25-informe.md) | Observados en F25 |
-| 68 | **Presupuesto del valle**. El p99 por ronda cumple en suelos, pero la mediana de los cinco p99 es 1,9715 ms. Tampoco se acreditan 6 ms de Python total ni 60 FPS | Fase 25 |
+| 67 | **Corregida en F25**. Profundidad en cascadas y clústeres, productor de audio independiente del dibujo. [Resultados y control](fase25-informe.md) | Observados en F25 |
+| 68 | **Presupuesto del valle**. Mediana de p99 bajo 1,5 ms en el servidor, con variación entre sesiones. Falta la [medición en frío en PC](fase25-prueba-pc.md) para validar CPU y 60 FPS con GPU | Fase 25 |
 
 ---
 

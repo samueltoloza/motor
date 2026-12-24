@@ -1,8 +1,10 @@
 # Fase 25 · Valle del Arco
 
-**Implementada en local el 24 de diciembre de 2026.** V1–V5 verificados.
-V6 y V7 tienen reservas de rendimiento y hardware. El director ha reservado la
-publicación remota. [Diseño](design/fase25-v1.md) · [Panel](design/fase25-v1-panel.md)
+**Fase 25 local, 24 de diciembre de 2026.** V1–V5 verificados. Los cuatro
+casos de V7 pasan en el servidor. V6 queda bajo el límite de simulación
+en la mediana de las rondas. La validación en frío con GPU física se hace
+con la [prueba para el PC](fase25-prueba-pc.md). Publicación remota pendiente
+de autorización. [Diseño](design/fase25-v1.md) · [Panel](design/fase25-v1-panel.md)
 · [Enmiendas](design/fase25-v2.md) · [Decisión de arquitectura](adr/ADR-0008-niveles.md)
 · [Revisión adversarial](fase25-revision.md).
 
@@ -55,7 +57,73 @@ sin reemplazar el fichero versionado se puede añadir `--salida copia.glb`.
   pruebas de movimiento, salto y llegada al patio por la API de simulación.
   No se realizó una sesión de juego humano con teclado.
 
-## V6 · Coste y límites de medición
+## V6 · Revisión de rendimiento sobre 3b81ba6
+
+[Diseño y arbitraje del cierre](design/fase25-cierre.md). Se conservan la
+geometría, las superficies, el número de subpasos y los criterios de victoria.
+Se reutiliza la última caja de celdas por colisionador, con hasta 256 índices
+en orden de primera visita y filtrado vertical por consulta. También se
+descartan por caja los contactos lejanos, se calcula la inversa al cambiar
+de pose, la balsa actualiza sólo la traslación y la cámara conserva la dirección
+si no cambiaron sus ángulos. Las matrices de desplazamiento del dibujo
+reutilizan el mismo espacio.
+
+### Comparación pareada
+
+En un proceso de CPython 3.14.5 se cargaron los módulos anteriores desde
+`3b81ba6` y los revisados. Mismo nivel y dos partidas. Orden AB/BA alternado
+por paso e invertido al iniciar la vuelta siguiente. Suelo cada 60 pasos,
+sin GPU, estado térmico sin controlar. En los 585 pasos coincidieron los
+9.945 valores de posición, velocidad, ojo, foco, transporte, hitos, fuente,
+triángulo y tipo de superficie. Siete hitos y 1,035181593 m transportados.
+
+| Ronda | p99 base (ms) | p99 revisado (ms) | Revisado / base |
+| --- | ---: | ---: | ---: |
+| 1 | 1,1817 | 0,7136 | 0,6039 |
+| 2 | 1,1174 | 0,7099 | 0,6353 |
+| 3 | 1,1513 | 0,7133 | 0,6196 |
+| 4 | 1,1378 | 0,7032 | 0,6180 |
+| 5 | 1,4190 | 0,8426 | 0,5938 |
+| 6 | 1,1017 | 0,7015 | 0,6367 |
+| 7 | 1,1273 | 0,7089 | 0,6288 |
+| 8 | 1,1084 | 0,6990 | 0,6306 |
+| 9 | 1,0389 | 0,6637 | 0,6388 |
+
+Medianas del p99 de **1,1273 a 0,7089 ms** (−37,1 % en esta comparación).
+Global p50 de 0,7102 a 0,4180 ms, p99 de 1,1361 a 0,7131 ms por 5.265
+pasos por versión. Suelo p50 2,3804 ms y dispersión p90/p10 de 1,198.
+La base también cumplió en esta sesión. Su variación entre sesiones explica
+por qué la comparación se hizo dentro del mismo proceso.
+
+### Recorrido final sin GPU
+
+`python -m benchmarks.fase25_valle --headless --perfil`, sin control térmico.
+Un calentamiento, cinco vueltas, 2.925 pasos. P99 en ms por vuelta de
+0,6580 / 0,7745 / 0,6001 / 0,6270 / 1,4407. Divididos por el suelo de su
+vuelta, 0,2736 / 0,3293 / 0,2332 / 0,2664 / 0,5795. **Mediana 0,6580 ms**
+frente a 1,5 ms. Global p50 0,3538 ms y p99 0,7453 ms. Suelo 2,4479 ms,
+dispersión 1,109. El máximo/mínimo de p99 en suelos fue 2,485. La última
+vuelta muestra por qué se requiere repetir en frío para certificar valores
+absolutos. En el perfil aparte, 7.605 consultas acumularon 0,056 s,
+física 0,278 s y cámara 0,055 s. El perfil incluye instrumentación.
+
+En ventana se identificó Microsoft Basic Render Driver, D3D12, tipo CPU,
+1280×720. Una comprobación directa del primer fotograma registró 16 dibujos
+y 16 instancias (12 del valle, 1 de la balsa y 3 del personaje). El banco
+rechazó este adaptador al exigir GPU física. Queda pendiente la
+[medición del PC](fase25-prueba-pc.md) de 6 ms de CPU total, 1,5 ms de
+render y 60 FPS. El banco publica tiempos de pared y una estimación de CPU
+basada en las esperas de la RHI. No se usó el reloj grueso de hilo para
+decidir los presupuestos y no se introdujeron puertas absolutas en pytest.
+
+Tras el CI se ejecutó también el verificador de PC en el servidor. Generó
+los dos JSON y se detuvo antes de cronometrar el adaptador de software.
+En esa sesión sin control térmico la simulación dio p99 de 1,1734 / 1,4723 /
+0,8254 / 1,9320 / 2,2624 ms (0,4336 / 0,6007 / 0,3119 / 0,7752 / 0,8390
+suelos). Mediana de 1,4723 ms, dos vueltas superiores al objetivo y
+dispersión del suelo de 1,524. Se conserva como diagnóstico de variabilidad.
+
+### Registro inicial de V6, antes de la revisión
 
 CPython 3.14.5, NumPy 2.5.1, Windows. Se corrigieron las rutas de instalación
 de la copia local de `.venv` que aún apuntaban a otra máquina. Estado térmico
@@ -94,7 +162,46 @@ El recorrido demuestra funcionamiento. **No se acreditan 60 FPS ni el
 presupuesto de Python total de 6 ms**. Hace falta medir en un equipo con
 aceleración gráfica representativa.
 
-## V7 · Integración y deuda
+## V7 · Resolución de los cuatro fallos
+
+En este backend, interpretar la componente w de la posición del fragmento
+como profundidad recíproca seleccionaba siempre la primera cascada en las
+ocho filas medidas. El vértice ahora envía su propia w, interpolada en
+perspectiva. La sombra usa esa profundidad y el agrupamiento recibe su
+recíproco en los dos modos de iluminación. El audio de la escena mantiene
+un productor independiente con ocho huecos y parada explícita, conforme a
+la [enmienda de audio](adr/ADR-0007-audio.md).
+
+| Caso | Control tras la corrección | Resultado |
+| --- | --- | --- |
+| C5, sabotaje | Sano 0,241 niveles, caja fija sin mezcla 18,731 | Se detecta la costura por encima de 2 |
+| C5, banda | 18,731 sin banda frente a 3,212 con banda | Reducción de 5,8× |
+| C3, clústeres | 20.056 componentes RGB diferentes pasan a 0 en la comparación de diagnóstico | Clásico y PBR pasan el límite original de 1 nivel |
+| Audio con dibujo | De 363/804 bloques vacíos a 2/835 en la prueba aislada | 0,2395 % frente al límite de 15 % |
+
+La prueba de audio usa `NullDevice` con reloj real. Mide entrega y posición,
+sin certificar el controlador de sonido físico del PC. Los controles sobre
+errores de arranque, mutaciones y adaptadores figuran en la
+[revisión adversarial](fase25-revision.md).
+
+### CI local tras las correcciones
+
+`scripts/check.ps1 -Hardware` terminó con código 0. Ruff y formato de
+337 archivos pasaron, **2.136 pruebas aprobadas, una omitida, cuatro
+fallos esperados y cero fallos inesperados** en 1.092,23 s. Pasó el
+smoke del ECS. La omisión es la lectura directa del atlas de profundidad.
+Los cuatro `xfail` ya existentes corresponden al coste de agrupamiento
+de luces, dos presupuestos de red y el muestreo de terreno C14. Son
+distintos de las cuatro regresiones resueltas. C14 dio 0,6742 suelos
+contra 0,506 y dispersión 1,622. Se mantuvieron sus marcas y límites.
+
+El smoke opcional sin GIL sigue sin poder ejecutarse. El entorno
+`.venv-t` apunta a CPython 3.14.3 de otra máquina. Se conserva la
+advertencia y el script devuelve explícitamente 0 después de superar
+las comprobaciones obligatorias, conforme al ADR-0001. La publicación
+en GitHub queda reservada al director.
+
+### Registro inicial de V7, antes de la revisión
 
 Los controles anteriores a los cambios reprodujeron únicamente los dos
 fallos de C21 en el canal verde. El audio tuvo 0/226 bloques sin alimentar
@@ -111,7 +218,7 @@ casos, con el mismo intérprete y la misma biblioteca nativa. **Los cinco
 fallaron también en la fase 24**. El fallo esperado de C14 se mantuvo en la
 corrida completa (0,6174 suelos, dispersión 1,225).
 
-| Caso | Fase 25 | Control sobre fase 24 | Resultado |
+| Caso | Fase 25 inicial | Control sobre fase 24 | Estado en 3b81ba6 |
 | --- | --- | --- | --- |
 | C5, sabotaje de sombras | 0,076 niveles frente al mínimo de 2 | 0,076 | Abierto |
 | C5, mezcla de cascadas | 0,076 niveles con y sin banda | 0,076 en ambos casos | Abierto |
@@ -136,9 +243,10 @@ apunta al intérprete 3.14.3 de otro equipo. El script imprimió su mensaje de
 éxito pero el envoltorio que leyó `$LASTEXITCODE` conservó el 103 de esa
 última comprobación opcional. La prueba sin GIL queda sin verificar.
 
-El commit conserva la implementación y la evidencia. Para certificar el
-cierre completo quedan los presupuestos de V6 y los cuatro casos de V7.
-La publicación requiere una indicación posterior del director.
+El registro anterior corresponde a `3b81ba6`. Las correcciones y nuevas
+medidas se detallan al comienzo de V6 y V7.
+
+## Alcance que se mantiene
 
 La expansión de grupos duplica mallas en el GLB. El soporte de móviles se
 limita a traslación y la cámara consulta los estáticos. Las alturas de las

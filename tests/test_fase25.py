@@ -149,6 +149,123 @@ def _cuadrado():
     return np.array([[-2, 0, -2], [-2, 0, 2], [2, 0, 2], [2, 0, -2]], np.float32)
 
 
+def test_v6_la_cache_de_celdas_conserva_orden_y_recalcula_altura():
+    puntos = np.vstack((_cuadrado(), _cuadrado() + np.array([0, 3, 0])))
+    malla = CollisionMesh(puntos, [[0, 1, 2], [0, 2, 3], [4, 5, 6]])
+    colision = ScalarCollider(TriangleGrid(malla, cell_size=1.0))
+    assert colision._candidates(0, 0, 0, 0.5) == [0, 1]
+    assert colision._candidates(0, 0, 3, 0.5) == [2]
+    assert colision._candidates(0, 0, 3, 0.5, y_reach=3) == [0, 1, 2]
+    assert colision._candidates(0, 0, 5, 0.5) == []
+
+
+def test_v6_el_banco_distingue_esperas_de_trabajo():
+    from benchmarks.fase25_valle import resumen_ventana
+
+    # Adquirir, enviar y presentar llevan 1, 2 y 3 ms en el caso típico.
+    medidas = [(9, 1, 1, 2, 3)] * 3 + [(29, 1, 1, 22, 3)]
+    resumen = resumen_ventana(medidas)
+    assert resumen["cpu_estimada_p99_ms"] == 5
+    assert resumen["render_estimado_p99_ms"] == 4
+    assert resumen["pared_p99_ms"] == pytest.approx(28.4)
+    assert resumen["fps_medios"] == pytest.approx(1000 / 14)
+    with pytest.raises(ValueError, match="incoherentes"):
+        resumen_ventana([(2, 0.5, 1, 1, 1)])
+
+
+def test_v6_el_banco_rechaza_el_adaptador_remoto_y_los_frames_vacios(monkeypatch, nivel):
+    from types import SimpleNamespace
+
+    from benchmarks import fase25_valle as banco
+
+    adaptador = SimpleNamespace(
+        name="Microsoft Remote Display Adapter", adapter_type="IntegratedGPU", backend="D3D12"
+    )
+    assert not banco.gpu_fisica(adaptador)
+    adaptador.name = "Intel Graphics"
+    assert banco.gpu_fisica(adaptador)
+    adaptador.adapter_type = "CPU"
+    assert not banco.gpu_fisica(adaptador)
+    pintor = SimpleNamespace(
+        gfx=SimpleNamespace(adapter=adaptador),
+        ventana=SimpleNamespace(framebuffer_size=(1280, 720)),
+        feature=SimpleNamespace(submesh_count=12),
+        moviles=[SimpleNamespace(submesh_count=1), SimpleNamespace(submesh_count=3)],
+        frame=lambda *_: True,
+        ultimo_frame=SimpleNamespace(draws=0, instances=0),
+        cerrar=lambda: None,
+    )
+    monkeypatch.setattr(banco, "pintor_valle", lambda *_, **__: pintor)
+    assert not banco.ventana(nivel, 1, exigir_gpu=True)["rondas"]
+    with pytest.raises(RuntimeError, match="dibujo"):
+        banco.ventana(nivel, 1)
+
+
+def test_v6_trasladar_conserva_rotacion_e_inversa():
+    malla = CollisionMesh(_cuadrado(), [[0, 1, 2]])
+    rejilla = TriangleGrid(malla, cell_size=1.0)
+    mundo = ScalarDynamicWorld()
+    pose = [0, 0, 1, 0, 1, 0, -1, 0, 0, 0, 0, 0]
+    mundo.add(rejilla, 1, pose)
+    pose[0] = 7
+    mundo.set_translation(1, 10, 0, 0)
+    with pytest.raises(ValueError):
+        mundo.set_translation(1, np.inf, 0, 0)
+    with pytest.raises(KeyError):
+        mundo.set_translation(2, 1, 0, 0)
+    assert mundo.source_origin(1) == (10, 0, 0)
+    # El triángulo local z >= x pasa a x + z >= 10 tras el giro y la traslación.
+    mundo.step([(11, 0.5, 1), (9, 0.5, -1)], [(0, 0, 0)] * 2, dt=DT, gravity=-18)
+    dentro, fuera = mundo.support_contacts
+    assert dentro is not None and dentro.source == 1 and fuera is None
+
+
+def test_v6_la_camara_invalida_el_brazo_al_girar():
+    camara = FollowCamera()
+    for yaw, pitch in [(0, 0), (1, 0), (1, 0.5), (1, 0.5), (0, 0)]:
+        camara.update((0, 0, 0), yaw, pitch, dt=DT, grid=None)
+        referencia = FollowCamera()
+        referencia.update((0, 0, 0), yaw, pitch, dt=DT, grid=None)
+        np.testing.assert_array_equal(camara.eye, referencia.eye)
+        np.testing.assert_array_equal(camara.forward, referencia.forward)
+        camara.forward[:] = 0
+
+
+def test_v6_la_clave_de_camara_no_referencia_el_angulo_mutable():
+    camara = FollowCamera()
+    yaw = np.array(0.0)
+    camara.update((0, 0, 0), yaw, 0, dt=DT, grid=None)
+    yaw[...] = math.pi / 2
+    camara.update((0, 0, 0), yaw, 0, dt=DT, grid=None)
+    assert camara.forward == pytest.approx((-1, 0, 0))
+
+
+@pytest.mark.parametrize("al_agregar", [True, False])
+def test_v6_el_mundo_toma_una_copia_de_la_pose(al_agregar):
+    rejilla = TriangleGrid(CollisionMesh(_cuadrado(), [[0, 1, 2], [0, 2, 3]]), cell_size=1)
+    mundo = ScalarDynamicWorld()
+    tx = np.array(0.0)
+    pose = [1, 0, 0, 0, 1, 0, 0, 0, 1, tx, 0, 0]
+    mundo.add(rejilla, 1, pose if al_agregar else None)
+    if not al_agregar:
+        mundo.set_transform(1, pose)
+    tx[...] = 10
+    assert mundo.source_origin(1) == (0, 0, 0)
+
+
+def test_v6_el_transporte_parte_del_ultimo_paso_consumido():
+    rejilla = TriangleGrid(CollisionMesh(_cuadrado(), [[0, 1, 2], [0, 2, 3]]), cell_size=1)
+    mundo = ScalarDynamicWorld()
+    mundo.add(rejilla, 1)
+    p, v = mundo.step([(0, 0.5, 0)], [(0, 0, 0)], dt=DT)
+    mundo.set_translation(1, 1, 0, 0)
+    mundo.set_translation(1, 2, 0, 0)
+    p, v = mundo.step(p, v, dt=DT)
+    assert p[0][0] == pytest.approx(2.0)
+    p, _ = mundo.step(p, v, dt=DT)
+    assert p[0][0] == pytest.approx(2.0)
+
+
 @pytest.mark.parametrize("movil", [True, False])
 @pytest.mark.parametrize("escalar", [True, False])
 def test_v3_una_cara_descartada_y_dos_empatadas(movil, escalar):

@@ -20,8 +20,9 @@ Cruza el puente, pasa bajo el arco y sube a la balsa dorada. Deja que te transpo
 | Validar la ruta sin ventana | `python -m games.plataformas.jugar_valle` |
 | Regenerar el GLB versionado y su vista de inspección | `python -m games.plataformas.valle --png valle.png` |
 | Probar una recocción sin reemplazar el GLB del juego | `python -m games.plataformas.valle --salida copia.glb` |
-| Medir la simulación y perfilar la ruta | `python benchmarks/fase25_valle.py` |
-| Medir por separado el bucle con dibujo | `python benchmarks/fase25_valle.py --ventana` |
+| Medir la simulación y perfilar la ruta | `python -m benchmarks.fase25_valle --headless --perfil` |
+| Medir el bucle con dibujo en GPU física | `python -m benchmarks.fase25_valle --ventana --exigir-gpu` |
+| [Comprobar la fase en un PC con GPU](docs/fase25-prueba-pc.md) | `.\scripts\verificar_fase25.ps1 -EnFrio` |
 
 ### Otros ejemplos
 

@@ -335,7 +335,7 @@ class TestC3:
     orden. Cualquier diferencia sería un fallo del reparto, no redondeo.
     """
 
-    def _fotograma(self, clusters):
+    def _fotograma(self, clusters, *, pbr=False):
         import math as _m
 
         from engine.core import EngineConfig, GcPolicy, RunMode
@@ -403,6 +403,10 @@ class TestC3:
             vista = look_at(ojo, np.zeros(3, np.float32), np.array([0, 1, 0], np.float32))
             proy = perspective(_m.radians(60.0), ANCHO / ALTO, NEAR, FAR)
             escena.set_camera(vista @ proy, eye=ojo, view=vista)
+            if pbr:
+                from engine.render.pbr import PbrParams
+
+                escena.enable_pbr(PbrParams(), eye=ojo)
 
             def poblar(world: World) -> None:
                 rejilla = np.stack(
@@ -445,13 +449,14 @@ class TestC3:
             engine.close()
         return imagen, descartadas
 
-    def test_el_clustering_da_el_mismo_pixel_que_el_forward(self) -> None:
+    @pytest.mark.parametrize("pbr", [False, True])
+    def test_el_clustering_da_el_mismo_pixel_que_el_forward(self, pbr) -> None:
         """C3, con las 16 luces que el camino viejo podía expresar."""
         grid = ClusterGrid.from_perspective(
             width=ANCHO, height=ALTO, fov_y=math.radians(60.0), near=NEAR, far=FAR
         )
-        directo, _ = self._fotograma(None)
-        clustered, descartadas = self._fotograma(grid)
+        directo, _ = self._fotograma(None, pbr=pbr)
+        clustered, descartadas = self._fotograma(grid, pbr=pbr)
 
         assert descartadas == 0, f"{descartadas} luces descartadas: el tramo se quedó corto"
         assert directo.shape == clustered.shape
@@ -460,6 +465,7 @@ class TestC3:
         # vuelta y un 250 se lee como 6.
         a = directo[:, :, :3].astype(np.int16)
         b = clustered[:, :, :3].astype(np.int16)
+        assert np.count_nonzero(a.max(axis=2) > 25) > ANCHO * ALTO * 0.02
         peor = int(np.abs(a - b).max())
         distintos = int((np.abs(a - b) > 1).sum())
         assert peor <= 1, f"peor diferencia {peor} niveles de 255 ({distintos} componentes > 1)"

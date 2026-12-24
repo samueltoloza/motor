@@ -87,7 +87,7 @@ class Partida:
     def paso(self, lateral=0.0, avance=1.0, salto=False):
         self.pasos += 1
         x, y, z = self.origen
-        self.mundo.set_transform(1, rigid(None, (x + 0.95 * math.sin(self.pasos * DT * 1.8), y, z)))
+        self.mundo.set_translation(1, x + 0.95 * math.sin(self.pasos * DT * 1.8), y, z)
         vx, vy, vz = self.vel
         if self.apoyo is None or self.apoyo.walkable:
             magnitud = max(1.0, math.hypot(lateral, avance))
@@ -148,7 +148,7 @@ def recorrido(nivel, *, observar=None, limite=1200):
     return partida
 
 
-def pintor_valle(nivel):
+def pintor_valle(nivel, *, vsync=True):
     from games.plataformas.__main__ import _Pintor
 
     personaje = Solid.merge(
@@ -162,6 +162,7 @@ def pintor_valle(nivel):
         b"",
         nivel.materials,
         extras=(nivel.movers[0].visual, personaje.to_mesh_asset()),
+        vsync=vsync,
     )
 
 

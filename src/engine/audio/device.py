@@ -80,14 +80,15 @@ class NullDevice(AudioDevice):
         if self._hilo is not None:
             raise RuntimeError("el dispositivo ya está sonando")
         self._parar.clear()
-        self._hilo = threading.Thread(target=self._bucle, name="audio-null", daemon=True)
-        self._hilo.start()
+        hilo = threading.Thread(target=self._bucle, name="audio-null", daemon=True)
+        hilo.start()
+        self._hilo = hilo
 
     def stop(self) -> None:
         if self._hilo is None:
             return
         self._parar.set()
-        self._hilo.join(timeout=2.0)
+        self._hilo.join()
         self._hilo = None
 
     def _bucle(self) -> None:
@@ -95,10 +96,9 @@ class NullDevice(AudioDevice):
         siguiente = time.perf_counter() + plazo
         while not self._parar.is_set():
             ahora = time.perf_counter()
-            if siguiente > ahora:
-                # `sleep` y no espera activa: quemar un núcleo para llegar a
-                # tiempo falsearía el número que este brazo existe para medir.
-                time.sleep(siguiente - ahora)
+            # Espera interrumpible para no dejar un consumidor tras el cierre.
+            if siguiente > ahora and self._parar.wait(siguiente - ahora):
+                break
             self._retrasos.append((time.perf_counter() - siguiente) * 1e3)
             # La ruta del callback real, entera: una copia y dos enteros.
             self._anillo.pop(self._tmp)
@@ -151,9 +151,12 @@ class SounddeviceDevice(AudioDevice):
 
     def stop(self) -> None:
         if self._flujo is not None:
-            self._flujo.stop()
-            self._flujo.close()
+            flujo = self._flujo
             self._flujo = None
+            try:
+                flujo.stop()
+            finally:
+                flujo.close()
 
 
 __all__ = ["BLOQUE", "AudioDevice", "NullDevice", "SounddeviceDevice"]

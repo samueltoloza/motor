@@ -24,6 +24,8 @@ Este fichero es **escena y composición**: sigue sin tener una línea de WGSL, d
 creación de pipeline ni de apertura de pase, que es lo que mide el criterio C9.
 """
 
+import threading
+
 import numpy as np
 
 from engine.assets import COOKED_RGBA8, TextureAsset, generate_mips
@@ -136,6 +138,56 @@ def orbitar(world: World, dt: float) -> None:
         pos.xyz[:, 2] = d[:, 0] * np.sin(d[:, 2])
 
 
+class _ProductorAudio:
+    """Un único escritor del anillo. La voz lee el azimut una vez por bloque.
+
+    El dibujo puede tardar más que la reserva completa de audio. El productor
+    despierta a medio plazo y repone sólo los huecos que observó. El mezclador
+    y su vista de salida pertenecen a este hilo mientras esté activo.
+    """
+
+    def __init__(self, anillo, mezclador, plazo):
+        self.anillo = anillo
+        self.mezclador = mezclador
+        self.intervalo = plazo / 2
+        self.parar = threading.Event()
+        self.hilo = None
+        self.error = None
+
+    def rellenar(self):
+        for _ in range(self.anillo.profundidad - self.anillo.pendientes):
+            if not self.anillo.push(self.mezclador.mezclar()):
+                raise RuntimeError("otro productor escribió en el anillo de audio")
+
+    def producir(self):
+        try:
+            while not self.parar.wait(self.intervalo):
+                self.rellenar()
+        except Exception as error:
+            self.error = error
+
+    def comprobar(self):
+        if self.error is not None:
+            raise RuntimeError("falló la mezcla de audio") from self.error
+
+    def arrancar(self):
+        if self.hilo is not None:
+            raise RuntimeError("el productor de audio ya está activo")
+        self.error = None
+        self.parar.clear()
+        self.rellenar()
+        hilo = threading.Thread(target=self.producir, name="audio-mezcla", daemon=True)
+        hilo.start()
+        self.hilo = hilo
+
+    def cerrar(self):
+        if self.hilo is not None:
+            self.parar.set()
+            self.hilo.join()
+            self.hilo = None
+            self.comprobar()
+
+
 class Slice:
     """La escena completa. Compone; no dibuja y no calcula física de render."""
 
@@ -149,6 +201,7 @@ class Slice:
         "mezclador",
         "particulas",
         "picking",
+        "productor",
         "raymarch",
         "seleccion",
         "skin",
@@ -265,6 +318,7 @@ class Slice:
         self.mezclador = Mixer()
         self.voz = self.mezclador.add(Voice(tono(220.0, 2048), azimut=0.0, ganancia=0.25))
         self.audio = NullDevice(self.anillo)
+        self.productor = _ProductorAudio(self.anillo, self.mezclador, self.audio.plazo_s)
 
         # El orden de REGISTRO ya no decide la etapa —eso lo hace el subsistema
         # 0—, pero sí el orden **dentro** de ella: el blit pinta el fondo y las
@@ -380,11 +434,8 @@ class Slice:
                 azimut = float(
                     np.degrees(np.arcsin(np.clip(float(np.dot(relativo, right)), -1.0, 1.0)))
                 )
+        self.productor.comprobar()
         self.voz.azimut = azimut
-        # Se alimenta hasta llenar: si el consumidor va por detrás, `push`
-        # devuelve False y el productor no adelanta trabajo que no cabe.
-        while self.anillo.push(self.mezclador.mezclar()):
-            pass
 
     @staticmethod
     def posicion_de(world: World, entidad: int):
@@ -462,12 +513,18 @@ class Slice:
         productor todavía sin existir. Medido: el slice publicaba un 7,77 % de
         bloques perdidos que **eran el arranque**, no el frame loop.
         """
-        while self.anillo.push(self.mezclador.mezclar()):
-            pass
-        self.audio.start()
+        self.productor.arrancar()
+        try:
+            self.audio.start()
+        except BaseException:
+            self.cerrar()
+            raise
 
     def cerrar(self) -> None:
-        self.audio.stop()
+        try:
+            self.audio.stop()
+        finally:
+            self.productor.cerrar()
 
 
 def _armar_skinning(gfx):

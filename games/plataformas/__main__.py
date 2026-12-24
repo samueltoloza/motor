@@ -259,7 +259,7 @@ class _Pintor:
     vista de `follow_view_proj`, que es el 73.
     """
 
-    def __init__(self, malla, gltf: dict, binario, materiales, *, extras=()) -> None:
+    def __init__(self, malla, gltf: dict, binario, materiales, *, extras=(), vsync=True) -> None:
         #: La malla que le dieron. Se guarda para que `R5` pueda comprobar que
         #: es **el mismo objeto** que usa la colision, y no una copia igual.
         self.malla = malla
@@ -279,6 +279,7 @@ class _Pintor:
                 width=1280,
                 height=720,
                 resizable=not extras,
+                vsync=vsync,
             )
         )
         self.ventana.__enter__()
@@ -310,12 +311,15 @@ class _Pintor:
         )
         self._tam = (ancho, alto)
         self.frames_dibujados = 0
+        self.ultimo_frame = None
+        self._traslacion = np.eye(4, dtype=np.float32)
 
     def frame(self, camara, posiciones=(), *, capturar=False) -> bool:
         """Un frame. Devuelve `False` si la ventana se cerro."""
         from engine.render import follow_view_proj
         from engine.rhi import ColorAttachment, DepthAttachment
 
+        self.ultimo_frame = None
         self.ventana.poll_events()
         if self.ventana.should_close:
             return False
@@ -324,9 +328,8 @@ class _Pintor:
         self.feature.set_camera(vp)
         for pieza, origen in zip(self.moviles, posiciones, strict=True):
             # Vectores fila. La normal no cambia con una traslación.
-            matriz = np.eye(4, dtype=np.float32)
-            matriz[3, :3] = origen
-            pieza.set_camera(matriz @ vp)
+            self._traslacion[3, :3] = origen
+            pieza.set_camera(self._traslacion @ vp)
         # La tabla la sincroniza `LevelFeature.extract`, dentro del frame. Aqui
         # se llamaba a mano, y eso tapaba que la feature NO lo hacia: el nivel
         # salia negro y los bancos pasaban porque el banco hacia el montaje.
@@ -354,7 +357,7 @@ class _Pintor:
         rp.end()
         if capturar:
             frame.request_backbuffer_read(width=ancho, height=alto)
-        frame.finish()
+        self.ultimo_frame = frame.finish()
         if capturar:
             self.captura = np.frombuffer(frame.backbuffer_pixels, dtype=np.uint8).reshape(
                 alto, ancho, 4

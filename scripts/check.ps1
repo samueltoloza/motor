@@ -43,3 +43,5 @@ if (Test-Path .venv-t) {
 }
 
 Write-Host "CI local: todo verde" -ForegroundColor Green
+# El código del smoke informativo no debe propagarse al invocador.
+exit 0
