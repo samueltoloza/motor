@@ -32,6 +32,25 @@ o una pausa nunca se contabilizan como demora por exceso del límite. El
 contador de descartes por sobrecarga se mantiene durante la sesión, incluidos
 los reinicios.
 
+## Enmienda del bloque 99 · Cambios de ventana
+
+El cierre de ventana y Escape conservan prioridad. En una partida manual,
+perder el foco o minimizar suspende la simulación antes de procesar un
+reinicio o una caída. La entrada publica los dos estados iniciales y
+conserva el aviso de interrupción hasta la lectura siguiente, incluso si
+se recupera el foco durante el mismo sondeo. El valle reserva los flancos
+de Escape, P y las direcciones ante saturación. Los demás usuarios de
+`Input` conservan el cupo normal si no piden teclas prioritarias.
+
+Mientras la ventana esté inactiva se siguen leyendo eventos cada 50 ms,
+sin dibujar. Cuando vuelve a estar activa y restaurada se dibuja en
+pausa. La transición descarta el salto pendiente y las órdenes de ese
+sondeo. Sólo una pulsación posterior de P levanta la suspensión. No se
+ejecuta física hasta el intervalo siguiente. Las direcciones retenidas al
+reanudar se ignoran hasta que se suelten. El personaje mantiene su inercia.
+R sigue disponible durante la pausa voluntaria y vuelve a estarlo al salir
+de la suspensión. El recorrido automático puede ejecutarse sin foco.
+
 ## Alternativas, límites y verificación
 
 - Multiplicar el paso físico por el tiempo de dibujo cambiaría la trayectoria

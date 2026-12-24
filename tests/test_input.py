@@ -20,6 +20,7 @@ class _VentanaFalsa:
 
 @pytest.fixture
 def entrada(monkeypatch):
+    monkeypatch.setattr(glfw, "get_window_attrib", lambda _, atributo: atributo == glfw.FOCUSED)
     for nombre in _CALLBACKS:
         monkeypatch.setattr(glfw, nombre, lambda *_: None)
     return Input(_VentanaFalsa())
@@ -32,6 +33,7 @@ _CALLBACKS = (
     "set_cursor_enter_callback",
     "set_scroll_callback",
     "set_window_focus_callback",
+    "set_window_iconify_callback",
 )
 
 
@@ -203,7 +205,65 @@ class TestTopeDeEventos:
             assert entrada.update().dropped_events == 0
 
 
+class TestInterrupciones:
+    @pytest.mark.parametrize("foco,minimizada", [(False, False), (True, True), (False, True)])
+    def test_estado_inicial_sin_callback(self, monkeypatch, foco, minimizada):
+        atributos = {glfw.FOCUSED: foco, glfw.ICONIFIED: minimizada}
+        monkeypatch.setattr(glfw, "get_window_attrib", lambda _, atributo: atributos[atributo])
+        for nombre in _CALLBACKS:
+            monkeypatch.setattr(glfw, nombre, lambda *_: None)
+        entrada = Input(_VentanaFalsa())
+        assert entrada.state.focused == foco and entrada.state.iconified == minimizada
+        estado = entrada.update()
+        assert estado.focused == foco and estado.iconified == minimizada
+        assert estado.interrupted
+        assert entrada.update() is estado and not estado.interrupted
+
+    @pytest.mark.parametrize("carga", [0, MAX_EVENTS_PER_FRAME])
+    @pytest.mark.parametrize("prioridad", [True, False])
+    def test_perdida_y_vuelta_en_un_bombeo_incluso_con_cola_llena(self, entrada, carga, prioridad):
+        if prioridad:
+            entrada = Input(_VentanaFalsa(), priority_keys=(Key.ESCAPE,))
+        _pulsa(entrada, Key.W)
+        entrada.update()
+        for _ in range(carga):
+            _pulsa(entrada, Key.Q)
+        entrada._on_focus(None, 0)
+        _suelta(entrada, Key.W)
+        entrada._on_iconify(None, 1)
+        entrada._on_focus(None, 1)
+        entrada._on_iconify(None, 0)
+        _pulsa(entrada, Key.ESCAPE)
+        _suelta(entrada, Key.ESCAPE)
+        estado = entrada.update()
+        assert estado.focused and not estado.iconified and estado.interrupted
+        assert not estado.pressed(Key.W) and not estado.pressed(Key.ESCAPE)
+        assert estado.just_pressed(Key.ESCAPE) == (prioridad or not carga)
+        assert estado.just_released(Key.ESCAPE) == (prioridad or not carga)
+        assert estado.dropped_events == ((1 if prioridad else 3) if carga else 0)
+        if not carga:
+            assert estado.just_released(Key.W) and estado.just_released(Key.ESCAPE)
+        entrada.update()
+        assert not estado.just_pressed(Key.ESCAPE) and not estado.interrupted
+
+
 class TestCicloDeVida:
+    def test_fallo_de_instalacion_parcial_desconecta_los_anteriores(self, monkeypatch):
+        instalados = {}
+
+        def instalar(nombre, funcion):
+            if nombre == "set_window_iconify_callback":
+                raise RuntimeError("fallo provocado")
+            instalados[nombre] = funcion
+
+        monkeypatch.setattr(glfw, "get_window_attrib", lambda _, atributo: atributo == glfw.FOCUSED)
+        for nombre in _CALLBACKS:
+            monkeypatch.setattr(glfw, nombre, lambda _, fn, n=nombre: instalar(n, fn))
+        with pytest.raises(RuntimeError, match="fallo provocado"):
+            Input(_VentanaFalsa())
+        assert len(instalados) == 6
+        assert all(getattr(fn, "__self__", None) is None for fn in instalados.values())
+
     def test_close_no_desregistra_con_None(self, monkeypatch) -> None:
         """Regresión de una trampa de pyGLFW 2.10.2.
 
@@ -223,12 +283,14 @@ class TestCicloDeVida:
 
         for nombre in _CALLBACKS:
             monkeypatch.setattr(glfw, nombre, captura(nombre))
+        monkeypatch.setattr(glfw, "get_window_attrib", lambda _, atributo: atributo == glfw.FOCUSED)
 
         class Ventana:
             _handle = object()
 
         inp = Input(Ventana())
         inp.close()
+        assert set(instalados) == set(_CALLBACKS)
         assert instalados, "no se registró ningún callback"
         for nombre, cb in instalados.items():
             assert cb is not None, f"{nombre} se desregistró con None: revienta en poll_events"

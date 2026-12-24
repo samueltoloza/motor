@@ -2,6 +2,7 @@
 
 --ventana reproduce el recorrido. --manual permite jugar con WASD, espacio
 para saltar y R para volver al inicio. P pausa o reanuda y Escape sale.
+--manual --informe comprueba el regreso al juego tras cambiar de ventana.
 """
 
 import argparse
@@ -230,41 +231,45 @@ def pintor_valle(nivel, *, vsync=True):
     )
 
 
-def jugar(nivel, manual):
+def jugar(nivel, manual, *, informe=None):
     from engine.platform import Input, Key
+    from games.plataformas.control_valle import PRIORITARIAS, ControlManual
 
     sesion = SesionValle(nivel, manual=manual)
+    control = ControlManual(sesion) if manual else None
+    salida = "cierre"
     with ExitStack() as recursos:
         pintor = pintor_valle(nivel)
         recursos.callback(pintor.cerrar)
+        if informe is not None:
+            adaptador = pintor.gfx.adapter
         ventana = pintor.ventana
-        entrada = Input(ventana)
+        entrada = Input(ventana, priority_keys=PRIORITARIAS if manual else (Key.ESCAPE,))
         recursos.callback(entrada.close)
         anterior = time.perf_counter()
         while not sesion.terminada:
             ventana.poll_events()
             if ventana.should_close:
+                if informe is not None:
+                    informe.registrar_ventana(sesion, entrada.update())
                 break
             estado = entrada.update()
             if estado.pressed(Key.ESCAPE) or estado.just_pressed(Key.ESCAPE):
+                salida = "escape"
+                if informe is not None:
+                    informe.registrar_ventana(sesion, estado)
                 break
             ahora = time.perf_counter()
             intervalo = ahora - anterior
             anterior = ahora
             pausada = sesion.reloj.paused
             previa = sesion.partida
-            pausa = estado.just_pressed(Key.P)
-            if manual:
-                sesion.avanzar(
-                    intervalo,
-                    estado.axis(Key.A, Key.D),
-                    estado.axis(Key.S, Key.W),
-                    estado.just_pressed(Key.SPACE),
-                    pausa=pausa,
-                    reinicio=estado.just_pressed(Key.R),
-                )
+            if informe is not None:
+                informe.antes(sesion, estado)
+            if control is not None:
+                control.avanzar(estado, intervalo)
             else:
-                sesion.avanzar(intervalo, pausa=pausa)
+                sesion.avanzar(intervalo, pausa=estado.just_pressed(Key.P))
             partida = sesion.partida
             if partida is not previa:
                 # Recargar la geometría no es tiempo de juego.
@@ -274,15 +279,27 @@ def jugar(nivel, manual):
                 ventana.set_title(
                     titulo + " | Pausa (P para seguir)" if sesion.reloj.paused else titulo
                 )
-            if not pintor.frame(
+            if control is not None and control.oculta:
+                if informe is not None:
+                    informe.comprobar_dibujo(sesion, pintor)
+                # El bombeo sigue respondiendo al cierre sin dibujar ni girar en vacío.
+                time.sleep(0.05)
+                continue
+            abierta = pintor.frame(
                 partida.camara, (partida.mundo.source_origin(1), partida.pos), sondear=False
-            ):
+            )
+            if informe is not None:
+                informe.comprobar_dibujo(sesion, pintor)
+            if not abierta:
                 break
             if manual and partida.meta_manual:
+                salida = "meta"
                 print("¡Llegaste al patio del Valle del Arco!")
                 break
             if pintor.ultimo_frame is None or sesion.reloj.paused:
                 time.sleep(max(0.0, DT - (time.perf_counter() - anterior)))
+    if informe is not None:
+        informe.guardar(sesion, adaptador, salida)
     print(
         f"Reloj del valle, {sesion.reloj.wall_frame} ciclos de ventana, "
         f"{pintor.frames_dibujados} dibujos, "
@@ -295,14 +312,30 @@ def main():
     parser = argparse.ArgumentParser(description="Valle del Arco")
     parser.add_argument("--ventana", action="store_true")
     parser.add_argument("--manual", action="store_true")
+    parser.add_argument(
+        "--informe", action="store_true", help="comprobar interrupciones en modo manual"
+    )
     args = parser.parse_args()
+    informe = None
+    if args.informe:
+        if not args.manual:
+            parser.error("--informe requiere --manual")
+        from games.plataformas.informe_valle import InformeManual
+
+        informe = InformeManual()
     nivel = valle.cargar()
-    partida = jugar(nivel, args.manual) if args.ventana or args.manual else recorrido(nivel)
+    partida = (
+        jugar(nivel, args.manual, informe=informe)
+        if args.ventana or args.manual
+        else recorrido(nivel)
+    )
     print(
         f"Hitos {partida.hitos}/{len(HITOS)} en {partida.pasos} pasos, "
         f"distancia {partida.metros:.3f} m, transporte {partida.transporte:.3f} m, "
         f"vida {partida.vida}, posición final {partida.pos}"
     )
+    if informe is not None:
+        return {"comprobado": 0, "incompleto": 2, "fallo": 1}[informe.resultado]
     return 0 if partida.victoria or args.manual else 1
 
 

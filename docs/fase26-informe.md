@@ -1,6 +1,6 @@
 # Fase 26 · Tiempo y controles del Valle del Arco
 
-**En curso. Primer incremento local sobre `0318146`.** La prioridad elegida
+**En curso. Bloques 96–98 sobre `0318146` y bloque 99 sobre `32f7a3d`.** La prioridad elegida
 para la apertura es que la velocidad del juego dependa del tiempo transcurrido.
 Sigue pendiente la [medición en frío del PC](fase25-prueba-pc.md) de la fase 25.
 
@@ -18,15 +18,18 @@ por `.\.venv\Scripts\python.exe`.
 
 ```powershell
 python -m games.plataformas.jugar_valle --manual
+python -m games.plataformas.jugar_valle --manual --informe
 python -m games.plataformas.jugar_valle --ventana
 python -m benchmarks.fase26_valle --headless --perfil
-python -m pytest tests/test_fase26.py --hardware
+python -m benchmarks.fase26_control --headless --perfil
+python -m pytest tests/test_fase26.py tests/test_bloque99.py tests/test_input.py --hardware
 ```
 
 En manual, mantén W para avanzar. Con el personaje apoyado, pulsa y suelta
 espacio. Pulsa P sobre la balsa y comprueba que el título indica pausa y que
 la escena queda quieta. Espera unos segundos y vuelve a pulsar P. La balsa
-debe continuar desde el mismo punto. R reinicia incluso en pausa. Escape sale.
+debe continuar desde el mismo punto. R reinicia incluso en pausa voluntaria.
+Si cambias de ventana, vuelve y pulsa P antes de usar R. Escape sale.
 Al cerrar se imprimen ciclos de ventana, dibujos y pasos descartados por
 demora. El modo automático recorre el mismo nivel y cierra en la meta.
 
@@ -96,7 +99,7 @@ de ocho pasos protege la respuesta del bucle y se pierde tiempo de juego.
 Los dibujos de la tabla son sintéticos. Los 60 FPS de presentación en la
 GPU del PC siguen sin verificar.
 
-## Pruebas de integración
+## Pruebas de integración de los bloques 96–98
 
 El CI local `scripts/check.ps1 -Hardware` terminó con código 0 en el servidor.
 Ruff y formato pasaron en 339 archivos. En 1.182,50 s se aprobaron **2.174
@@ -105,6 +108,74 @@ de sombras y cuatro fallos esperados previos (coste de clústeres, dos de red
 y terreno) permanecen registrados. Cero fallos inesperados. El smoke del ECS
 pasó. El chequeo informativo sin GIL no pudo ejecutarse porque `.venv-t`
 apunta a un intérprete 3.14.3 ausente del servidor.
+
+## 99 · Interrumpir y recuperar la partida
+
+[Diseño](design/fase26-bloque99-v1.md) · [Panel y enmiendas](design/fase26-bloque99-panel.md) ·
+[Revisión](fase26-revision.md) · [Prueba en el PC](fase26-bloque99-pc.md).
+
+**T6 y T7.** Con el control anterior, un segundo de ausencia en el paso
+480 movía al personaje 0,618530 m sobre la balsa y descartaba 52 pasos.
+Se repitió dos veces con el mismo resultado. En la versión nueva, seis
+secuencias de pérdida de foco y minimización conservaron el estado de
+la partida, incluidos apoyo, balsa, cámara y descartes. Tras P y dos
+medios pasos, el primer paso completo coincidió con el control neutro.
+La salida sigue disponible. El modo automático conserva el avance
+desatendido.
+
+**T8.** La prueba de ventana real en el servidor, con eventos y tiempo
+inyectados, registró seis ciclos, dos pasos de simulación, cuatro dibujos,
+dos ciclos ocultos sin dibujo, una vuelta completa y cero descartes.
+El informe opcional exige progreso dibujado antes y después de la pausa
+en la misma partida. Una segunda interrupción incompleta invalida el
+resultado. Se registra la activación inicial por separado. Una mera pausa
+voluntaria no acredita la prueba.
+
+**T9.** Se comparó el control manual anterior con el actual, y luego el
+actual con la contabilidad del informe. Ambos usan el mismo consolidador
+de entrada y W mantenida. CPython 3.14.5 en servidor, sin ventana ni GPU
+concurrente y sin control térmico. Cada par tuvo una ronda de calentamiento
+y cinco rondas de 585 muestras por brazo. Se alternó el orden en cada paso
+y cada ronda, con suelo fijo intercalado cada 60 pasos. Una muestra exige
+un único paso. Se comprueba la meta y el estado final. El dibujo se simula
+como entregado. Quedan fuera del intervalo medido el sondeo nativo, la
+validación del pintor, las esperas, las pausas y la escritura del JSON.
+
+| Par | Ronda | p99 A (ms) | p99 B (ms) | B/A | B/suelo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Anterior y actual | 1 | 1,1653 | 1,0652 | 0,9141 | 0,4167 |
+| | 2 | 0,7576 | 0,7838 | 1,0346 | 0,3079 |
+| | 3 | 0,8654 | 0,8957 | 1,0351 | 0,3461 |
+| | 4 | 0,8708 | 0,8532 | 0,9798 | 0,3327 |
+| | 5 | 0,7875 | 0,7810 | 0,9918 | 0,3007 |
+| Actual y con informe | 1 | 0,6486 | 0,6750 | 1,0407 | 0,2626 |
+| | 2 | 0,6619 | 0,6572 | 0,9928 | 0,2599 |
+| | 3 | 1,0184 | 1,0795 | 1,0600 | 0,4161 |
+| | 4 | 0,6856 | 0,7035 | 1,0261 | 0,2692 |
+| | 5 | 0,6472 | 0,6758 | 1,0441 | 0,2815 |
+
+El primer par dio medianas de p99 de 0,8654 y **0,8532 ms**, suelo mediano
+2,5801 ms y dispersión p90/p10 de 1,071. El segundo dio 0,6619 y **0,6758
+ms**, suelo 2,5651 ms y dispersión 1,130. Ambos rangos de B/A cruzan 1.
+No hay evidencia de una mejora estable. El perfil separado de 585 pasos
+acumuló 0,424 s en la ruta observada, 0,398 s en el control, 0,017 s en la
+consolidación de entrada y 0,005 s en el par de llamadas al informe.
+
+El recorrido automático con ventana alcanzó 7/7 hitos en 585 pasos,
+44,922 m de recorrido, 1,035 m de transporte y 100 de vida. Se registraron
+75 ciclos con 75 dibujos y **1.419 pasos descartados por demora** con
+renderizado por software. Estos descartes corresponden al ensayo de carga
+en el servidor. La comprobación de interrupciones usa un reloj controlado.
+
+## Integración del bloque 99
+
+En el servidor, `.\scripts\check.ps1 -Hardware` terminó con código 0.
+Ruff y el formato pasaron en 343 archivos. En 1.237,22 s se aprobaron
+**2.220 pruebas**, 46 más que al abrir la fase. Una prueba omitida, cuatro
+fallos esperados previos (clústeres, dos de red y terreno) y cero fallos
+inesperados. Pasó el chequeo de arranque del ECS. La prueba informativa
+sin GIL sigue sin ejecutarse porque falta el intérprete al que apunta
+`.venv-t`.
 
 ## Deuda y alcance
 

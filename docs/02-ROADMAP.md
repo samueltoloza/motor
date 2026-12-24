@@ -850,6 +850,7 @@ siendo `python -m games.plataformas.jugar_valle --manual`.
 | 96 · Reloj | Diez segundos a 30, 60, 120 y 144 Hz producen 600 pasos. La ruta termina en el paso 585 y el exceso de demora se publica |
 | 97 · Controles | Salto único, pausa y reinicio sin tiempo acumulado. Entrada y salida antes de mover el personaje |
 | 98 · Verificación | Traza por paso, pruebas de ventana y coste medido frente al recorrido directo |
+| 99 · [Interrupciones](design/fase26-bloque99-v1.md) | La partida manual se detiene al perder el foco o minimizar. P nuevo para continuar. [Comprobación local en PC](fase26-bloque99-pc.md) |
 
 [Diseño](design/fase26-v1.md) · [Panel](design/fase26-v1-panel.md) ·
 [Enmiendas](design/fase26-v2.md) · [ADR-0009](adr/ADR-0009-tiempo-valle.md) ·

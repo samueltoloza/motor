@@ -14,11 +14,15 @@ Con las dependencias instaladas, desde la raíz en PowerShell:
 
 Cruza el puente, pasa bajo el arco y sube a la balsa dorada. Deja que te transporte y alcanza la línea dorada del patio. WASD mueve al personaje, espacio salta, P pausa o reanuda, R reinicia y Escape sale. La placa roja quita vida y la amarilla impulsa. El hielo prolonga el deslizamiento y el barro reduce la velocidad.
 
+Al cambiar de aplicación o minimizar la ventana, la partida manual se pausa. Cuando vuelvas, espera a ver el valle y pulsa P para seguir. Suelta y vuelve a pulsar las direcciones que mantenías al reanudar.
+
 | Tarea | Comando con el entorno activado |
 | --- | --- |
 | Ver el recorrido automático | `python -m games.plataformas.jugar_valle --ventana` |
 | Validar la ruta sin ventana | `python -m games.plataformas.jugar_valle` |
 | Comparar cadencias y medir el paso con reloj | `python -m benchmarks.fase26_valle --headless --perfil` |
+| [Comprobar el cambio de ventana en el PC](docs/fase26-bloque99-pc.md) | `python -m games.plataformas.jugar_valle --manual --informe` |
+| Medir la entrada y la simulación manual | `python -m benchmarks.fase26_control --headless --perfil` |
 | Regenerar el GLB versionado y su vista de inspección | `python -m games.plataformas.valle --png valle.png` |
 | Probar una recocción sin reemplazar el GLB del juego | `python -m games.plataformas.valle --salida copia.glb` |
 | Medir la simulación y perfilar la ruta | `python -m benchmarks.fase25_valle --headless --perfil` |

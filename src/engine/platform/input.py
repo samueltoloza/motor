@@ -30,7 +30,7 @@ segundo contra Constitución §5; ésta cuesta 0,129 µs y no asigna nada.
 """
 
 import enum
-from collections.abc import Callable
+from contextlib import ExitStack
 
 import glfw
 import numpy as np
@@ -38,6 +38,10 @@ import numpy as np
 from engine.core.log import get_logger
 
 _log = get_logger("platform.input")
+
+
+def _ignore_event(*_args):
+    pass
 
 
 class Key(enum.IntEnum):
@@ -117,6 +121,9 @@ class InputState:
         "_key_release",
         "_keys",
         "dropped_events",
+        "focused",
+        "iconified",
+        "interrupted",
         "mouse",
         "mouse_delta",
         "scroll",
@@ -133,6 +140,10 @@ class InputState:
         self.mouse_delta = (0.0, 0.0)
         self.scroll = (0.0, 0.0)
         self.dropped_events = 0
+        self.focused = True
+        self.iconified = False
+        # Dura una lectura, incluso si la ventana ya recuperó el foco.
+        self.interrupted = False
 
     def pressed(self, key: int) -> bool:
         """Estado físico: la tecla está abajo AHORA."""
@@ -183,21 +194,27 @@ class Input:
         "_ceros_keys",
         "_dropped",
         "_events",
+        "_focused",
+        "_hooks",
+        "_iconified",
+        "_interrupted",
         "_key_press_raw",
         "_key_release_raw",
         "_keys_raw",
         "_mouse",
         "_muestra_nueva",
+        "_priority_keys",
         "_ref_valida",
-        "_registered",
         "_scroll",
         "_vistas",
         "_window",
         "state",
     )
 
-    def __init__(self, window) -> None:
+    def __init__(self, window, *, priority_keys=()) -> None:
+        """Las teclas prioritarias conservan sus flancos aun con el cupo agotado."""
         self._window = window
+        self._priority_keys = frozenset(priority_keys)
         self.state = InputState()
         self._keys_raw = bytearray(_KEYS)
         self._key_press_raw = bytearray(_KEYS)
@@ -229,7 +246,10 @@ class Input:
         self._dropped = 0
         self._muestra_nueva = False
         self._ref_valida = False
-        self._registered = False
+        self._hooks = None
+        self._focused = True
+        self._iconified = False
+        self._interrupted = False
         self._install(window._handle)
 
     # -- callbacks: nada de asignar, nada de interpretar --------------------
@@ -247,9 +267,11 @@ class Input:
         # corromper estado, y el reordenamiento cuesta cero.
         self._keys_raw[key] = action
         if self._events >= MAX_EVENTS_PER_FRAME:
-            self._dropped += 1
-            return
-        self._events += 1
+            if key not in self._priority_keys:
+                self._dropped += 1
+                return
+        else:
+            self._events += 1
         if action == glfw.PRESS:
             self._key_press_raw[key] = 1
         else:
@@ -288,23 +310,38 @@ class Input:
         self._scroll[1] += dy
 
     def _on_focus(self, _win, focused: int) -> None:
-        """glfw 3.4 sintetiza RELEASE de todo al perder el foco y filtra el
-        KEYUP tardío, así que el estado no se queda pegado. Verificado. Este
-        callback existe para dejarlo por escrito y para el registro en dev: el
-        de foco llega ANTES que los RELEASE del mismo bombeo, así que no se
-        puede limpiar aquí sin comerse los eventos que vienen detrás.
-        """
+        """El foco llega antes de los RELEASE sintéticos. Conservar ambos."""
+        self._focused = bool(focused)
         if not focused:
+            self._interrupted = True
             _log.debug("ventana sin foco: glfw sintetiza los RELEASE pendientes")
 
+    def _on_iconify(self, _win, iconified: int) -> None:
+        self._iconified = bool(iconified)
+        if iconified:
+            self._interrupted = True
+
     def _install(self, handle) -> None:
-        glfw.set_key_callback(handle, self._on_key)
-        glfw.set_mouse_button_callback(handle, self._on_button)
-        glfw.set_cursor_pos_callback(handle, self._on_cursor)
-        glfw.set_cursor_enter_callback(handle, self._on_cursor_enter)
-        glfw.set_scroll_callback(handle, self._on_scroll)
-        glfw.set_window_focus_callback(handle, self._on_focus)
-        self._registered = True
+        self._focused = bool(glfw.get_window_attrib(handle, glfw.FOCUSED))
+        self._iconified = bool(glfw.get_window_attrib(handle, glfw.ICONIFIED))
+        self._interrupted = not self._focused or self._iconified
+        self.state.focused = self._focused
+        self.state.iconified = self._iconified
+        self.state.interrupted = self._interrupted
+        # Si falla un registro posterior, desconectar también los anteriores.
+        with ExitStack() as hooks:
+            for register, callback in (
+                (glfw.set_key_callback, self._on_key),
+                (glfw.set_mouse_button_callback, self._on_button),
+                (glfw.set_cursor_pos_callback, self._on_cursor),
+                (glfw.set_cursor_enter_callback, self._on_cursor_enter),
+                (glfw.set_scroll_callback, self._on_scroll),
+                (glfw.set_window_focus_callback, self._on_focus),
+                (glfw.set_window_iconify_callback, self._on_iconify),
+            ):
+                register(handle, callback)
+                hooks.callback(register, handle, _ignore_event)
+            self._hooks = hooks.pop_all()
 
     # -- consolidación: una vez por frame, en el hilo del frame -------------
 
@@ -315,6 +352,10 @@ class Input:
         búferes de flanco se limpian in situ: ni una asignación en el camino.
         """
         s = self.state
+        s.focused = self._focused
+        s.iconified = self._iconified
+        s.interrupted = self._interrupted
+        self._interrupted = False
         v = self._vistas
         np.greater(v[0], 0, out=s._keys)
         np.greater(v[1], 0, out=s._key_press)
@@ -370,17 +411,6 @@ class Input:
         registró los callbacks, que es la promesa central de este motor. Como
         no hay forma de desregistrar de verdad, se deja un callback inerte.
         """
-        if not self._registered:
-            return
-        handle = self._window._handle
-        if handle is None:
-            self._registered = False
-            return
-        inerte: Callable[..., None] = lambda *_: None  # noqa: E731
-        glfw.set_key_callback(handle, inerte)
-        glfw.set_mouse_button_callback(handle, inerte)
-        glfw.set_cursor_pos_callback(handle, inerte)
-        glfw.set_cursor_enter_callback(handle, inerte)
-        glfw.set_scroll_callback(handle, inerte)
-        glfw.set_window_focus_callback(handle, inerte)
-        self._registered = False
+        if self._hooks is not None and self._window._handle is not None:
+            self._hooks.close()
+        self._hooks = None

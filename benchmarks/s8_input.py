@@ -101,13 +101,17 @@ def main() -> dict[str, object]:
             "set_key_callback",
             "set_mouse_button_callback",
             "set_cursor_pos_callback",
+            "set_cursor_enter_callback",
             "set_scroll_callback",
             "set_window_focus_callback",
+            "set_window_iconify_callback",
+            "get_window_attrib",
         )
     }
     for n in originales:
         setattr(glfw, n, _sin_registro)
     try:
+        glfw.get_window_attrib = lambda _, atributo: atributo == glfw.FOCUSED
         inp = Input(_VentanaFalsa())
 
         def vacio() -> None:
