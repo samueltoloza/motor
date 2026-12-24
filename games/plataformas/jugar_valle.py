@@ -1,12 +1,13 @@
 """Valle del Arco. Sin opciones ejecuta la ruta verificable sin GPU.
 
 --ventana reproduce el recorrido. --manual permite jugar con WASD, espacio
-para saltar, R para volver al inicio y Escape para salir.
+para saltar y R para volver al inicio. P pausa o reanuda y Escape sale.
 """
 
 import argparse
 import math
 import time
+from contextlib import ExitStack
 
 from engine.camera import FollowCamera
 from engine.collision import (
@@ -18,10 +19,12 @@ from engine.collision import (
     TriangleGrid,
     rigid,
 )
+from engine.core import FIXED_DT, GameClock
 from engine.geometry import Solid
 from games.plataformas import valle
 
-DT = 1 / 60
+DT = FIXED_DT
+INCLINACION = 0.32
 CELDA = 0.75
 REGLAS = {
     valle.HIERBA: SurfacePhysics(0.38),
@@ -134,7 +137,68 @@ class Partida:
                     and self.apoyo.walkable
                 ):
                     self.hitos += 1
-        self.camara.update(self.pos, yaw=0.0, pitch=0.32, dt=DT, grid=self.consultas)
+        self.camara.update(self.pos, yaw=0.0, pitch=INCLINACION, dt=DT, grid=self.consultas)
+
+
+class SesionValle:
+    """Una muestra de entrada y de tiempo por dibujo, de cero a ocho pasos físicos."""
+
+    def __init__(self, nivel, *, manual):
+        self.nivel = nivel
+        self.manual = manual
+        self.reloj = GameClock()
+        self.reiniciar()
+
+    def reiniciar(self):
+        self.partida = p = Partida(self.nivel)
+        # El primer dibujo puede llegar antes del primer paso, incluso en pausa.
+        p.camara.update(p.pos, yaw=0.0, pitch=INCLINACION, dt=0.0, grid=p.consultas)
+        self.reloj.resume()
+        self.reloj.restore(0)
+        self.salto_pendiente = False
+        self.terminada = False
+
+    def avanzar(
+        self, intervalo, lateral=0.0, avance=1.0, salto=False, *, pausa=False, reinicio=False
+    ):
+        """Entrega un flanco al primer paso y devuelve cuántos se ejecutaron."""
+        if not math.isfinite(intervalo) or intervalo < 0:
+            raise ValueError("el intervalo de la sesión debe ser finito y no negativo")
+        p = self.partida
+        reloj = self.reloj
+        if self.terminada:
+            return 0
+        if self.manual and (reinicio or p.perdido):
+            self.reiniciar()
+            reloj.advance(0.0)
+            return 0
+        if pausa:
+            self.salto_pendiente = False
+            if reloj.paused:
+                reloj.resume()
+            else:
+                reloj.pause()
+            # El intervalo anterior al cambio de estado no pertenece al nuevo.
+            reloj.advance(0.0)
+            return 0
+
+        pasos = reloj.advance(intervalo)
+        if self.manual and not reloj.paused:
+            self.salto_pendiente |= salto
+        for i in range(pasos):
+            if self.manual:
+                p.paso(lateral, avance, self.salto_pendiente)
+                self.salto_pendiente = False
+                self.terminada = p.meta_manual
+            else:
+                p.paso()
+                self.terminada = p.victoria or p.perdido or p.pasos >= 1200
+            if self.terminada or (self.manual and p.perdido):
+                # La meta puede ser el primer paso de la tanda. El resto
+                # nunca llegó a ejecutarse ni se perdió por sobrecarga.
+                reloj.restore(p.pasos)
+                return i + 1
+        return pasos
 
 
 def recorrido(nivel, *, observar=None, limite=1200):
@@ -169,38 +233,62 @@ def pintor_valle(nivel, *, vsync=True):
 def jugar(nivel, manual):
     from engine.platform import Input, Key
 
-    pintor = pintor_valle(nivel)
-    partida = Partida(nivel)
-    entrada = Input(pintor.ventana)
-    try:
-        futuro = time.perf_counter()
-        while manual or partida.pasos < 1200:
-            estado = entrada.update()
-            if estado.pressed(Key.ESCAPE):
+    sesion = SesionValle(nivel, manual=manual)
+    with ExitStack() as recursos:
+        pintor = pintor_valle(nivel)
+        recursos.callback(pintor.cerrar)
+        ventana = pintor.ventana
+        entrada = Input(ventana)
+        recursos.callback(entrada.close)
+        anterior = time.perf_counter()
+        while not sesion.terminada:
+            ventana.poll_events()
+            if ventana.should_close:
                 break
+            estado = entrada.update()
+            if estado.pressed(Key.ESCAPE) or estado.just_pressed(Key.ESCAPE):
+                break
+            ahora = time.perf_counter()
+            intervalo = ahora - anterior
+            anterior = ahora
+            pausada = sesion.reloj.paused
+            previa = sesion.partida
+            pausa = estado.just_pressed(Key.P)
             if manual:
-                if estado.just_pressed(Key.R) or partida.perdido:
-                    partida = Partida(nivel)
-                partida.paso(
+                sesion.avanzar(
+                    intervalo,
                     estado.axis(Key.A, Key.D),
                     estado.axis(Key.S, Key.W),
                     estado.just_pressed(Key.SPACE),
+                    pausa=pausa,
+                    reinicio=estado.just_pressed(Key.R),
                 )
             else:
-                partida.paso()
-            if not pintor.frame(partida.camara, (partida.mundo.source_origin(1), partida.pos)):
+                sesion.avanzar(intervalo, pausa=pausa)
+            partida = sesion.partida
+            if partida is not previa:
+                # Recargar la geometría no es tiempo de juego.
+                anterior = time.perf_counter()
+            if pausada != sesion.reloj.paused:
+                titulo = "Motor - Valle del Arco"
+                ventana.set_title(
+                    titulo + " | Pausa (P para seguir)" if sesion.reloj.paused else titulo
+                )
+            if not pintor.frame(
+                partida.camara, (partida.mundo.source_origin(1), partida.pos), sondear=False
+            ):
                 break
             if manual and partida.meta_manual:
                 print("¡Llegaste al patio del Valle del Arco!")
                 break
-            if not manual and (partida.victoria or partida.perdido):
-                break
-            futuro += DT
-            time.sleep(max(0.0, futuro - time.perf_counter()))
-    finally:
-        entrada.close()
-        pintor.cerrar()
-    return partida
+            if pintor.ultimo_frame is None or sesion.reloj.paused:
+                time.sleep(max(0.0, DT - (time.perf_counter() - anterior)))
+    print(
+        f"Reloj del valle, {sesion.reloj.wall_frame} ciclos de ventana, "
+        f"{pintor.frames_dibujados} dibujos, "
+        f"{sesion.reloj.dropped_steps} pasos descartados por demora"
+    )
+    return sesion.partida
 
 
 def main():

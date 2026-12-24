@@ -98,6 +98,10 @@ class Window:
     def request_close(self) -> None:
         glfw.set_window_should_close(self._handle, True)
 
+    def set_title(self, title: str) -> None:
+        """Actualiza el título en el hilo que gestiona la ventana."""
+        glfw.set_window_title(self._handle, title)
+
     def poll_events(self) -> None:
         """Bombea la cola de eventos del SO. Llamar una vez por frame."""
         glfw.poll_events()

@@ -65,6 +65,7 @@ import math
 import pathlib
 import sys
 import tempfile
+from contextlib import ExitStack
 
 import numpy as np
 
@@ -260,6 +261,13 @@ class _Pintor:
     """
 
     def __init__(self, malla, gltf: dict, binario, materiales, *, extras=(), vsync=True) -> None:
+        # Si falla la creación de una tubería, la ventana y las piezas ya
+        # abiertas deben liberarse aunque el juego nunca reciba el pintor.
+        with ExitStack() as recursos:
+            self.montar(recursos, malla, gltf, binario, materiales, extras, vsync)
+            self._recursos = recursos.pop_all()
+
+    def montar(self, recursos, malla, gltf, binario, materiales, extras, vsync):
         #: La malla que le dieron. Se guarda para que `R5` pueda comprobar que
         #: es **el mismo objeto** que usa la colision, y no una copia igual.
         self.malla = malla
@@ -282,11 +290,11 @@ class _Pintor:
                 vsync=vsync,
             )
         )
-        self.ventana.__enter__()
-        self.gfx = create_graphics_context(self.ventana)
-        self.gfx.__enter__()
+        recursos.enter_context(self.ventana)
+        self.gfx = recursos.enter_context(create_graphics_context(self.ventana))
 
         self.tabla = MaterialTable(self.gfx)
+        recursos.callback(self.tabla.close)
         # Las texturas salen del `.glb` por el camino del 71. Este nivel no trae
         # ninguna —sus materiales son color base a secas—, así que la llamada
         # devuelve `None` por material y se registran igual: un material sin
@@ -296,10 +304,14 @@ class _Pintor:
         texturas = load_gltf_textures(gltf, binario, materiales, used=usados)
         slots = register_gltf_materials(self.tabla, materiales, used=usados, textures=texturas)
         self.feature = LevelFeature(self.gfx, malla, self.tabla, slots)
+        recursos.callback(self.feature.close)
         self.feature.build(None, RenderDestination.of_color(self.gfx.surface_format))
-        self.moviles = [LevelFeature(self.gfx, pieza, self.tabla, slots) for pieza in extras]
-        for pieza in self.moviles:
+        self.moviles = []
+        for extra in extras:
+            pieza = LevelFeature(self.gfx, extra, self.tabla, slots)
+            recursos.callback(pieza.close)
             pieza.build(None, RenderDestination.of_color(self.gfx.surface_format))
+            self.moviles.append(pieza)
         self.captura = None
         ancho, alto = self.ventana.framebuffer_size
         self._depth = self.gfx.create_texture(
@@ -314,13 +326,14 @@ class _Pintor:
         self.ultimo_frame = None
         self._traslacion = np.eye(4, dtype=np.float32)
 
-    def frame(self, camara, posiciones=(), *, capturar=False) -> bool:
-        """Un frame. Devuelve `False` si la ventana se cerro."""
+    def frame(self, camara, posiciones=(), *, capturar=False, sondear=True) -> bool:
+        """Dibuja. Si el juego ya bombeó antes de leer la entrada, omite el sondeo."""
         from engine.render import follow_view_proj
         from engine.rhi import ColorAttachment, DepthAttachment
 
         self.ultimo_frame = None
-        self.ventana.poll_events()
+        if sondear:
+            self.ventana.poll_events()
         if self.ventana.should_close:
             return False
         ancho, alto = self._tam
@@ -366,12 +379,7 @@ class _Pintor:
         return True
 
     def cerrar(self) -> None:
-        for pieza in self.moviles:
-            pieza.close()
-        self.feature.close()
-        self.tabla.close()
-        self.gfx.__exit__(None, None, None)
-        self.ventana.__exit__(None, None, None)
+        self._recursos.close()
 
 
 #: Lado de celda de la rejilla del nivel, en metros.

@@ -66,6 +66,7 @@ class Key(enum.IntEnum):
     E = glfw.KEY_E
     F = glfw.KEY_F
     G = glfw.KEY_G
+    P = glfw.KEY_P
     Q = glfw.KEY_Q
     R = glfw.KEY_R
     S = glfw.KEY_S

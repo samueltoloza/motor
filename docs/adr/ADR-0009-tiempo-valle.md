@@ -1,0 +1,49 @@
+# ADR-0009 · Tiempo de simulación y entrada del Valle del Arco
+
+**Decisión local de la fase 26.** Aplicable a la partida en ventana de
+`games.plataformas.jugar_valle`. [Diseño y criterios](../design/fase26-v2.md).
+
+## Contexto
+
+La física del valle y el movimiento de la balsa ya se calculaban a 60 pasos
+por segundo de juego. Faltaba decidir cuántos pasos cabían entre dos dibujos.
+En cuatro segundos a 30 dibujos por segundo la versión anterior recorría
+9,399 m. A 60 recorría 19,399 m. Además, la entrada se consolidaba antes de
+procesar los eventos de la ventana y el primer dibujo dependía del primer paso.
+
+## Decisión
+
+El reloj de `engine.core` recibe el intervalo real entre lecturas de un reloj
+monótono. La física sólo recibe pasos fijos. El pintor mantiene el sondeo por
+defecto para los demás consumidores. En el valle es el bucle de la partida
+quien bombea los eventos una sola vez antes de consolidar la entrada.
+
+Una sesión mantiene el reloj y una intención de salto. Si faltan pasos, el
+salto se conserva hasta el primero disponible. La dirección usa el estado
+actual de las teclas en toda la tanda. Una caída manual o un reinicio
+reconstruye la partida y descarta la intención. La pausa mantiene los
+dibujos y cambia el título de la ventana. Al salir de la pausa se descartan
+el tiempo de transición y la fracción acumulada. Escape y el cierre de la
+ventana tienen prioridad sobre las acciones de juego.
+
+La condición de salida se evalúa después de cada paso. En una última tanda
+parcial el contador de simulación vuelve al último paso ejecutado. Una carga
+o una pausa nunca se contabilizan como demora por exceso del límite. El
+contador de descartes por sobrecarga se mantiene durante la sesión, incluidos
+los reinicios.
+
+## Alternativas, límites y verificación
+
+- Multiplicar el paso físico por el tiempo de dibujo cambiaría la trayectoria
+  y la resolución de contactos. Dormir hasta una fecha objetivo tampoco
+  permite compensar un dibujo demasiado lento.
+- El límite heredado de ocho pasos protege frente a demoras largas. Por
+  debajo de 7,5 dibujos por segundo sostenidos se pierde tiempo de juego.
+  La consola publica el número de pasos perdidos por demora.
+- Las pulsaciones de salto se agrupan en una sola intención entre dos pasos.
+  No se reconstruyen las horas exactas de los eventos dentro de una tanda.
+  Un monitor rápido puede mostrar la misma postura dos veces. El modo
+  automático conserva una muestra de la física por cada paso ejecutado.
+- Esta integración usa el reloj existente y el pintor actual. La migración
+  del juego al bucle completo de `Engine` sigue abierta. La prueba de GPU
+  física de la fase 25 sigue teniendo su propio banco de coste por dibujo.

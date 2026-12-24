@@ -39,6 +39,7 @@ bajó C5(d) de 21/400 a 15/400 y las acciones distintas de 2 a 0—. Guardar el 
 pared reintroduciría esa divergencia con otro nombre.
 """
 
+import math
 from dataclasses import dataclass, field
 
 #: Paso de simulación por omisión. El mismo que fija el criterio C12 para la
@@ -76,8 +77,8 @@ class GameClock:
     _acc: float = field(default=0.0, repr=False)
 
     def __post_init__(self) -> None:
-        if self.fixed_dt <= 0.0:
-            raise ValueError(f"fixed_dt={self.fixed_dt}: el paso debe ser positivo")
+        if not math.isfinite(self.fixed_dt) or self.fixed_dt <= 0.0:
+            raise ValueError(f"fixed_dt={self.fixed_dt}: el paso debe ser positivo y finito")
 
     def advance(self, wall_dt: float) -> int:
         """Consume `wall_dt` de pared. Devuelve **cuántos pasos fijos** correr.
@@ -86,11 +87,17 @@ class GameClock:
         de golpe al reanudar es el otro fallo clásico: el juego da un salto
         proporcional a lo que duró el menú.
         """
-        self.wall_frame += 1
-        if self.paused or self.scale == 0.0:
-            return 0
-        if wall_dt < 0.0:
-            raise ValueError(f"wall_dt={wall_dt}: el tiempo de pared no retrocede")
+        # Los escalares de NumPy pueden reducir la precisión del acumulador
+        # completo incluso al multiplicar por una escala de 1.
+        wall_dt = float(wall_dt)
+        scale = float(self.scale)
+        fixed_dt = float(self.fixed_dt)
+        if not math.isfinite(wall_dt) or wall_dt < 0.0:
+            raise ValueError(f"wall_dt={wall_dt}: el intervalo debe ser finito y no negativo")
+        if not math.isfinite(fixed_dt) or fixed_dt <= 0.0:
+            raise ValueError(f"fixed_dt={self.fixed_dt}: el paso debe ser positivo y finito")
+        if not math.isfinite(scale):
+            raise ValueError("la escala de tiempo debe ser finita")
         # **F3.** La misma guarda que la de arriba, que faltaba. Con `scale < 0`
         # el acumulador se hace negativo, `int()` trunca hacia cero y `advance`
         # devuelve pasos **negativos**: medido con escala −1 y 120 frames, pasos
@@ -101,13 +108,23 @@ class GameClock:
         # Se rechaza en vez de saturarse a 0 porque «tiempo hacia atrás» no es un
         # modo del motor: `pause()` y `scale = 0` ya expresan «no avanzar», y una
         # escala negativa solo puede venir de un cálculo equivocado.
-        if self.scale < 0.0:
+        if scale < 0.0:
             raise ValueError(
                 f"scale={self.scale}: la escala de tiempo no puede ser negativa. "
                 "Para detener la simulación, usa `pause()` o `scale = 0`"
             )
-        self._acc += wall_dt * self.scale
-        steps = int(self._acc / self.fixed_dt)
+        if self.paused or scale == 0.0:
+            self.wall_frame += 1
+            return 0
+
+        accumulated = self._acc + wall_dt * scale
+        ticks = accumulated / fixed_dt
+        if not math.isfinite(ticks):
+            raise ValueError("el intervalo escalado desborda el reloj")
+        # A 144 Hz la suma puede quedar a unas ULP del entero y retrasar
+        # un paso completo. El margen se expresa en pasos, no en segundos.
+        steps = int(ticks + 1e-12)
+        self.wall_frame += 1
         if steps > MAX_STEPS:
             self.dropped_steps += steps - MAX_STEPS
             steps = MAX_STEPS
@@ -116,7 +133,7 @@ class GameClock:
             # siempre. Se admite que ese tiempo se perdió.
             self._acc = 0.0
         else:
-            self._acc -= steps * self.fixed_dt
+            self._acc = max(0.0, accumulated - steps * fixed_dt)
         self.sim_frame += steps
         return steps
 

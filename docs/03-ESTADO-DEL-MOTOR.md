@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-24 · **Fases 0–24 cerradas** · [Fase 25, Valle del Arco](fase25-informe.md) en local. Cuatro fallos corregidos y 2.136 pruebas aprobadas con hardware en el servidor. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la autorización para publicar.
+**Fecha de revisión** 2026-12-24 · **Fases 0–24 cerradas** · [Fase 25](fase25-informe.md) en local · [Fase 26, tiempo y controles del valle](fase26-informe.md) en curso por indicación del director. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la autorización para publicar.
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -44,11 +44,11 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | `engine.anim` | 5 | 1.041 | Contactos, mezcla por peso, grafo con *stride warping*, root motion |
 | `engine.physics` | 3 | 947 | Colisión de círculos, solver Jacobi, verificadores, velocidad/masa/gravedad |
 | `engine.audio` | 6 | 918 | Mezclador, panoramización, atenuación, **decodificador WAV** |
-| `engine.platform` | 4 | 901 | Ventana, entrada, mando |
+| `engine.platform` | 4 | 906 | Ventana, entrada, mando |
 | `engine.spatial` | 3 | 878 | Rejilla uniforme, raycast, consulta por radio |
 | `engine.serial` | 4 | 858 | Guardado, carga, checksum, scratch de módulo y su arena por-`World` |
 | `engine.runtime` | 2 | 801 | El bucle de frame y la raíz de composición |
-| `engine.core` | 8 | 764 | Config, relojes, log, política de GC |
+| `engine.core` | 8 | 781 | Config, relojes, log, política de GC |
 | `engine.native` | 4 | 747 | Frontera ctypes y envoltorios del Nivel C |
 | `engine.terrain` | 3 | 618 | Heightmap, muestreo bilineal, gradiente, malla por chunks |
 | `engine.picking` | 2 | 549 | Pase de identificadores y consulta asíncrona |
@@ -66,14 +66,14 @@ y `engine.camera`. Ni la Fase 21 ni la 22 añadieron paquete: creció `assets`,
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **42.961 líneas** · 136 ficheros |
+| **Motor** (`src/engine`, Python) | **42.983 líneas** · 136 ficheros |
 | **Nivel C** (`src/engine/native/*.c`) | **713 líneas** |
-| **Tests** | **48.797 líneas** · 112 ficheros |
-| **Bancos** (`benchmarks/`) | **16.374 líneas** · 60 ficheros Python |
-| **Juegos** (`games/`) | **6.382 líneas** · 21 ficheros |
+| **Tests** | **49.160 líneas** · 113 ficheros |
+| **Bancos** (`benchmarks/`) | **16.486 líneas** · 61 ficheros Python |
+| **Juegos** (`games/`) | **6.478 líneas** · 21 ficheros |
 
-En Python hay **65.171 líneas de pruebas y bancos frente a 49.343 de motor y
-juegos** (32,1 % más). Se cuentan todos los `.py` de esos cuatro directorios.
+En Python hay **65.646 líneas de pruebas y bancos frente a 49.461 de motor y
+juegos** (32,7 % más). Se cuentan todos los `.py` de esos cuatro directorios.
 
 La Fase 14 lo enseñó en un cociente extremo: 294 líneas de producción contra
 2.870 de instrumento, **9,8×**. Y aquí hay que declarar la unidad, porque la
@@ -636,6 +636,18 @@ sirve: a M=1 el impuesto de crear arrays de un elemento domina el trabajo real.
 | Control negativo | Omitir la colisión del puente | Lo rechaza el inventario. Si se omite esa puerta, el personaje cae tras 1/7 |
 | Presupuesto | 2.925 pasos sin GPU | p99 global de 0,7453 ms, 0,3044 suelos. Mediana de p99 de 0,6580 ms en el servidor |
 | Regresiones | C5, C3 y alimentación del audio | Se recuperan las diferencias entre sombras sanas y rotas, la equivalencia de luces y el audio con dibujo |
+
+### Tiempo y controles del valle ([Fase 26](fase26-informe.md))
+
+El CI local con hardware en servidor aprobó 2.174 pruebas, con una omitida,
+cuatro fallos esperados y cero fallos inesperados. El smoke del ECS pasó.
+
+| Pieza | Prueba | Resultado |
+| --- | --- | --- |
+| Tiempo fijo | Intervalos sintéticos constantes de 8 a 360 Hz | 600 pasos en 10 s en las 353 cadencias |
+| Llegada | Desde 15 hasta 144 Hz, seis trayectorias completas | 585 pasos, misma posición, velocidad, cámara, balsa y apoyos en cada paso |
+| Recuperación | Un segundo de demora | Ocho pasos ejecutados y 52 descartes visibles |
+| Pausa | Ventana con cero pasos | Dos imágenes coincidentes, 16 dibujos de submallas por fotograma |
 
 ### Plataforma y contenido
 

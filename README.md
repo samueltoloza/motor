@@ -2,7 +2,7 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 25 · Valle del Arco.** El mismo nivel GLB reúne la representación visual y los cuerpos de colisión. Incluye terreno, bosque, puente, superficies con fricción propia, una balsa móvil y un patio fortificado. [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Informe](docs/fase25-informe.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
+**Fase 26 en curso · Valle del Arco.** La simulación avanza a 60 pasos por segundo de juego. La ventana puede dibujar con otra frecuencia. El nivel conserva las superficies, el puente, el bosque y la balsa de la [fase 25](docs/fase25-informe.md). [Pruebas de cadencia](docs/fase26-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
 
 ### Jugar y comprobar el valle
 
@@ -12,17 +12,18 @@ Con las dependencias instaladas, desde la raíz en PowerShell:
 .venv\Scripts\python.exe -m games.plataformas.jugar_valle --manual
 ```
 
-Cruza el puente, pasa bajo el arco y sube a la balsa dorada. Deja que te transporte y alcanza la línea dorada del patio. WASD mueve al personaje, espacio salta, R reinicia y Escape sale. La placa roja quita vida y la amarilla impulsa. El hielo prolonga el deslizamiento y el barro reduce la velocidad.
+Cruza el puente, pasa bajo el arco y sube a la balsa dorada. Deja que te transporte y alcanza la línea dorada del patio. WASD mueve al personaje, espacio salta, P pausa o reanuda, R reinicia y Escape sale. La placa roja quita vida y la amarilla impulsa. El hielo prolonga el deslizamiento y el barro reduce la velocidad.
 
 | Tarea | Comando con el entorno activado |
 | --- | --- |
 | Ver el recorrido automático | `python -m games.plataformas.jugar_valle --ventana` |
 | Validar la ruta sin ventana | `python -m games.plataformas.jugar_valle` |
+| Comparar cadencias y medir el paso con reloj | `python -m benchmarks.fase26_valle --headless --perfil` |
 | Regenerar el GLB versionado y su vista de inspección | `python -m games.plataformas.valle --png valle.png` |
 | Probar una recocción sin reemplazar el GLB del juego | `python -m games.plataformas.valle --salida copia.glb` |
 | Medir la simulación y perfilar la ruta | `python -m benchmarks.fase25_valle --headless --perfil` |
 | Medir el bucle con dibujo en GPU física | `python -m benchmarks.fase25_valle --ventana --exigir-gpu` |
-| [Comprobar la fase en un PC con GPU](docs/fase25-prueba-pc.md) | `.\scripts\verificar_fase25.ps1 -EnFrio` |
+| [Comprobar el presupuesto de la fase 25 en un PC con GPU](docs/fase25-prueba-pc.md) | `.\scripts\verificar_fase25.ps1 -EnFrio` |
 
 ### Otros ejemplos
 

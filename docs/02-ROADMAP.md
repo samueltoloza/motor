@@ -831,7 +831,31 @@ donde el criterio leía **lo que el guion escribía**. El acta está en
 [`fase22-revision.md`](fase22-revision.md) y la campaña en
 `benchmarks/u10_mutantes.py`.
 
-## Fase 22+ — Sin abrir
+## Continuidad del juego de plataformas
+
+| Fase | Entrega | Estado |
+| --- | --- | --- |
+| [23](fase23-informe.md) | Huella exacta, cápsula y rozamiento | Cerrada con alcance revisado |
+| [24](fase24-informe.md) | Sólidos, topología y vista previa | Cerrada |
+| [25](fase25-informe.md) | Valle del Arco, nivel jugable con dos mallas y física por superficie | Implementada en local. [Medición en PC](fase25-prueba-pc.md) pendiente |
+
+## Fase 26 — Tiempo y controles del Valle del Arco · en curso
+
+Apertura local indicada por el director. El objetivo es llegar al mismo
+punto de la simulación aunque varíe la frecuencia de dibujo. La demo sigue
+siendo `python -m games.plataformas.jugar_valle --manual`.
+
+| Bloque | Criterio observable |
+| --- | --- |
+| 96 · Reloj | Diez segundos a 30, 60, 120 y 144 Hz producen 600 pasos. La ruta termina en el paso 585 y el exceso de demora se publica |
+| 97 · Controles | Salto único, pausa y reinicio sin tiempo acumulado. Entrada y salida antes de mover el personaje |
+| 98 · Verificación | Traza por paso, pruebas de ventana y coste medido frente al recorrido directo |
+
+[Diseño](design/fase26-v1.md) · [Panel](design/fase26-v1-panel.md) ·
+[Enmiendas](design/fase26-v2.md) · [ADR-0009](adr/ADR-0009-tiempo-valle.md) ·
+[Informe de avance](fase26-informe.md).
+
+## Registro histórico de pendientes al terminar la fase 22
 
 Tres bloques: lo que deja la Fase 21, lo que dejó la Fase 20 —con **tres entradas
 ya cerradas y con evidencia**— y lo que sigue acumulado de antes.
