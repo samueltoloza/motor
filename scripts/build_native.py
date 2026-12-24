@@ -149,7 +149,10 @@ def construir(*, verboso: bool = True, destino: Path | None = None) -> int:
 
     # Ruta ABSOLUTA de `cl.exe`: Windows resuelve el ejecutable con el PATH del
     # proceso padre, no con el del `env` que se le pasa.
-    cl = shutil.which("cl.exe", path=entorno.get("PATH", ""))
+    # vcvarsall puede publicar Path o PATH. El dict leído de «set» distingue
+    # mayúsculas aunque el entorno de Windows no las distinga.
+    rutas = next((v for k, v in entorno.items() if k.upper() == "PATH"), "")
+    cl = shutil.which("cl.exe", path=rutas)
     if cl is None:
         print("el entorno de MSVC no publica cl.exe en su PATH", file=sys.stderr)
         return 2

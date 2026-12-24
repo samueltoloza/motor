@@ -123,6 +123,8 @@ class CollisionMesh:
         "_normal",
         "_plane_d",
         "_surface",
+        "_surface_ids",
+        "_surface_params",
         "_v0",
         "_v1",
         "_v2",
@@ -135,6 +137,8 @@ class CollisionMesh:
         faces: np.ndarray,
         *,
         threshold: float = NORMAL_Y_FLOOR,
+        surface_ids: np.ndarray | None = None,
+        surface_params: np.ndarray | None = None,
     ) -> None:
         """Construye la malla desde posiciones e índices.
 
@@ -181,6 +185,22 @@ class CollisionMesh:
         # guarda lo leería como defecto de la clasificación en vez de como lo
         # que es, un defecto del asset.
         alive = length > 0.0
+
+        def channel(values, dtype):
+            if values is None:
+                return np.zeros(int(alive.sum()), dtype=dtype)
+            data = np.asarray(values)
+            if (
+                data.shape != (len(faces),)
+                or data.dtype.kind not in "iu"
+                or np.any(data < 0)
+                or np.any(data > np.iinfo(dtype).max)
+            ):
+                raise ValueError(f"se necesita un entero {dtype} por triángulo original")
+            return data[alive].astype(dtype, copy=False)
+
+        self._surface_ids = channel(surface_ids, np.uint8)
+        self._surface_params = channel(surface_params, np.uint16)
         self._degenerate_dropped = int((~alive).sum())
         if self._degenerate_dropped:
             v0, v1, v2 = v0[alive], v1[alive], v2[alive]
@@ -217,6 +237,8 @@ class CollisionMesh:
             self._v2,
             self._normal,
             self._plane_d,
+            self._surface_ids,
+            self._surface_params,
             self._bbox_xz,
             self._y_range,
         ):
@@ -236,6 +258,16 @@ class CollisionMesh:
         self._marginal_count = int(
             (np.abs(np.abs(self._normal[:, 1]) - threshold) < MARGINAL_BAND).sum()
         )
+
+    @property
+    def surface_ids(self) -> np.ndarray:
+        """Tipo físico por cara útil. La normal sigue decidiendo la clase."""
+        return self._surface_ids
+
+    @property
+    def surface_params(self) -> np.ndarray:
+        """Parámetro opaco del juego por cara útil."""
+        return self._surface_params
 
     @property
     def count(self) -> int:

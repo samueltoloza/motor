@@ -259,7 +259,7 @@ class _Pintor:
     vista de `follow_view_proj`, que es el 73.
     """
 
-    def __init__(self, malla, gltf: dict, binario, materiales) -> None:
+    def __init__(self, malla, gltf: dict, binario, materiales, *, extras=()) -> None:
         #: La malla que le dieron. Se guarda para que `R5` pueda comprobar que
         #: es **el mismo objeto** que usa la colision, y no una copia igual.
         self.malla = malla
@@ -273,7 +273,14 @@ class _Pintor:
         )
         from engine.rhi import TextureFormat, TextureUsage, create_graphics_context
 
-        self.ventana = Window(WindowConfig(title="Motor - plataformas", width=1280, height=720))
+        self.ventana = Window(
+            WindowConfig(
+                title="Motor - Valle del Arco" if extras else "Motor - plataformas",
+                width=1280,
+                height=720,
+                resizable=not extras,
+            )
+        )
         self.ventana.__enter__()
         self.gfx = create_graphics_context(self.ventana)
         self.gfx.__enter__()
@@ -284,12 +291,15 @@ class _Pintor:
         # devuelve `None` por material y se registran igual: un material sin
         # textura se ve de su color desde esta fase, que es justo lo que antes no
         # pasaba —salía blanco y lo que separaba los colores era la iluminación.
-        texturas = load_gltf_textures(gltf, binario, materiales, used=malla.materials_used)
-        slots = register_gltf_materials(
-            self.tabla, materiales, used=malla.materials_used, textures=texturas
-        )
+        usados = tuple(dict.fromkeys(i for pieza in (malla, *extras) for i in pieza.materials_used))
+        texturas = load_gltf_textures(gltf, binario, materiales, used=usados)
+        slots = register_gltf_materials(self.tabla, materiales, used=usados, textures=texturas)
         self.feature = LevelFeature(self.gfx, malla, self.tabla, slots)
         self.feature.build(None, RenderDestination.of_color(self.gfx.surface_format))
+        self.moviles = [LevelFeature(self.gfx, pieza, self.tabla, slots) for pieza in extras]
+        for pieza in self.moviles:
+            pieza.build(None, RenderDestination.of_color(self.gfx.surface_format))
+        self.captura = None
         ancho, alto = self.ventana.framebuffer_size
         self._depth = self.gfx.create_texture(
             width=ancho,
@@ -301,7 +311,7 @@ class _Pintor:
         self._tam = (ancho, alto)
         self.frames_dibujados = 0
 
-    def frame(self, camara) -> bool:
+    def frame(self, camara, posiciones=(), *, capturar=False) -> bool:
         """Un frame. Devuelve `False` si la ventana se cerro."""
         from engine.render import follow_view_proj
         from engine.rhi import ColorAttachment, DepthAttachment
@@ -310,7 +320,13 @@ class _Pintor:
         if self.ventana.should_close:
             return False
         ancho, alto = self._tam
-        self.feature.set_camera(follow_view_proj(camara, ancho / alto))
+        vp = follow_view_proj(camara, ancho / alto)
+        self.feature.set_camera(vp)
+        for pieza, origen in zip(self.moviles, posiciones, strict=True):
+            # Vectores fila. La normal no cambia con una traslación.
+            matriz = np.eye(4, dtype=np.float32)
+            matriz[3, :3] = origen
+            pieza.set_camera(matriz @ vp)
         # La tabla la sincroniza `LevelFeature.extract`, dentro del frame. Aqui
         # se llamaba a mano, y eso tapaba que la feature NO lo hacia: el nivel
         # salia negro y los bancos pasaban porque el banco hacia el montaje.
@@ -320,6 +336,8 @@ class _Pintor:
             # un error: se salta el frame y la simulacion sigue.
             return True
         self.feature.extract(frame)
+        for pieza in self.moviles:
+            pieza.extract(frame)
         rp = frame.render_pass(
             colors=(
                 # `backbuffer` es del FRAME, no del contexto: se adquiere
@@ -331,12 +349,22 @@ class _Pintor:
             label="slice-nivel",
         )
         self.feature.render(rp)
+        for pieza in self.moviles:
+            pieza.render(rp)
         rp.end()
+        if capturar:
+            frame.request_backbuffer_read(width=ancho, height=alto)
         frame.finish()
+        if capturar:
+            self.captura = np.frombuffer(frame.backbuffer_pixels, dtype=np.uint8).reshape(
+                alto, ancho, 4
+            )
         self.frames_dibujados += 1
         return True
 
     def cerrar(self) -> None:
+        for pieza in self.moviles:
+            pieza.close()
         self.feature.close()
         self.tabla.close()
         self.gfx.__exit__(None, None, None)

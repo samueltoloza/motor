@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha:** 2026-12-23 · **Fases 0–24 cerradas** · **2.062 passed (+4 fallos de plataforma/deuda declarados)** con `--hardware`
+**Fecha de revisión** 2026-12-24 · **Fases 0–24 cerradas** · [Fase 25, Valle del Arco](fase25-informe.md) implementada en local con reservas de rendimiento y hardware. 1.851 pruebas aprobadas sin GPU. Publicación remota pendiente de autorización.
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -13,9 +13,13 @@ pieza**. No sustituye a los informes de fase: cada número de aquí sale de uno 
 ellos y enlaza a él. Lo que añade es la vista de conjunto — qué se optimizó, con
 qué factor, y qué sigue sin cerrarse.
 
-**Máquina de referencia, la misma en las veintitrés fases:** Intel Core i7-1065G7 (Ice
+**Máquina de referencia histórica** Intel Core i7-1065G7 (Ice
 Lake, 4c/8t) · 16 GB · Intel Iris Plus (iGPU) · Windows 10 · CPython 3.14.6
 (MSVC, GIL) · numpy 2.5.1 · wgpu-py 0.31.1 · glfw 2.10.2.
+
+La fase 25 se midió en otro equipo con Python 3.14.5 y adaptadores de
+pantalla básico y remoto de Microsoft. Los tiempos en ventana no son
+comparables con los de la Iris Plus.
 
 **Estado térmico: portátil de refrigeración pasiva, no controlado salvo donde se
 dice.** Es una condición, no una excusa: la Constitución §4.1 exige declararla, y
@@ -30,11 +34,11 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | Paquete | Ficheros | Líneas | Qué es |
 |---|---|---|---|
 | `engine.render` | 23 | 8.984 | Features, pases, PBR, sombras y cascadas, post, raymarcher, partículas, skinning, transform, terreno, **nivel por submalla** |
-| `engine.assets` | 12 | 4.301 | Identidad, cocinado, glTF **con grafo de nodos y materiales**, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
+| `engine.assets` | 12 | 4.700 | Identidad, cocinado, glTF **con grafo de nodos y materiales**, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
 | `engine.net` | 10 | 3.896 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
 | `engine.rhi` | 4 | 3.001 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
-| `engine.collision` | 7 | 2.604 | **Fase 20/23.** Malla de triángulos, rejilla con **huella exacta SAT 2D**, consultas, raycast, cápsula cableada, rozamiento y pendiente |
-| `engine.geometry` | 7 | 3.633 | **Fase 24.** Sólidos inmutables, DSL declarativo `pipe`, auditoría/reparación topológica, simplificación coplanar y preview PNG sin GPU |
+| `engine.collision` | 7 | 4.171 | Malla de triángulos, rejilla SAT 2D, consultas, rayos, cápsula y reglas por superficie |
+| `engine.geometry` | 8 | 3.964 | Sólidos, `pipe`, topología, simplificación, vista PNG, jerarquía, terrenos y cocinado de niveles |
 | `engine.ecs` | 8 | 1.846 | Arquetipos columnar, queries duales, command buffers, prefabs y escenas |
 | `engine.light` | 4 | 1.142 | Luces, clustering Forward+, IBL difuso y especular |
 | `engine.anim` | 5 | 1.041 | Contactos, mezcla por peso, grafo con *stride warping*, root motion |
@@ -52,7 +56,7 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | `engine.jobs` | 3 | 480 | Scheduler declarativo, ejecutores |
 | `engine.ai` | 3 | 361 | Utilidad y decisión vectorizada |
 | `engine.compute` | 2 | 289 | Kernels de compute |
-| `engine.camera` | 2 | 274 | **Fase 20.** Cámara de seguimiento con colisión |
+| `engine.camera` | 2 | 279 | Cámara de seguimiento con rayos vectorizados o escalares |
 | `engine.ui` | 3 | 251 | Interfaz inmediata |
 
 **Dos paquetes nuevos en dos fases**, los dos de la [20](fase20-informe.md): `engine.collision`, que es
@@ -62,18 +66,14 @@ y `engine.camera`. Ni la Fase 21 ni la 22 añadieron paquete: creció `assets`,
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **42.416 líneas** · 135 ficheros |
+| **Motor** (`src/engine`, Python) | **42.916 líneas** · 136 ficheros |
 | **Nivel C** (`src/engine/native/*.c`) | **713 líneas** |
-| **Tests** | **48.184 líneas** · 111 ficheros · 2.062 passed (+4 de plataforma/deuda en corrida `-Hardware`) |
-| **Bancos** (`benchmarks/`) | **15.768 líneas** · 58 ficheros |
-| **Juegos** (`games/`) | **5.659 líneas** · 19 ficheros |
-| **Documentación** (`docs/`) | **30.446 líneas** · 106 ficheros |
+| **Tests** | **48.550 líneas** · 112 ficheros |
+| **Bancos** (`benchmarks/`) | **16.252 líneas** · 60 ficheros Python |
+| **Juegos** (`games/`) | **6.321 líneas** · 21 ficheros |
 
-La proporción que importa, y **sigue separándose**: hay **más líneas de test y
-banco (58.769) que de motor y juego (42.640)**. En la Fase 11 estaban casi
-empatadas (30.186 contra 27.845), en la 13 el instrumento pesaba un 15 % más, en
-la 14 un 23 %, en la 15 un 27 %, en la 16 un 31 %, en la 19 un 34 %, y hoy un
-**38 %**.
+En Python hay **64.802 líneas de pruebas y bancos frente a 49.237 de motor y
+juegos** (31,6 % más). Se cuentan todos los `.py` de esos cuatro directorios.
 
 La Fase 14 lo enseñó en un cociente extremo: 294 líneas de producción contra
 2.870 de instrumento, **9,8×**. Y aquí hay que declarar la unidad, porque la
@@ -627,6 +627,15 @@ sirve: a M=1 el impuesto de crear arrays de un elemento domina el trabajo real.
 | **Preview PNG sin GPU** (`G7`) | Round-trip PNG bit a bit y cuadrícula 2×2 ortográfica con z-buffer | 4 cuadrantes distintos, *backface culling* verificado, malla vacía = 0 px de primer plano |
 | **Circuito `.glb` y revisión adversarial** (`G8`) | `to_glb` válido sin paleta, `validate_glb_topology` sin colisiones y revisión de 2 tandas ([acta](fase24-revision.md)) | **37/37** confirmados y corregidos (**10 corruptores, 19 serios, 8 menores**); **13/14** mutantes reales muertos (`M7` redundante, `M15` control vivo) |
 
+### Valle del Arco ([Fase 25](fase25-informe.md))
+
+| Pieza | Prueba | Resultado |
+|---|---|---|
+| Escena dual | Cocinado y recarga con 120 piezas | 22.898 triángulos visuales y 2.498 físicos, incluyendo la balsa |
+| Recorrido sin GPU | Cruce del puente, hielo, barro, paso cubierto y balsa | 7/7 hitos en 585 pasos, 1,035 m de transporte |
+| Control negativo | Omitir la colisión del puente | Lo rechaza el inventario. Si se omite esa puerta, el personaje cae tras 1/7 |
+| Presupuesto | 2.925 pasos de producto | p99 global de 1,9412 ms, 0,7363 suelos. El tiempo absoluto varía por ronda |
+
 ### Plataforma y contenido
 
 | Pieza | Qué se garantiza | El número |
@@ -892,7 +901,9 @@ exactamente lo que esta lista existe para impedir.
 | 63 | **`C14` no se puede arbitrar en esta máquina.** Salió `XPASS(strict)` una vez bajo la carga del CI completo; **cinco corridas aisladas después dan ROJO las cinco** —119 %, 126 %, 116 %, 109 %, 127 % del umbral— con la dispersión de la máquina entre **2,06 y 3,04** contra la frontera de 1,30. La distancia al umbral (9–27 %) cabe dentro de la dispersión: el instrumento no resuelve la pregunta. El `strict=True` hizo su trabajo — avisar en vez de pasar en silencio | Fase 22 |
 | 64 | **El desempate por distancia de `closest_contact` puede ser código muerto.** Entró para arreglar 72 discrepancias de apoyo y era cierto entonces; el arreglo posterior de `_pick_support` absorbió su trabajo. Medido: **0 diferencias en 16.813 contactos de 100.800 posiciones**, batería completa sin fallos, 484 cuerpos idénticos. **No se retira**: «no encontré un caso» no es «no existe ninguno», y el coste está cronometrado en ×1,00 | Fase 22 |
 | 65 | **Los 23 cuerpos de `U3` entre 2,5e-05 y 5,0e-05 m** de divergencia entre los dos caminos. Es ruido de `float32` acumulado y está dentro del régimen que la tolerancia declara, pero conviene que se sepa que existen: el peor de 2.025 es exactamente el listón | Fase 22 |
-| 66 | **`test_backbuffer.py::TestC21` (×2) difiere 1 LSB en verde**: `(137, 188, 225, 255)` contra `(137, 187, 225, 255)` en clear `0,5` lineal. El valor sRGB exacto es `187,516`, justo en la frontera de redondeo del driver/GPU. Observado al cerrar la Fase 24 (ajeno a `engine.geometry`) | Fase 24 |
+| 66 | **Cerrada en F25.** En `test_backbuffer.py::TestC21` (×2) el canal verde de 0,5 lineal da 187,516 sRGB. Se admiten sólo 187 o 188 con los otros bytes exactos | Fase 24 |
+| 67 | **Cuatro casos con hardware** reproducidos también sobre `bf2cbef`. Dos de cascadas, uno de equivalencia de luces y uno de audio con dibujo. [Resultados y control](fase25-informe.md) | Observados en F25 |
+| 68 | **Presupuesto del valle**. El p99 por ronda cumple en suelos, pero la mediana de los cinco p99 es 1,9715 ms. Tampoco se acreditan 6 ms de Python total ni 60 FPS | Fase 25 |
 
 ---
 

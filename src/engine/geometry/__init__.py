@@ -5,6 +5,16 @@ Capa L2: solo stdlib, `numpy`, `engine.core`, `engine.assets` y
 """
 
 from engine.geometry.errors import GeometryError
+from engine.geometry.level import (
+    LevelGroup,
+    LevelPart,
+    LoadedLevel,
+    MovingPart,
+    compile_level,
+    height_patch,
+    load_level,
+    path_strip,
+)
 from engine.geometry.pipe import DEFAULT_MAX_OPS, parse_pipe
 from engine.geometry.preview import encode_png, render_preview, render_quad_preview
 from engine.geometry.solid import Solid, chamfer_polygon
@@ -31,14 +41,22 @@ __all__ = [
     "DEFAULT_PLANE_TOL",
     "DEFAULT_WELD_EPS",
     "GeometryError",
+    "LevelGroup",
+    "LevelPart",
+    "LoadedLevel",
+    "MovingPart",
     "RepairReport",
     "Solid",
     "TopologyReport",
     "chamfer_polygon",
+    "compile_level",
     "ear_clip_2d",
     "encode_png",
+    "height_patch",
     "inspect_topology",
+    "load_level",
     "parse_pipe",
+    "path_strip",
     "render_preview",
     "render_quad_preview",
     "repair_mesh",

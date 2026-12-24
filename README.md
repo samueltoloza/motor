@@ -2,7 +2,28 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Estado:** Fase 5b cerrada — **el circuito está cerrado**: un `.glb` de disco se cocina, se carga con memmap y se dibuja; varias mallas conviven con un draw cada una; y te mueves por la escena con teclado y ratón mientras editas el asset y aparece solo. Informes: [1](docs/fase1-informe.md) · [2](docs/fase2-informe.md) · [3](docs/fase3-informe.md) · [4](docs/fase4-informe.md) · [5a](docs/fase5-informe.md) · [5b](docs/fase5b-informe.md). Siguiente: Fase 5c — texturas y materiales.
+**Fase 25 · Valle del Arco.** El mismo nivel GLB reúne la representación visual y los cuerpos de colisión. Incluye terreno, bosque, puente, superficies con fricción propia, una balsa móvil y un patio fortificado. [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Informe](docs/fase25-informe.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
+
+### Jugar y comprobar el valle
+
+Con las dependencias instaladas, desde la raíz en PowerShell:
+
+```powershell
+.venv\Scripts\python.exe -m games.plataformas.jugar_valle --manual
+```
+
+Cruza el puente, pasa bajo el arco y sube a la balsa dorada. Deja que te transporte y alcanza la línea dorada del patio. WASD mueve al personaje, espacio salta, R reinicia y Escape sale. La placa roja quita vida y la amarilla impulsa. El hielo prolonga el deslizamiento y el barro reduce la velocidad.
+
+| Tarea | Comando con el entorno activado |
+| --- | --- |
+| Ver el recorrido automático | `python -m games.plataformas.jugar_valle --ventana` |
+| Validar la ruta sin ventana | `python -m games.plataformas.jugar_valle` |
+| Regenerar el GLB versionado y su vista de inspección | `python -m games.plataformas.valle --png valle.png` |
+| Probar una recocción sin reemplazar el GLB del juego | `python -m games.plataformas.valle --salida copia.glb` |
+| Medir la simulación y perfilar la ruta | `python benchmarks/fase25_valle.py` |
+| Medir por separado el bucle con dibujo | `python benchmarks/fase25_valle.py --ventana` |
+
+### Otros ejemplos
 
 Pruébalo: `uv run python examples/visor_glb.py --editar` (WASD para moverte, ratón derecho para mirar; la pirámide se reescribe sola cada 2 s y la verás cambiar sin reiniciar).
 
@@ -41,5 +62,7 @@ Ejemplos acompañantes: `uv run python examples/tutorial_particulas.py` (paso a 
 4. [ADR-0004](docs/adr/ADR-0004-ecs.md) — ECS de arquetipos con columnas numpy SoA; API de queries dual
 5. [ADR-0005](docs/adr/ADR-0005-concurrencia.md) — Scheduler declarativo con ejecutores intercambiables
 6. [ADR-0006](docs/adr/ADR-0006-modos-ejecucion.md) — Modos desarrollo/rendimiento como contrato de primera clase
+7. [ADR-0007](docs/adr/ADR-0007-audio.md) — Audio
+8. [ADR-0008](docs/adr/ADR-0008-niveles.md) — Escenas con representación visual y física independiente
 
 Las decisiones se fundamentan en una investigación multi-agente con verificación adversarial (2026-07-25) sobre el estado real de Python 3.14 (free-threading, subinterpretadores, JIT, reversión del GC incremental en 3.14.5), el ecosistema gráfico Python (wgpu-py/WebGPU) y los precedentes históricos de motores en Python.

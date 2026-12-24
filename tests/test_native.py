@@ -621,6 +621,17 @@ class TestConstruccion:
         )
         assert output.returncode == 0, "el artefacto nativo NO está ignorado por git"
 
+    @pytest.mark.parametrize("clave", ["Path", "PATH"])
+    def test_localiza_compilador_sin_depender_de_mayusculas(self, monkeypatch, clave, tmp_path):
+        from scripts import build_native
+
+        entorno = {clave: str(tmp_path)}
+        monkeypatch.setattr(build_native, "entorno_msvc", lambda: (entorno, ""))
+        rutas = []
+        monkeypatch.setattr(build_native.shutil, "which", lambda nombre, path: rutas.append(path))
+        assert build_native.construir(verboso=False, destino=tmp_path / "prueba.dll") == 2
+        assert rutas == [str(tmp_path)]
+
     @requiere_nativo
     def test_dos_construcciones_dan_el_mismo_hash(self) -> None:
         """ "Reproducible" definido: dos construcciones consecutivas desde el

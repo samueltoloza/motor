@@ -165,6 +165,18 @@ _UPRIGHT_EPS = 1e-5
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class SurfacePhysics:
+    """Coeficiente de Coulomb y coseno del límite de pendiente andable."""
+
+    friction: float
+    walkable_ny: float = WALKABLE_NY
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.friction) or self.friction < 0 or not 0 <= self.walkable_ny <= 1:
+            raise ValueError("rozamiento finito no negativo y umbral entre 0 y 1 requeridos")
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class SupportContact:
     """El contacto que sostiene a un cuerpo. **Una definición, no cuatro.**
 
@@ -190,6 +202,11 @@ class SupportContact:
     normal: tuple[float, float, float]
     point: tuple[float, float, float]
     distance: float
+    triangle: int = -1
+    surface_id: int = 0
+    surface_param: int = 0
+    walkable_ny: float = WALKABLE_NY
+    friction: float = 0.0
 
     @property
     def slope_deg(self) -> float:
@@ -217,7 +234,7 @@ class SupportContact:
         **sostiene**: por encima de 60° no hay ni contacto de apoyo. Este otro
         decide, entre los que te sostienen, cuáles te dejan quieto.
         """
-        return self.normal[1] >= WALKABLE_NY
+        return self.normal[1] >= self.walkable_ny
 
     @property
     def is_static(self) -> bool:
@@ -492,7 +509,7 @@ class DynamicWorld:
         #: para que el banco pueda saborearlas**: son el sabotaje de `S7c`, y
         #: un sabotaje que el test simula por su cuenta no ataca este código.
         self._holding: dict[int, np.ndarray] = {}
-        self._support_contact: tuple[np.ndarray, np.ndarray] | None = None
+        self._support_contact: tuple[np.ndarray, ...] | None = None
         self._transported = 0.0
 
     def add(self, mesh: DynamicMesh) -> None:
@@ -531,11 +548,18 @@ class DynamicWorld:
         fuera: list[SupportContact | None] = [None] * n
         if self._support_contact is None:
             return tuple(fuera)
-        rows, direccion, point, dist, source = self._support_contact
+        rows, direccion, point, dist, source, triangles = self._support_contact
+        grids = {obj.source_id: obj.grid for obj in self._dynamic}
+        grids[STATIC_SOURCE] = self._static
         for i in range(len(rows)):
             row = int(rows[i])
+            mesh = grids[int(source[i])].mesh
+            tri = int(triangles[i])
             fuera[row] = SupportContact(
                 source=int(source[i]),
+                triangle=tri,
+                surface_id=int(mesh.surface_ids[tri]),
+                surface_param=int(mesh.surface_params[tri]),
                 normal=(float(direccion[i][0]), float(direccion[i][1]), float(direccion[i][2])),
                 point=(float(point[i][0]), float(point[i][1]), float(point[i][2])),
                 distance=float(dist[i]),
@@ -680,7 +704,12 @@ class DynamicWorld:
         # escalar del subsistema 75 al discrepar del vectorizado: es lo que un
         # criterio diferencial existe para cazar, y ningun criterio de posicion
         # podia verlo -- la posicion sale identica.
-        order = np.lexsort((source, dist_h, rank, rows))
+        triangles = np.concatenate([c.tri for c in contacts])[holds]
+        # La raíz en float32 puede empatar una cara y su arista a 0,2 mm
+        # del cambio de material. Conservar la distancia cuadrada en doble.
+        offsets = positions[rows].astype(np.float64) - point
+        distance_key = np.einsum("ij,ij->i", offsets, offsets)
+        order = np.lexsort((triangles, source, distance_key, rank, rows))
         r = rows[order]
         first = np.empty(len(r), dtype=bool)
         first[0] = True
@@ -706,6 +735,7 @@ class DynamicWorld:
             point[sel].astype(np.float32),
             dist_h[sel].astype(np.float32),
             source[sel],
+            triangles[sel],
         )
         return support
 
@@ -1280,7 +1310,9 @@ class ScalarDynamicWorld:
         for source in self._dynamic:
             source.previous = source.transform
 
-    def _pick_support(self, points, radius, medio_eje: float = 0.0):
+    def _pick_support(
+        self, points, radius, medio_eje=0.0, *, surfaces=None, friction=0.0, walkable_ny=WALKABLE_NY
+    ):
         """La fuente que sostiene a cada cuerpo, y su contacto.
 
         Con `medio_eje > 0` el cuerpo es una **capsula** y el apoyo se busca
@@ -1311,7 +1343,7 @@ class ScalarDynamicWorld:
                 # 48,5 grados de discrepancia en `slope_deg` y los 3,7e-02 m de
                 # deriva de trayectoria. Ver `ScalarCollider.contacts_within`.
                 for found in self._contacts_from(owner, source_id, px, py, pz, reach):
-                    dist, dx, dy, dz, qx, qy, qz = found
+                    dist, dx, dy, dz, qx, qy, qz, tri = found
                     if dy < self._support_ny:
                         continue
                         # Cuantizar la altura antes de comparar es lo que hace que el
@@ -1324,17 +1356,30 @@ class ScalarDynamicWorld:
                         # contactos de la misma fuente a la misma altura empataban en
                         # todas las claves y decidia el orden de recorrido.
                     rank = -math.floor(qy / SUPPORT_EPS_Y)
-                    key = (rank, dist, source_id)
+                    key = (rank, dist, source_id, tri)
                     if best is None or key < best[0]:
-                        best = (key, source_id, (dx, dy, dz), (qx, qy, qz), dist)
+                        collider = owner if source_id == STATIC_SOURCE else owner.collider
+                        best = (key, source_id, (dx, dy, dz), (qx, qy, qz), dist, collider, tri)
             if best is None:
                 support.append(STATIC_SOURCE - 1)
                 contacts.append(None)
             else:
-                _key, source_id, normal, point, dist = best
+                _key, source_id, normal, point, dist, collider, tri = best
+                kind = collider.surface_ids[tri]
+                rule = surfaces.get(kind) if surfaces else None
                 support.append(source_id)
                 contacts.append(
-                    SupportContact(source=source_id, normal=normal, point=point, distance=dist)
+                    SupportContact(
+                        source=source_id,
+                        normal=normal,
+                        point=point,
+                        distance=dist,
+                        triangle=tri,
+                        surface_id=kind,
+                        surface_param=collider.surface_params[tri],
+                        walkable_ny=walkable_ny if rule is None else rule.walkable_ny,
+                        friction=friction if rule is None else rule.friction,
+                    )
                 )
         self._support = support
         self._support_contact = contacts
@@ -1348,7 +1393,7 @@ class ScalarDynamicWorld:
     def _contacts_from(self, owner, source_id, px, py, pz, reach):
         """**Todos** los contactos de una fuente contra un punto, en mundo.
 
-        Devuelve `[(dist, nx, ny, nz, qx, qy, qz)]`. La direccion es la de
+        Devuelve `[(dist, nx, ny, nz, qx, qy, qz, tri)]`. La direccion es la de
         salida `(p - q)/|p - q|`, y la normal del triangulo solo cuando el punto
         cae exactamente encima y aquella es indefinida.
         """
@@ -1373,14 +1418,14 @@ class ScalarDynamicWorld:
                 continue
             if dist > 0.0:
                 fuera.append(
-                    (dist, (px - qx) / dist, (py - qy) / dist, (pz - qz) / dist, qx, qy, qz)
+                    (dist, (px - qx) / dist, (py - qy) / dist, (pz - qz) / dist, qx, qy, qz, tri)
                 )
             elif normals is not None:
                 nx, ny, nz = normals[tri]
-                fuera.append((0.0, nx, ny, nz, qx, qy, qz))
+                fuera.append((0.0, nx, ny, nz, qx, qy, qz, tri))
             else:
                 nx, ny, nz = _dir12(local.transform, *local.collider.triangle_normals[tri])
-                fuera.append((0.0, nx, ny, nz, qx, qy, qz))
+                fuera.append((0.0, nx, ny, nz, qx, qy, qz, tri))
         return fuera
 
     def step(
@@ -1399,6 +1444,7 @@ class ScalarDynamicWorld:
         height: float | None = None,
         friction: float = 0.0,
         walkable_ny: float = WALKABLE_NY,
+        surfaces: dict[int, SurfacePhysics] | None = None,
         stats: dict | None = None,
     ):
         """Un frame: transportar, integrar en subpasos, resolver y recalcular.
@@ -1412,6 +1458,13 @@ class ScalarDynamicWorld:
         frontera anularia la ventaja entera, porque el impuesto que este camino
         evita es justamente el de crear arrays diminutos.
         """
+        if not math.isfinite(friction) or friction < 0 or not 0 <= walkable_ny <= 1:
+            raise ValueError("rozamiento o umbral de pendiente inválido")
+        if surfaces is not None and any(
+            type(key) is not int or not 0 <= key <= 255 or not isinstance(rule, SurfacePhysics)
+            for key, rule in surfaces.items()
+        ):
+            raise ValueError("se esperaba una regla física por identificador de 8 bits")
         k = (
             substeps
             if substeps is not None
@@ -1498,7 +1551,9 @@ class ScalarDynamicWorld:
                     # frame**, peor 1,2426e-02 m, y quitar el deslizamiento en bucle bajaba
                     # ese caso a 2,07e-06 -- un factor de 6.000. Ademas `contacts_resolved`,
                     # el observable «honesto» que la fase publica, salia 278 contra 445.
-        self._pick_support(points, radius, medio_eje)
+        self._pick_support(
+            points, radius, medio_eje, surfaces=surfaces, friction=friction, walkable_ny=walkable_ny
+        )
 
         # **Primer deslizamiento: contra el contacto mas CERCANO.** Sin filtro de
         # penetracion -- el vectorizado pasa `radius=None` a `_deepest` por el
@@ -1536,8 +1591,8 @@ class ScalarDynamicWorld:
                 # **El rozamiento, y va DESPUES de los dos deslizamientos.** Antes, la
                 # componente que el deslizamiento va a quitar entraria en el modulo
                 # tangencial y el rozamiento frenaria de mas.
-        if friction > 0.0:
-            self._apply_friction(speeds, friction, walkable_ny, gravity, dt)
+        if friction > 0.0 or surfaces:
+            self._apply_friction(speeds, gravity, dt)
 
         if stats is not None:
             stats["substeps"] = k
@@ -1546,7 +1601,7 @@ class ScalarDynamicWorld:
 
         return [tuple(p) for p in points], [tuple(v) for v in speeds]
 
-    def _apply_friction(self, speeds, friction, walkable_ny, gravity, dt) -> None:
+    def _apply_friction(self, speeds, gravity, dt) -> None:
         """Rozamiento de Coulomb sobre el contacto de apoyo.
 
         ## Por qué Coulomb y no una caída exponencial
@@ -1572,20 +1627,15 @@ class ScalarDynamicWorld:
         topografía: con un solo umbral a 60 grados, una cuesta de 45 se anda
         igual que un suelo llano.
 
-        ## Lo que NO hace todavía, dicho
-
-        El umbral y el coeficiente son **del mundo**, no del triángulo. La
-        referencia los saca del tipo de superficie —`VERY_SLIPPERY` a 10 grados,
-        `NOT_SLIPPERY` sin umbral— y eso llega con el subsistema 82, que necesita
-        el canal por triángulo. Hasta entonces el motor tiene una topografía y
-        no tiene hielo.
+        El apoyo elegido ya trae la regla de su tipo o los valores del mundo
+        si la tabla no define ese tipo. El juego consulta el mismo umbral.
         """
         load = abs(gravity)
         for row, contact in enumerate(self._support_contact or ()):
             if contact is None:
                 continue
             nx, ny, nz = contact.normal
-            if ny < walkable_ny:
+            if not contact.walkable or not contact.friction:
                 continue
             speed = speeds[row]
             # La tangencial es lo que queda tras quitar la normal. Los dos
@@ -1601,7 +1651,7 @@ class ScalarDynamicWorld:
                 # `mu * carga_normal * dt`: lo maximo que el rozamiento puede quitar
                 # en un frame. La carga es `|g| * ny` -- en una cuesta el cuerpo pesa
                 # menos contra el plano, y por eso resbala antes.
-            delta = friction * load * ny * dt
+            delta = contact.friction * load * ny * dt
             scale = 0.0 if mag <= delta else (mag - delta) / mag
             speed[0] = tx * scale + nx * vn
             speed[1] = ty * scale + ny * vn

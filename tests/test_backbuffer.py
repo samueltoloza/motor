@@ -33,10 +33,10 @@ from suelo_fijo import SUELO_DE_REFERENCIA_MS, dispersion, en_suelos, muestrear
 ANCHO, ALTO = 256, 128
 
 #: El color del panel y su codificación esperada. `(0,25 · 0,5 · 0,75)` lineal,
-#: en sRGB de 8 bits, da (137, 187, 225) — que en la superficie BGRA son los
-#: (225, 187, 137) que el panel publicó, y que la RHI reordena a RGBA.
+#: en sRGB da 187,516 en verde. Se observaron los dos enteros adyacentes
+#: según el adaptador. En los demás canales se exige el mismo byte.
 CLEAR = (0.25, 0.5, 0.75, 1.0)
-RGBA_ESPERADO = (137, 187, 225, 255)
+RGBA_ESPERADOS = {(137, 187, 225, 255), (137, 188, 225, 255)}
 
 
 def _motor(*, width: int = ANCHO, height: int = ALTO):
@@ -81,7 +81,7 @@ class TestC21:
             px = _clear_y_leer(engine, width=64, height=16)
         finally:
             engine.close()
-        assert tuple(int(c) for c in px[0, 0]) == RGBA_ESPERADO
+        assert tuple(int(c) for c in px[0, 0]) in RGBA_ESPERADOS
         assert np.all(px == px[0, 0]), "el clear no es uniforme; se leyó otra cosa"
 
     def test_el_swizzle_lo_hace_la_rhi_y_no_el_llamante(self) -> None:
@@ -197,7 +197,7 @@ class TestC21:
         finally:
             engine.close()
         assert px.shape == (7, 100, 4)
-        assert tuple(int(c) for c in px[0, 0]) == RGBA_ESPERADO
+        assert tuple(int(c) for c in px[0, 0]) in RGBA_ESPERADOS
 
 
 @pytest.mark.gpu

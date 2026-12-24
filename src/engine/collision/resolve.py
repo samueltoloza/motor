@@ -327,6 +327,7 @@ class ScalarCollider:
     """
 
     __slots__ = (
+        "_bounds",
         "_cell_size",
         "_cells_x",
         "_cells_z",
@@ -342,15 +343,20 @@ class ScalarCollider:
         "_v2",
         "_y_hi",
         "_y_lo",
+        "surface_ids",
+        "surface_params",
     )
 
     def __init__(self, grid: TriangleGrid) -> None:
         mesh = grid.mesh
         self._v0 = mesh.v0.tolist()
+        self._bounds = mesh.bbox_xz.tolist()
         self._v1 = mesh.v1.tolist()
         self._v2 = mesh.v2.tolist()
         self._normal = mesh.normal.tolist()
         self._surface = mesh.surface.tolist()
+        self.surface_ids = tuple(mesh.surface_ids.tolist())
+        self.surface_params = tuple(mesh.surface_params.tolist())
         self._y_lo = mesh.y_range[:, 0].tolist()
         self._y_hi = mesh.y_range[:, 1].tolist()
         self._order = grid.order.tolist()
@@ -371,10 +377,19 @@ class ScalarCollider:
         único camino.
         """
         floats = len(self._v0) * 9 + len(self._normal) * 3 + len(self._y_lo) * 2
-        return floats * 32 + (len(self._order) + len(self._start)) * 8
+        return (floats + len(self._bounds) * 4) * 32 + (
+            len(self._order) + len(self._start) + 2 * len(self.surface_ids)
+        ) * 8
 
     def _candidates(
-        self, x: float, z: float, y: float, radius: float, y_reach: float | None = None
+        self,
+        x: float,
+        z: float,
+        y: float,
+        radius: float,
+        y_reach: float | None = None,
+        *,
+        z_reach: float | None = None,
     ) -> list[int]:
         """Triángulos al alcance del cuerpo. Caja dilatada, como el camino de numpy.
 
@@ -387,8 +402,11 @@ class ScalarCollider:
         cs = self._cell_size
         cx0 = int((x - radius - self._min_x) // cs)
         cx1 = int((x + radius - self._min_x) // cs)
-        cz0 = int((z - radius - self._min_z) // cs)
-        cz1 = int((z + radius - self._min_z) // cs)
+        rz = radius if z_reach is None else z_reach
+        cz0 = int((z - rz - self._min_z) // cs)
+        cz1 = int((z + rz - self._min_z) // cs)
+        if cx1 < -1 or cz1 < -1 or cx0 > self._cells_x or cz0 > self._cells_z:
+            return []
         cx0 = 0 if cx0 < 0 else (self._cells_x - 1 if cx0 >= self._cells_x else cx0)
         cx1 = 0 if cx1 < 0 else (self._cells_x - 1 if cx1 >= self._cells_x else cx1)
         cz0 = 0 if cz0 < 0 else (self._cells_z - 1 if cz0 >= self._cells_z else cz0)
@@ -409,6 +427,57 @@ class ScalarCollider:
                         seen.add(t)
                         out.append(t)
         return out
+
+    def ray_distance(self, origin, direction, limit: float) -> float:
+        """Primer impacto a dos caras de un rayo unitario, o infinito sin impacto.
+
+        Möller–Trumbore con los mismos límites de baricéntricas que raycast.
+        La caja de candidatos cubre todo el segmento, también en altura.
+        """
+        x, y, z = map(float, origin)
+        dx, dy, dz = map(float, direction)
+        if (
+            not math.isfinite(limit)
+            or limit < 0
+            or not all(math.isfinite(n) for n in (x, y, z, dx, dy, dz))
+            or abs(dx * dx + dy * dy + dz * dz - 1) > 1e-4
+        ):
+            raise ValueError("se requiere un rayo unitario finito y alcance no negativo")
+        half = limit * 0.5
+        # Dilatar cada eje por separado. Un rayo que mira al frente no
+        # necesita examinar una banda lateral del largo de la cámara.
+        hits = self._candidates(
+            x + half * dx,
+            z + half * dz,
+            y + half * dy,
+            abs(dx) * half + 1e-6,
+            abs(dy) * half + 1e-6,
+            z_reach=abs(dz) * half + 1e-6,
+        )
+        best = math.inf
+        for tri in hits:
+            ax, ay, az = self._v0[tri]
+            b, c = self._v1[tri], self._v2[tri]
+            ex, ey, ez = b[0] - ax, b[1] - ay, b[2] - az
+            fx, fy, fz = c[0] - ax, c[1] - ay, c[2] - az
+            px, py, pz = dy * fz - dz * fy, dz * fx - dx * fz, dx * fy - dy * fx
+            det = ex * px + ey * py + ez * pz
+            if abs(det) < 1e-9:
+                continue
+            tx, ty, tz = x - ax, y - ay, z - az
+            u = (tx * px + ty * py + tz * pz) / det
+            # Incluir el redondeo de una diagonal compartida. Sin este margen
+            # ambos triángulos adyacentes pueden rechazar el mismo punto.
+            if not -1e-12 <= u <= 1 + 1e-12:
+                continue
+            qx, qy, qz = ty * ez - tz * ey, tz * ex - tx * ez, tx * ey - ty * ex
+            v = (dx * qx + dy * qy + dz * qz) / det
+            if v < -1e-12 or u + v > 1 + 1e-12:
+                continue
+            distance = (fx * qx + fy * qy + fz * qz) / det
+            if 0 <= distance <= limit and distance < best:
+                best = distance
+        return best
 
     def _closest(self, p, t):
         """Punto más cercano del triángulo `t` a `p`, en Python puro.
@@ -656,12 +725,9 @@ class ScalarCollider:
         fine = 0
         # El alcance vertical cubre la cápsula entera; el XZ, solo el radio.
         for t in self._candidates(x, z, y, radius, y_reach=height * 0.5 + radius):
-            a, b, c = self._v0[t], self._v1[t], self._v2[t]
             # El recorte: la caja XZ del triángulo dilatada por el radio.
-            if not (
-                min(a[0], b[0], c[0]) - radius <= x <= max(a[0], b[0], c[0]) + radius
-                and min(a[2], b[2], c[2]) - radius <= z <= max(a[2], b[2], c[2]) + radius
-            ):
+            x0, z0, x1, z1 = self._bounds[t]
+            if not (x0 - radius <= x <= x1 + radius and z0 - radius <= z <= z1 + radius):
                 continue
             fine += 1
             d2, q = self._capsule_triangle(lo, hi, t)
@@ -676,6 +742,15 @@ class ScalarCollider:
     def _capsule_triangle(self, lo, hi, t):
         """`(d2, punto del triángulo)` entre el segmento `lo..hi` y el triángulo."""
         a, b, c = self._v0[t], self._v1[t], self._v2[t]
+        # Si toda la cara queda al mismo lado del segmento vertical, para
+        # cada punto de la cara el extremo más próximo es el mismo. No hay
+        # que recorrer las tres aristas ni comprobar el otro casquete.
+        if lo[1] > hi[1]:
+            lo, hi = hi, lo
+        if lo[0] == hi[0] and lo[2] == hi[2] and (self._y_hi[t] <= lo[1] or self._y_lo[t] >= hi[1]):
+            end = lo if self._y_hi[t] <= lo[1] else hi
+            q = self._closest(end, t)
+            return (end[0] - q[0]) ** 2 + (end[1] - q[1]) ** 2 + (end[2] - q[2]) ** 2, q
         # 1. Los dos casquetes contra el triángulo.
         qa = self._closest(lo, t)
         d2a = (lo[0] - qa[0]) ** 2 + (lo[1] - qa[1]) ** 2 + (lo[2] - qa[2]) ** 2

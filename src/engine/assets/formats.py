@@ -70,6 +70,11 @@ class MeshAsset:
     submeshes: tuple[tuple[int, int, int], ...] = ()
 
     @property
+    def faces(self) -> np.ndarray:
+        """Vista de los índices agrupados por triángulo en orden de dibujo."""
+        return self.indices.reshape(-1, 3)
+
+    @property
     def triangle_count(self) -> int:
         return len(self.indices) // 3
 

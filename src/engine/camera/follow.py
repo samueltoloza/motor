@@ -47,6 +47,7 @@ import numpy as np
 
 from engine.collision.grid import TriangleGrid
 from engine.collision.queries import raycast
+from engine.collision.resolve import ScalarCollider
 
 #: Longitud del brazo cuando nada estorba.
 DEFAULT_DISTANCE = 6.0
@@ -183,7 +184,7 @@ class FollowCamera:
         pitch: float,
         *,
         dt: float,
-        grid: TriangleGrid | None,
+        grid: TriangleGrid | ScalarCollider | None,
     ) -> None:
         """Un frame de cámara. `yaw` y `pitch` en radianes.
 
@@ -222,7 +223,11 @@ class FollowCamera:
         offset = offset / norm if norm > 0.0 else np.array([0.0, 0.0, 1.0])
 
         length = self._distance
-        if grid is not None:
+        if isinstance(grid, ScalarCollider):
+            hit = grid.ray_distance(self._focus, offset, self._distance)
+            if math.isfinite(hit):
+                length = max(self._min_distance, hit - self._skin)
+        elif grid is not None:
             t, _ = raycast(
                 grid,
                 self._focus[None, :].astype(np.float32),
