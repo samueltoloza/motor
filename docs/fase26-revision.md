@@ -215,3 +215,93 @@ mediante `dataclass(slots=True)` era invisible para el análisis estático.
 Se declaró `__slots__` en la propia clase, conservando el campo privado y
 la clase congelada. El auditor se mantuvo intacto. Los 10 casos de
 `TestSeparacionMotorJuego` y los 50 de la marca pasaron en 42,94 s.
+
+## Bloque 103 · Cadencia de dibujo
+
+Tres revisores ensayaron T22–T25 con relojes, eventos y superficies
+sintéticas. CPython 3.14.5, temperatura sin controlar y sin GPU salvo la
+prueba de integración en ventana. [Panel previo](design/fase26-bloque103-panel.md).
+
+### Fallos y refutación independiente
+
+La primera ejecución de las 38 pruebas dejó 34 aciertos y cuatro fallos
+en 19,63 s. Dos pruebas detectaron la misma confusión al volver a una
+marca. En las otras dos se agotó el reloj simulado al esperar por una
+superficie indisponible. Se corrigió la simulación de tiempo para avanzar
+por sondeo y admitir varias consultas de tiempo en el mismo ciclo.
+La segunda ejecución aprobó las 38 pruebas en 17,87 s.
+
+| Caso | Resultado previo | Corrección y control |
+| --- | --- | --- |
+| Volver a un paso distinto de cero | En ocho ejecuciones con marca en el paso 1 o 10, Z provocó `fallo` por exigir el paso 0 a toda sustitución. Cuatro controles con marca inicial pasaron | Verificar el paso de la reserva al recuperarla y cero en el reinicio. Ambos consumen un ciclo sin pasos. Probar también la transición sin superficie |
+| Omitir un dibujo visible o el último ciclo | El monitor aceptó un dibujo válido sin incremento y una ejecución de cuatro muestras para cinco ciclos | Cotejar datos y contador del pintor, con excepción de la imagen antigua durante la suspensión. Al cerrar, cotejar ciclos y paso del reloj con la sesión |
+| Inventar 1 ms o multiplicar los tiempos por 1.000 | Dos repeticiones de cada variante pasaban el banco de 1.170 ciclos | Guardar los instantes reales en el banco y recalcular las diferencias, la tasa y los dos percentiles fuera de la región medida |
+| Reloj regresivo al pausar o escala 0,5 | Dos reproducciones por variante aceptadas. El monitor contó la escala 0,5 como lenta | Comprobar la monotonía incluso en dibujos pausados y las dos escalas admitidas |
+| Entregar la escala posterior al pulsar B | En dos repeticiones con ocho ciclos, los seis pasos normales y dos lentos quedaron repartidos en tres y cinco | Verificar la continuidad de escala desde el ciclo previo. El intervalo de B conserva la velocidad que tenía al empezar |
+
+Los cuatro casos seleccionados de omisión y tiempos manipulados fallaron
+antes de los cambios en 3,80 s. Las tres variantes de reloj y escala se
+reprodujeron por separado. Los siete controles quedan como pruebas
+permanentes junto a las 38 iniciales.
+
+### Controles sanos
+
+- Dos recorridos sintéticos de 84.000 ciclos, semillas 103 y 104, con
+  cantidades enteras de 1/256 de paso, huecos, escalas y sobrecarga.
+  Hubo 50.275 y 50.283 dibujos. De ellos se obtuvieron 25.034 y 24.269
+  intervalos normales y 23.618 y 24.390 lentos. Los máximos fueron 75 y
+  85 pasos en normal y 31 y 38 en lenta. Cero discrepancias en las cuentas
+  y tasas. Diferencias de percentiles inferiores a 10⁻¹⁰ ms.
+- Tres pares de 404 ciclos, semillas 103–105, con y sin observación.
+  Coincidieron las 1.212 posturas físicas, 1.173 llamadas al pintor y
+  otras tantas al mando, 1.800 lecturas del reloj de juego, títulos,
+  esperas e informes de foco. Se produjeron 309, 310 y 304 dibujos, con
+  558, 514 y 543 pasos históricos. Hubo 12 capturas y 12 retornos por
+  recorrido. El contraste independiente de pares de dibujos dio 129,
+  124 y 129 intervalos normales y 38, 44 y 39 lentos.
+- En otros tres pares de 600 ciclos a 60, 144 y 240 Hz, semillas 1–3,
+  se registraron 473, 469 y 478 dibujos con 300, 105 y 90 pasos totales.
+  Las dos variantes conservaron los códigos de salida y los resultados
+  de foco. La cadencia se midió en las tres. Los huecos y eventos de
+  esas series son deliberados y se mantuvieron fuera del banco de coste.
+
+### Variabilidad en la comprobación de terreno
+
+La primera ejecución completa del bloque terminó con 2.394 pruebas
+aprobadas, una omitida, cuatro fallos esperados y un fallo inesperado en
+1.199,69 s. Falló `TestC14.test_el_sabotaje_es_muestrear_a_todos`.
+La prueba mide si remuestrear 32.000 agentes en cada ciclo es más del
+doble de costoso que actualizar la caché por turnos. Es una prueba
+distinta del fallo esperado de presupuesto de C14. No se modificaron el
+terreno, la prueba ni el umbral. Se repitió en tres procesos separados
+en serie, con el mismo entorno y sin control térmico.
+
+| Ejecución | p50 todos (ms) | p50 caché (ms) | Mediana de cocientes | Rango de 20 rondas |
+| --- | ---: | ---: | ---: | ---: |
+| Primera suite | 2,7176 | 1,2997 | 1,94 | 0,66–4,17 |
+| Aislada 1 | 4,3949 | 1,2837 | 3,53 | 2,84–5,28 |
+| Aislada 2 | 4,2724 | 1,2868 | 3,35 | 2,91–4,10 |
+| Aislada 3 | 4,4776 | 1,2944 | 3,53 | 2,88–4,24 |
+| Segunda suite | 2,7939 | 1,2878 | 2,20 | 0,86–5,03 |
+| Tercera suite | 2,9059 | 1,3146 | 2,12 | 0,75–5,51 |
+
+La caché varió entre 1,2837 y 1,3146 ms. El mayor cambio se produjo
+en el muestreo completo. Las tres repeticiones aisladas superaron el
+umbral. La dispersión de la primera ejecución queda registrada y la
+causa de esa variación sigue sin aislar.
+
+### Carga simultánea de un GLB sano y otro dañado
+
+En la segunda ejecución completa, la comparación de C14 superó el umbral.
+Se aprobaron 2.394 pruebas, con una omisión, cuatro fallos esperados y
+un fallo inesperado en 1.202,68 s. En `TestAssetServer`, el archivo sano
+`bueno.glb` seguía en `LOADING` después de 200 sondeos separados por
+esperas de 5 ms. El error de cabecera del segundo archivo es deliberado
+en esta prueba. La repetición aislada con pytest pasó en 0,52 s. El bloque
+no ha cambiado el servidor de recursos ni los plazos de la prueba.
+
+La tercera suite pasó íntegra sin cambiar el código. Tras ella se invocó
+directamente el mismo caso 20 veces en serie, cada vez con una carpeta
+temporal limpia. Las 20 ejecuciones pasaron en un rango de 33,91 a
+64,61 ms por caso, con una mediana de 41,95 ms. El incidente no se
+reprodujo y su causa queda abierta.

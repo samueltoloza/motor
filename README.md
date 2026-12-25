@@ -25,6 +25,8 @@ Para jugar con mando, añade `--mando` al comando manual. Deja los controles en 
 | Tarea | Comando con el entorno activado |
 | --- | --- |
 | Ver el recorrido automático | `python -m games.plataformas.jugar_valle --ventana` |
+| [Medir la cadencia de dibujo en el PC](docs/fase26-bloque103-pc.md) | `python -m games.plataformas.jugar_valle --ventana --cadencia` |
+| Comparar velocidad normal y lenta en una partida | `python -m games.plataformas.jugar_valle --manual --cadencia` |
 | Validar la ruta sin ventana | `python -m games.plataformas.jugar_valle` |
 | Comparar cadencias y medir el paso con reloj | `python -m benchmarks.fase26_valle --headless --perfil` |
 | [Comprobar el cambio de ventana en el PC](docs/fase26-bloque99-pc.md) | `python -m games.plataformas.jugar_valle --manual --informe` |
@@ -33,6 +35,7 @@ Para jugar con mando, añade `--mando` al comando manual. Deja los controles en 
 | Comparar teclado y mando simulado | `python -m benchmarks.fase26_control --headless --mando --perfil` |
 | Comparar velocidad normal, cámara lenta y paso suelto | `python -m benchmarks.fase26_tiempo --headless --perfil` |
 | Medir la creación y recuperación de una marca sobre la balsa | `python -m benchmarks.fase26_marca --headless --perfil` |
+| Medir el coste del informe de cadencia sin dibujar | `python -m benchmarks.fase26_cadencia --headless --perfil` |
 | Regenerar el GLB versionado y su vista de inspección | `python -m games.plataformas.valle --png valle.png` |
 | Probar una recocción sin reemplazar el GLB del juego | `python -m games.plataformas.valle --salida copia.glb` |
 | Medir la simulación y perfilar la ruta | `python -m benchmarks.fase25_valle --headless --perfil` |

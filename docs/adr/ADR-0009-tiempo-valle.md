@@ -137,6 +137,32 @@ parezca idéntica. El informe coteja el foco preciso de `FollowCamera.focus`
 y ambos apoyos con los valores previos a la captura. La copia se realiza
 sólo al marcar o volver. El recorrido automático sigue sin usar marcas.
 
+## Enmienda del bloque 103 · Cadencia observada en el juego
+
+`--cadencia` se activa de forma independiente en los dos modos con ventana.
+El observador recibe una muestra por ciclo y lee el tiempo monótono en
+nanosegundos cuando aumenta el contador de dibujos del pintor. Lo hace al
+volver del dibujo, antes de la espera y de comprobar el foco. El juego
+sigue utilizando su propia lectura para avanzar. El intervalo medido incluye
+el trabajo entre dos finales de dibujo en CPU. La presentación en pantalla
+y el tiempo específico de GPU requieren mediciones distintas.
+
+El primer dibujo activo establece la referencia. Un ciclo sin superficie
+puede ejecutar física. El próximo dibujo incluye esa demora y esos pasos,
+incluso si se acumulan más de ocho entre dibujos. Las pausas, incluidas
+las de seguridad, rompen la referencia aunque el pintor conserve datos
+antiguos. Un paso suelto sólo incrementa el total histórico. Al reiniciar
+o recuperar la marca comienza otra trayectoria. B cierra el intervalo a
+la escala previa y el siguiente comienza desde esa misma imagen. Si en
+la transición falta el dibujo, se espera a una nueva referencia.
+
+Las dos velocidades tienen totales separados. La tasa divide el número
+de intervalos válidos por la suma de sus duraciones. Para cada velocidad
+se conservan 8.192 duraciones recientes en un búfer circular. Los dos
+búferes ocupan 128 KiB de datos. Los percentiles se calculan sólo al salir.
+La sesión sin intervalos medibles informa `sin_datos`. El informe de foco
+conserva su criterio de reanudación. Ambos JSON pueden coexistir.
+
 ## Alternativas, límites y verificación
 
 - Multiplicar el paso físico por el tiempo de dibujo cambiaría la trayectoria

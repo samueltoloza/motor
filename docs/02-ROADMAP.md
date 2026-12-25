@@ -854,6 +854,7 @@ siendo `python -m games.plataformas.jugar_valle --manual`.
 | 100 · [Mando](design/fase26-bloque100-v1.md) | Palanca y cruceta reproducen el avance del teclado. Pausa al desconectar y reanudación con P o Start. [Prueba del dispositivo en PC](fase26-bloque100-pc.md) |
 | 101 · [Cámara lenta y paso suelto](design/fase26-bloque101-v1.md) | B alterna entre velocidad normal y ¼. X avanza un paso en pausa voluntaria. Se conserva la trayectoria física. [Prueba en PC](fase26-bloque101-pc.md) |
 | 102 · [Marca de práctica](design/fase26-bloque102-v1.md) | C o LB marca y Z o RB vuelve en pausa. Desde la balsa, la cámara y el personaje repiten la trayectoria hasta la meta. [Prueba en PC](fase26-bloque102-pc.md) |
+| 103 · [Cadencia de dibujo](design/fase26-bloque103-v1.md) | `--cadencia` mide intervalos completados y distingue cero, uno o varios pasos por intervalo. Separa las velocidades y excluye las pausas. [Prueba en PC](fase26-bloque103-pc.md) |
 
 [Diseño](design/fase26-v1.md) · [Panel](design/fase26-v1-panel.md) ·
 [Enmiendas](design/fase26-v2.md) · [ADR-0009](adr/ADR-0009-tiempo-valle.md) ·

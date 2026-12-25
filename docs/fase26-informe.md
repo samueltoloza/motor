@@ -1,7 +1,8 @@
 # Fase 26 · Tiempo y controles del Valle del Arco
 
 **En curso.** Bloques 96–98 sobre `0318146`, 99 sobre `32f7a3d`,
-100 sobre `6d67e7c`, 101 sobre `ee89d92` y 102 sobre `b432dfb`. La prioridad elegida
+100 sobre `6d67e7c`, 101 sobre `ee89d92`, 102 sobre `b432dfb` y 103 sobre
+`4aae64a`. La prioridad elegida
 para la apertura es que la velocidad del juego dependa del tiempo transcurrido.
 Sigue pendiente la [medición en frío del PC](fase25-prueba-pc.md) de la fase 25.
 
@@ -22,12 +23,15 @@ python -m games.plataformas.jugar_valle --manual
 python -m games.plataformas.jugar_valle --manual --informe
 python -m games.plataformas.jugar_valle --manual --mando --informe
 python -m games.plataformas.jugar_valle --ventana
+python -m games.plataformas.jugar_valle --ventana --cadencia
+python -m games.plataformas.jugar_valle --manual --cadencia
 python -m benchmarks.fase26_valle --headless --perfil
 python -m benchmarks.fase26_control --headless --perfil
 python -m benchmarks.fase26_control --headless --mando --perfil
 python -m benchmarks.fase26_tiempo --headless --perfil
 python -m benchmarks.fase26_marca --headless --perfil
-python -m pytest tests/test_fase26.py tests/test_bloque99.py tests/test_bloque100.py tests/test_bloque101.py tests/test_bloque102.py tests/test_input.py tests/test_jugabilidad.py --hardware
+python -m benchmarks.fase26_cadencia --headless --perfil
+python -m pytest tests/test_bloque103.py tests/test_bloque102.py tests/test_bloque101.py tests/test_bloque100.py tests/test_bloque99.py tests/test_jugabilidad.py tests/test_input.py tests/test_fase26.py tests/test_slice.py::TestSeparacionMotorJuego --hardware
 ```
 
 En manual, mantén W para avanzar. Con el personaje apoyado, pulsa y suelta
@@ -433,6 +437,105 @@ fallos inesperados. Pasó la prueba de arranque del ECS. La comprobación
 informativa sin GIL quedó sin ejecutar por falta del intérprete de
 `.venv-t`. Los ensayos de ventana y mando del servidor no acreditan
 rendimiento en GPU física ni una prueba con un dispositivo real.
+
+## 103 · Medir la cadencia de dibujo
+
+[Diseño](design/fase26-bloque103-v1.md) · [Panel](design/fase26-bloque103-panel.md) ·
+[Revisión](fase26-revision.md) · [Guía de medición en el PC](fase26-bloque103-pc.md).
+
+**T22.** La opción `--cadencia` mide cuánto tiempo pasa entre dos
+finales de dibujo en CPU durante el juego activo. La tasa cubre toda
+la sesión por velocidad. Los percentiles lineales se calculan al salir
+con hasta 8.192 intervalos recientes por velocidad. Las dos series de
+duraciones usan 128 KiB en total. Con 8.192 muestras de 100 ms seguidas
+de 8.192 de 10 ms, la tasa global fue 18,1818 dibujos/s y los percentiles
+recientes p50 y p99 fueron ambos de 10 ms.
+
+Un segundo sintético con un dibujo de referencia en el instante inicial
+dio las siguientes cantidades de intervalos. Las ternas indican cuántos
+transcurrieron sin paso físico, con un paso y con varios, en ese orden.
+
+| Dibujos/s | Velocidad normal | Velocidad ¼ |
+| ---: | ---: | ---: |
+| 30 | 0 / 0 / 30 | 15 / 15 / 0 |
+| 60 | 0 / 60 / 0 | 45 / 15 / 0 |
+| 120 | 60 / 60 / 0 | 105 / 15 / 0 |
+| 144 | 84 / 60 / 0 | 129 / 15 / 0 |
+| 240 | 180 / 60 / 0 | 225 / 15 / 0 |
+| 360 | 300 / 60 / 0 | 345 / 15 / 0 |
+
+**T23.** En 25 ciclos con pausa, X, C, Z, cambios de velocidad, pérdida
+de foco, desconexión, caída y reinicio, se observaron 24 dibujos. Siete
+se hicieron en pausa. Los ocho intervalos normales válidos abarcaron 11
+pasos y los tres lentos otros dos. El total de 16 incluye además el paso
+previo a la primera referencia y dos pasos sueltos. El jugador terminó en
+el paso 1. El informe de foco dio `comprobado`. Dos ciclos seguidos sin
+superficie durante juego continuo permitieron medir 17 pasos entre dibujos.
+La misma falta de superficie durante una transición de pausa, marca,
+reinicio o velocidad no generó ningún intervalo falso.
+
+**T24.** En la ventana real con eventos y reloj de simulación inyectados
+se comprobaron ambos informes en la misma partida. Ocho ciclos, siete
+dibujos, cinco pasos históricos y cuatro intervalos activos. Al simular
+un fallo de adquisición de la superficie quedaron seis dibujos y tres
+intervalos, uno de ellos con dos pasos. La ruta sintética automática
+completó 585 pasos en 74 ciclos con 74, 73 y cero dibujos según la
+superficie disponible. En la última variante se comunicó `sin_datos`.
+
+En un recorrido adicional con tiempo real del servidor, el adaptador
+**Microsoft Basic Render Driver** utilizó CPU y D3D12. Marcó victoria
+con siete hitos, 585 pasos, 79 dibujos y 1.444 pasos descartados por demora.
+Los 78 intervalos activos sumaron 33,9352 s. Uno no tuvo paso, tres tuvieron
+un paso y 74 agruparon varios. El máximo fue de ocho. Se observaron 2,30
+dibujos/s con p50 de 436,13 ms y p99 de 854,30 ms. Se trata de una sola
+comprobación funcional con renderizado por software, sin control térmico
+ni estimación de dispersión entre recorridos. Para evaluar el equipo
+con GPU sigue pendiente la [comparación en PC](fase26-bloque103-pc.md).
+
+**T25.** En el servidor con CPython 3.14.5, en serie, sin ventana y con
+temperatura sin controlar. Una ronda de calentamiento y cinco medidas.
+Se alternó el orden de ambos brazos por pareja y por ronda, con una muestra
+del suelo cada 60 ciclos. Cada brazo ejecutó 1.170 ciclos de 1/120 s
+simulado hasta el paso 585. Ambos consolidan la entrada y ejecutan el
+control manual. El segundo añade el informe de cadencia, incluida la
+lectura de reloj y la anotación de control de cada instante. Se simula la
+disponibilidad de la superficie fuera del intervalo medido. También se
+excluyen el contraste físico por ciclo, los percentiles y la escritura.
+
+| Ronda | p99 manual (ms) | p99 con observación (ms) | Con/sin observación | Con observación/suelo |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,1435 | 1,7346 | 1,5170 | 0,6539 |
+| 2 | 1,0212 | 1,0231 | 1,0019 | 0,3946 |
+| 3 | 0,7271 | 0,7286 | 1,0020 | 0,3212 |
+| 4 | 0,8691 | 0,9717 | 1,1181 | 0,3642 |
+| 5 | 0,6870 | 0,8035 | 1,1696 | 0,3069 |
+
+Medianas de p99 de **0,8691 y 0,9717 ms**. El suelo mediano fue
+2,6075 ms y su dispersión p90/p10 fue 1,247. El coste observado varía
+entre rondas. Los datos no justifican atribuirle un porcentaje estable.
+En el perfil separado se acumularon 0,015 s en 1.170 observaciones y
+0,003 s dentro de ellas en las 818 actualizaciones de intervalos.
+Hubo 819 dibujos simulados y 351 ciclos sin dibujo. Se verificaron 350
+intervalos sin paso, 351 con uno y 117 con dos, además de la tasa y ambos
+percentiles mediante un cálculo independiente sobre los 819 instantes
+registrados por el banco.
+
+## Integración del bloque 103
+
+El conjunto de entrada, jugabilidad, separación del motor y fase 26
+aprobó **315 pruebas en 105,52 s**. El 25 de diciembre de 2026, la
+tercera ejecución de `.\scripts\check.ps1 -Hardware` terminó con código 0.
+Pasaron Ruff y formato en 352 archivos y el arranque del ECS.
+**2.395 pruebas aprobadas en 1.209,71 s**, incluidas las 45 nuevas,
+una omitida y los cuatro fallos esperados de clústeres, red y terreno.
+No hubo fallos inesperados en esta ejecución. Faltó el intérprete de
+`.venv-t` para el ensayo informativo sin GIL.
+
+En los dos primeros intentos fallaron, por separado, una comparación de
+coste de terreno y una carga concurrente de archivos. Ambos pasaron en la
+tercera ejecución sin cambios en el código o los umbrales. Quedan
+[documentadas las repeticiones y su dispersión](fase26-revision.md).
+Las causas de la variación y de la espera de carga siguen sin aislar.
 
 ## Deuda y alcance
 

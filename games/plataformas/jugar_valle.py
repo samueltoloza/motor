@@ -5,6 +5,7 @@ para saltar y R para volver al inicio. P pausa o reanuda y Escape sale.
 B alterna la cámara lenta. X avanza un paso durante la pausa voluntaria.
 C marca la postura actual y Z vuelve a ella. En mando se usan LB y RB.
 --manual --informe comprueba el regreso al juego tras cambiar de ventana.
+--cadencia mide los intervalos entre dibujos terminados en el juego.
 --manual --mando habilita la palanca izquierda, la cruceta y los botones A, Start e Y.
 """
 
@@ -331,7 +332,7 @@ def titulo_valle(sesion, control, mando):
     return titulo
 
 
-def jugar(nivel, manual, *, informe=None, mando=None):
+def jugar(nivel, manual, *, informe=None, mando=None, cadencia=None):
     from engine.platform import Input, Key
     from games.plataformas.control_valle import PRIORITARIAS, ControlManual
 
@@ -341,8 +342,9 @@ def jugar(nivel, manual, *, informe=None, mando=None):
     with ExitStack() as recursos:
         pintor = pintor_valle(nivel)
         recursos.callback(pintor.cerrar)
-        if informe is not None:
+        if informe is not None or cadencia is not None:
             adaptador = pintor.gfx.adapter
+        if informe is not None:
             informe.con_mando = mando is not None
         ventana = pintor.ventana
         entrada = Input(ventana, priority_keys=PRIORITARIAS if manual else (Key.ESCAPE,))
@@ -385,17 +387,19 @@ def jugar(nivel, manual, *, informe=None, mando=None):
                 or (sesion.reloj.paused and pasos)
             ):
                 ventana.set_title(titulo_valle(sesion, control, mando))
-            if control is not None and control.oculta:
-                if informe is not None:
-                    informe.comprobar_dibujo(sesion, pintor)
+            oculta = control is not None and control.oculta
+            if not oculta:
+                abierta = pintor.frame(
+                    partida.camara, (partida.mundo.source_origin(1), partida.pos), sondear=False
+                )
+            if cadencia is not None:
+                cadencia.registrar(sesion, pintor, pasos, escala, partida is not previa, oculta)
+            if informe is not None:
+                informe.comprobar_dibujo(sesion, pintor)
+            if oculta:
                 # El bombeo sigue respondiendo al cierre sin dibujar ni girar en vacío.
                 time.sleep(0.05)
                 continue
-            abierta = pintor.frame(
-                partida.camara, (partida.mundo.source_origin(1), partida.pos), sondear=False
-            )
-            if informe is not None:
-                informe.comprobar_dibujo(sesion, pintor)
             if not abierta:
                 break
             if manual and partida.meta_manual:
@@ -406,6 +410,15 @@ def jugar(nivel, manual, *, informe=None, mando=None):
                 time.sleep(max(0.0, DT - (time.perf_counter() - anterior)))
     if informe is not None:
         informe.guardar(sesion, adaptador, salida)
+    if cadencia is not None:
+        if not manual and sesion.terminada:
+            if sesion.partida.victoria:
+                salida = "victoria"
+            elif sesion.partida.perdido:
+                salida = "caida"
+            else:
+                salida = "limite"
+        cadencia.guardar(sesion, adaptador, salida)
     print(
         f"Reloj del valle, {sesion.reloj.wall_frame} ciclos de ventana, "
         f"{pintor.frames_dibujados} dibujos, "
@@ -428,7 +441,17 @@ def main():
     parser.add_argument(
         "--informe", action="store_true", help="comprobar interrupciones en modo manual"
     )
+    parser.add_argument(
+        "--cadencia", action="store_true", help="medir los dibujos en --ventana o --manual"
+    )
     args = parser.parse_args()
+    cadencia = None
+    if args.cadencia:
+        if not (args.manual or args.ventana):
+            parser.error("--cadencia requiere --ventana o --manual")
+        from games.plataformas.cadencia_valle import InformeCadencia
+
+        cadencia = InformeCadencia()
     mando = None
     if args.mando:
         if not args.manual:
@@ -446,7 +469,7 @@ def main():
         informe = InformeManual()
     nivel = valle.cargar()
     partida = (
-        jugar(nivel, args.manual, informe=informe, mando=mando)
+        jugar(nivel, args.manual, informe=informe, mando=mando, cadencia=cadencia)
         if args.ventana or args.manual
         else recorrido(nivel)
     )
@@ -456,6 +479,8 @@ def main():
         f"distancia {partida.metros:.3f} m, transporte {partida.transporte:.3f} m, "
         f"vida {partida.vida}, posición final {partida.pos}"
     )
+    if cadencia is not None and cadencia.fallo:
+        return 1
     if informe is not None:
         return {"comprobado": 0, "incompleto": 2, "fallo": 1}[informe.resultado]
     return 0 if partida.victoria or args.manual else 1

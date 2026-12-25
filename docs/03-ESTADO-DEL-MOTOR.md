@@ -68,12 +68,12 @@ y `engine.camera`. Ni la Fase 21 ni la 22 añadieron paquete: creció `assets`,
 |---|---|
 | **Motor** (`src/engine`, Python) | **43.050 líneas** · 136 ficheros |
 | **Nivel C** (`src/engine/native/*.c`) | **713 líneas** |
-| **Tests** | **50.981 líneas** · 117 ficheros |
-| **Bancos** (`benchmarks/`) | **16.965 líneas** · 64 ficheros Python |
-| **Juegos** (`games/`) | **7.164 líneas** · 24 ficheros |
+| **Tests** | **51.379 líneas** · 118 ficheros |
+| **Bancos** (`benchmarks/`) | **17.071 líneas** · 65 ficheros Python |
+| **Juegos** (`games/`) | **7.358 líneas** · 25 ficheros |
 
-En Python hay **67.946 líneas de pruebas y bancos frente a 50.214 de motor y
-juegos** (35,3 % más). Se cuentan todos los `.py` de esos cuatro directorios.
+En Python hay **68.450 líneas de pruebas y bancos frente a 50.408 de motor y
+juegos** (35,8 % más). Se cuentan todos los `.py` de esos cuatro directorios.
 
 La Fase 14 lo enseñó en un cociente extremo: 294 líneas de producción contra
 2.870 de instrumento, **9,8×**. Y aquí hay que declarar la unidad, porque la
@@ -639,7 +639,7 @@ sirve: a M=1 el impuesto de crear arrays de un elemento domina el trabajo real.
 
 ### Tiempo y controles del valle ([Fase 26](fase26-informe.md))
 
-El CI local con hardware en servidor aprobó 2.350 pruebas, con una omitida,
+El CI local con hardware en servidor aprobó 2.395 pruebas, con una omitida,
 cuatro fallos esperados y cero fallos inesperados. El smoke del ECS pasó.
 
 | Pieza | Prueba | Resultado |
@@ -653,6 +653,7 @@ cuatro fallos esperados y cero fallos inesperados. El smoke del ECS pasó.
 | [Mando del valle](fase26-bloque100-pc.md) | Cinco rondas de 588 pasos frente al teclado y una referencia independiente | Trayectorias iguales. Medianas de p99 de 0,8674 ms con teclado y 0,9375 ms con mando simulado |
 | [Cámara lenta y paso suelto](fase26-bloque101-pc.md) | Ruta con salto en el paso 13 y comparación de imágenes | 586 pasos físicos idénticos. X cambia la imagen y queda detenida hasta la orden siguiente |
 | [Marca de práctica](fase26-bloque102-pc.md) | Volver en vuelo, en hielo, en barro y en la balsa | Misma trayectoria hasta la meta. Dos vueltas al inicio del salto y dos avances sueltos reprodujeron las imágenes originales |
+| [Cadencia de dibujo](fase26-bloque103-pc.md) | Un segundo simulado a 144 Hz con dibujo inicial | 84 intervalos sin paso y 60 de un paso a velocidad normal. En cámara lenta fueron 129 y 15 |
 
 ### Plataforma y contenido
 
