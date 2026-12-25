@@ -83,13 +83,43 @@ mismo límite de C18. El primer puesto de joystick requiere un dispositivo
 con mapeo estándar. El [ensayo en PC](../fase26-bloque100-pc.md) permite
 comprobar el controlador físico.
 
+## Enmienda del bloque 101 · Controles de tiempo
+
+En modo manual B alterna entre velocidades 1 y ¼ en el teclado y el mando.
+El intervalo que termina con la pulsación se liquida a la velocidad previa.
+El siguiente usa la nueva. Se conserva la fracción acumulada de un paso
+y el salto pendiente. La escala sobre el tiempo de pared permite usar
+la misma integración de física, cámara y balsa a 60 pasos por segundo de
+juego. Al reiniciar se vuelve a velocidad normal.
+
+Durante la pausa voluntaria X solicita un solo paso fijo, con la dirección
+y el salto de esa muestra. `GameClock.step_once()` exige pausa y consume
+un ciclo de pared. Conserva pausa y escala. La operación no acumula
+el tiempo de espera ni recupera pasos pendientes. Reanudar el reloj
+temporalmente y darle un intervalo fijo fallaría a escala ¼. El reloj
+seguiría necesitando otros tres intervalos para completar el paso.
+
+Las transiciones de seguridad conservan prioridad sobre los controles de
+tiempo. X permanece bloqueada hasta que el jugador reanude y vuelva a
+pausar voluntariamente. Una orden de pausa o reinicio en la misma muestra
+tiene prioridad sobre B y X. B se ignora en pausa y X durante el juego
+activo. La meta mantiene su salida habitual. Una caída al inspeccionar
+deja la postura visible hasta reiniciar o continuar. Al continuar se
+aplica el reinicio por caída en el siguiente ciclo activo.
+
+En el informe de cambio de ventana, un paso suelto no acredita progreso
+activo. Se cuenta por separado de los pasos lentos. El título anuncia
+X únicamente cuando está disponible. Estos cambios no afectan al
+recorrido automático.
+
 ## Alternativas, límites y verificación
 
 - Multiplicar el paso físico por el tiempo de dibujo cambiaría la trayectoria
   y la resolución de contactos. Dormir hasta una fecha objetivo tampoco
   permite compensar un dibujo demasiado lento.
-- El límite heredado de ocho pasos protege frente a demoras largas. Por
-  debajo de 7,5 dibujos por segundo sostenidos se pierde tiempo de juego.
+- El límite heredado de ocho pasos protege frente a demoras largas. A
+  velocidad normal, por debajo de 7,5 dibujos por segundo sostenidos
+  se pierde tiempo de juego.
   La consola publica el número de pasos perdidos por demora.
 - Las pulsaciones de salto se agrupan en una sola intención entre dos pasos.
   No se reconstruyen las horas exactas de los eventos dentro de una tanda.

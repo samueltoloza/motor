@@ -157,12 +157,6 @@ def pareja_mando(nivel, ronda, muestrear):
 
 
 def medir(nivel, rondas, *, mando=False):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-    try:
-        from suelo_fijo import dispersion, muestrear
-    finally:
-        sys.path.pop(0)
-    print("sin ventana, térmico sin controlar, control manual AB/BA")
     pares = (
         [("teclado frente a mando simulado", partial(pareja_mando, nivel))]
         if mando
@@ -171,6 +165,16 @@ def medir(nivel, rondas, *, mando=False):
             for a, b in ((anterior, actual), (actual, observado))
         ]
     )
+    medir_pares(pares, rondas)
+
+
+def medir_pares(pares, rondas):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+    try:
+        from suelo_fijo import dispersion, muestrear
+    finally:
+        sys.path.pop(0)
+    print("sin ventana, térmico sin controlar, control manual AB/BA")
     for titulo, medir_par in pares:
         print(titulo)
         medir_par(0, muestrear)

@@ -115,3 +115,46 @@ Los revisores realizaron también los siguientes controles.
   la palanca inclinada desde la conexión impide que se active hasta soltarla.
   La consola identifica los hitos como sondas de la ruta automática cuando
   se juega a mano, pues se puede llegar al patio sin tocarlas todas.
+
+## Bloque 101 · Controles de tiempo
+
+Tres revisores intentaron refutar T14–T17 tras la implementación inicial.
+Las pruebas de revisión emplearon tiempo y eventos sintéticos, sin GPU,
+con estado térmico sin controlar. La prueba de integración utiliza además
+una superficie real en el servidor. [Decisiones del panel](design/fase26-bloque101-panel.md).
+
+| Caso | Resultado de la refutación | Corrección |
+| --- | --- | --- |
+| Pausa externa con un salto pendiente | Pausar el reloj directamente antes de X entregaba el salto anterior y daba velocidad vertical de 6,7 m/s. La pausa normal del juego sí lo cancelaba | X consume únicamente la intención de su muestra. Se compara el estado físico completo con dos pasos sin salto |
+| Inyectar órdenes filtradas de B o X sin pulsación de mando | En dos repeticiones el monitor aceptó un cambio de velocidad y un paso suelto falsos | Observar los flancos del dispositivo conectado y habilitado, además del teclado |
+| Sumar un ciclo de pared o reiniciar tras X | Un informe de siete ciclos podía aceptar ocho en el reloj. También aceptaba que X reiniciara sin ejecutar el paso | Contrastar el ciclo de pared antes y después de cada muestra. Detectar reinicios en lugar de la orden solicitada |
+| Imponer un paso en cada ciclo pausado o imponer siempre 4/60 s en modo lento | Dos repeticiones por variante superaban las 588 muestras. El ciclo sin X o con sólo 1/60 s reveló un paso indebido | Añadir al banco ese ciclo sin avance tras activar cada modalidad y comprobar también los contadores de preparación |
+
+La reproducción independiente dejó **siete pruebas fallidas en 4,26 s**.
+Seis cubren alteraciones intencionadas del banco o del monitor. La séptima
+afecta a quien detiene directamente el reloj de la sesión. Después de
+resolver los siete casos, la primera ejecución conjunta dejó 209 de 210
+en verde. Se esperaba una velocidad vertical exactamente nula y la
+resolución de contacto dejó 5,64 × 10⁻³² m/s. La comparación con el estado
+completo del control sin salto pasó sin tolerancias. La siguiente ejecución
+con `--hardware` aprobó **210 pruebas en 58,00 s**.
+
+### Controles independientes
+
+- En 3.900 ciclos mixtos de las semillas 1, 101 y 2026 no hubo diferencias
+  con un reloj entero en unidades de 1/64 de paso y la física directa.
+  Se contrastaron 879, 855 y 1.056 pasos respectivamente. Otros 649.520
+  prefijos con cadencias de 8 a 360 Hz y escalas 1, ¼, ¼ y ¼ coincidieron
+  con la cuenta entera.
+- En 1.200 secuencias de interrupción a escala ¼ se ensayaron 120 órdenes
+  de liberación de cinco botones ante cinco tipos de interrupción, con
+  juego activo o en pausa. Cero avances, descartes, cambios de velocidad
+  o saltos pendientes durante la suspensión. Se observaron 10.080 lecturas
+  en los 10.080 ciclos visibles y ninguna en los 720 ocultos.
+- Antes de añadir al banco su segunda muestra de preparación, un recorrido
+  por el bucle de juego con pintor simulado dio 589 dibujos idénticos de
+  personaje, cámara y balsa en las tres modalidades. El monitor contó los
+  588 pasos lentos o sueltos de cada ruta sin acreditar por ello un cambio
+  de ventana. En otros cuatro recorridos de 16 ciclos, mezclando teclado
+  y mando sintéticos, registró 15 dibujos, 17 pasos, cuatro lentos, uno
+  suelto, dos cambios de velocidad y cero descartes por recorrido.

@@ -137,6 +137,18 @@ class GameClock:
         self.sim_frame += steps
         return steps
 
+    def step_once(self) -> int:
+        """Autoriza un paso fijo explícito manteniendo la pausa y la escala.
+
+        Consume un ciclo de pared sin incorporar la demora de la inspección.
+        Como en cualquier pausa, la reanudación descarta la fracción anterior.
+        """
+        if not self.paused:
+            raise ValueError("sólo se permite un paso suelto con el reloj en pausa")
+        self.advance(0.0)
+        self.sim_frame += 1
+        return 1
+
     def pause(self) -> None:
         self.paused = True
 

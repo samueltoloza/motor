@@ -5,7 +5,7 @@ import math
 from engine.platform import Key
 
 DIRECCIONES = (Key.W, Key.A, Key.S, Key.D)
-PRIORITARIAS = (Key.ESCAPE, Key.P, *DIRECCIONES)
+PRIORITARIAS = (Key.ESCAPE, Key.P, Key.R, Key.SPACE, Key.B, Key.X, *DIRECCIONES)
 
 
 class ControlManual:
@@ -72,12 +72,16 @@ class ControlManual:
             avance = estado.axis(Key.S, Key.W)
         salto = estado.just_pressed(Key.SPACE)
         reinicio = estado.just_pressed(Key.R)
+        velocidad = estado.just_pressed(Key.B)
+        paso = estado.just_pressed(Key.X)
         if mando is not None:
             if not lateral and not avance and not self.direccion_teclado(estado):
                 lateral = mando.lateral
                 avance = mando.avance
             salto = salto or mando.salto
             reinicio = reinicio or mando.reinicio
+            velocidad = velocidad or mando.cambiar_velocidad
+            paso = paso or mando.paso_unico
         return sesion.avanzar(
             intervalo,
             lateral,
@@ -85,6 +89,8 @@ class ControlManual:
             salto,
             pausa=pausa,
             reinicio=reinicio,
+            cambiar_velocidad=velocidad,
+            paso_unico=paso,
         )
 
     def direccion_teclado(self, estado):

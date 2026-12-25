@@ -12,6 +12,7 @@ class MandoValle:
     __slots__ = (
         "avance",
         "botones",
+        "cambiar_velocidad",
         "desconexion",
         "direccion_bloqueada",
         "dispositivo",
@@ -20,6 +21,7 @@ class MandoValle:
         "lateral",
         "listo",
         "neutro",
+        "paso_unico",
         "pausa",
         "reinicio",
         "salto",
@@ -34,9 +36,11 @@ class MandoValle:
         self.neutro = True
         self.lateral = self.avance = 0.0
         self.salto = self.pausa = self.reinicio = False
+        self.cambiar_velocidad = self.paso_unico = False
 
     def leer(self, estado):
         self.salto = self.pausa = self.reinicio = self.desconexion = False
+        self.cambiar_velocidad = self.paso_unico = False
         self.lateral = self.avance = 0.0
         if estado.interrupted or not estado.focused or estado.iconified:
             self.listo = False
@@ -68,7 +72,11 @@ class MandoValle:
             # Reconectar con Start pulsado produce un flanco en el motor.
             # Ni ese flanco ni un eje retenido son órdenes nuevas del jugador.
             self.listo = self.neutro and not (
-                botones[Boton.A] or botones[Boton.START] or botones[Boton.Y]
+                botones[Boton.A]
+                or botones[Boton.START]
+                or botones[Boton.Y]
+                or botones[Boton.B]
+                or botones[Boton.X]
             )
             self.direccion_bloqueada = False
             return
@@ -76,6 +84,8 @@ class MandoValle:
         self.salto = self.flancos[Boton.A]
         self.pausa = self.flancos[Boton.START]
         self.reinicio = self.flancos[Boton.Y]
+        self.cambiar_velocidad = self.flancos[Boton.B]
+        self.paso_unico = self.flancos[Boton.X]
         if self.direccion_bloqueada:
             self.direccion_bloqueada = not self.neutro
         elif cruceta:

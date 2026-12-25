@@ -1,6 +1,7 @@
 # Fase 26 · Tiempo y controles del Valle del Arco
 
-**En curso. Bloques 96–98 sobre `0318146`, 99 sobre `32f7a3d` y 100 sobre `6d67e7c`.** La prioridad elegida
+**En curso.** Bloques 96–98 sobre `0318146`, 99 sobre `32f7a3d`,
+100 sobre `6d67e7c` y 101 sobre `ee89d92`. La prioridad elegida
 para la apertura es que la velocidad del juego dependa del tiempo transcurrido.
 Sigue pendiente la [medición en frío del PC](fase25-prueba-pc.md) de la fase 25.
 
@@ -24,7 +25,8 @@ python -m games.plataformas.jugar_valle --ventana
 python -m benchmarks.fase26_valle --headless --perfil
 python -m benchmarks.fase26_control --headless --perfil
 python -m benchmarks.fase26_control --headless --mando --perfil
-python -m pytest tests/test_fase26.py tests/test_bloque99.py tests/test_bloque100.py tests/test_input.py tests/test_jugabilidad.py --hardware
+python -m benchmarks.fase26_tiempo --headless --perfil
+python -m pytest tests/test_fase26.py tests/test_bloque99.py tests/test_bloque100.py tests/test_bloque101.py tests/test_input.py tests/test_jugabilidad.py --hardware
 ```
 
 En manual, mantén W para avanzar. Con el personaje apoyado, pulsa y suelta
@@ -245,6 +247,79 @@ omisión y los cuatro fallos esperados de clústeres, red y terreno. Cero
 fallos inesperados. Pasó el arranque del ECS. La comprobación informativa
 sin GIL sigue pendiente porque el intérprete de `.venv-t` no está instalado
 en el servidor.
+
+## 101 · Cámara lenta y avance paso a paso
+
+[Diseño](design/fase26-bloque101-v1.md) · [Panel](design/fase26-bloque101-panel.md) ·
+[Revisión](fase26-revision.md) · [Guía para el PC](fase26-bloque101-pc.md).
+
+**T14.** En la partida manual, B alterna entre 1 y ¼ de velocidad y X
+ejecuta un paso de 1/60 s durante una pausa voluntaria. Al pulsar B, el
+intervalo transcurrido conserva su escala previa. La fracción de paso y
+el salto pendiente sobreviven al cambio. Un segundo de demora dio ocho
+pasos y siete descartes a escala ¼, frente a ocho y 52 a velocidad normal.
+La ruta de avance continuo sin salto coincidió en los 585 pasos normales
+y los 2.340 ciclos lentos. Con salto en el paso 13 se llegó en el 586,
+sin divergencias de posición, velocidad, vida, apoyos, transporte, balsa
+o cámara. Se contrastaron también los 586 pasos sueltos en ambas escalas.
+
+**T15.** Teclado y mando admiten B y X, con una sola orden por muestra.
+Un botón retenido al conectar impide habilitar el mando hasta volver al
+reposo. La pérdida de foco y la desconexión bloquean X hasta reanudar
+y entrar de nuevo en pausa voluntaria. Un reinicio recupera la velocidad
+normal. Si el personaje cae durante la inspección, queda visible hasta
+que el jugador decida reiniciar o continuar.
+
+**T16.** La prueba del servidor con ventana real e intervalos y entradas
+inyectados registró 12 ciclos, 11 dibujos, ocho pasos totales, tres en
+cámara lenta, uno en pausa, dos cambios de velocidad y cero descartes.
+Al avanzar con X y saltar cambió la imagen. La captura siguiente, sin
+otra orden, coincidió píxel por píxel. El título pasó del paso 5 al 6,
+retiró X al perder el foco y conservó la indicación de cámara lenta
+hasta volver a pulsar B. Los pasos sueltos se cuentan por separado
+de los lentos. El informe sigue requiriendo una vuelta real de foco.
+
+**T17.** Banco en serie en CPython 3.14.5, servidor sin carga de GPU y
+temperatura sin controlar. Por cada par se hizo una ronda de calentamiento
+y cinco medidas, con el orden alternado por muestra y por ronda. Cada
+brazo consolida la entrada y procesa 588 ciclos de un paso físico cada uno.
+La duración simulada de un ciclo es de 1/60 s a velocidad normal,
+4/60 s a escala ¼ y un segundo en pausa con una pulsación de X. Se
+excluyen dos ciclos iniciales de preparación, el envío de eventos
+sintéticos, la comparación de cada muestra con `Partida.paso` directa,
+el suelo intercalado cada 60 pasos, el informe y el dibujo. Las trayectorias
+usan tres pasos sin dirección, 12–14, y salto en el 13. Se verifica también
+que no hay avances durante la preparación.
+
+| Par | Ronda | p99 normal (ms) | p99 modalidad (ms) | Modalidad/normal | Modalidad/suelo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cámara lenta | 1 | 0,8204 | 0,6824 | 0,8318 | 0,2527 |
+| | 2 | 1,1733 | 0,8236 | 0,7020 | 0,3350 |
+| | 3 | 0,7169 | 0,7240 | 1,0100 | 0,2765 |
+| | 4 | 0,9907 | 0,7241 | 0,7310 | 0,2948 |
+| | 5 | 0,7266 | 0,6531 | 0,8988 | 0,2538 |
+| Paso en pausa | 1 | 0,6877 | 0,6817 | 0,9912 | 0,2577 |
+| | 2 | 1,0446 | 1,0456 | 1,0010 | 0,3985 |
+| | 3 | 0,7262 | 0,7351 | 1,0122 | 0,2784 |
+| | 4 | 1,0953 | 0,7561 | 0,6902 | 0,2786 |
+| | 5 | 0,6722 | 0,6732 | 1,0014 | 0,2566 |
+
+Medianas de p99 de 0,8204 y **0,7240 ms** para el primer par, 0,7262 y
+**0,7351 ms** para el segundo. Suelos de 2,5780 y 2,6368 ms y dispersión
+p90/p10 de 1,133 y 1,056 respectivamente. Los dos intervalos de cocientes
+cruzan 1. Los datos no muestran una mejora o penalización estable. El
+perfil separado acumuló 1,532 s en 2.360 llamadas al control, con
+1,474 s en la sesión. Las 588 llamadas a `step_once` acumularon 0,004 s.
+
+## Integración del bloque 101
+
+El 25 de diciembre de 2026, `.\scripts\check.ps1 -Hardware` terminó
+con código 0. Ruff y el formato pasaron en 347 archivos. La suite aprobó
+**2.300 pruebas en 1.268,96 s**, incluidas las 42 del nuevo bloque.
+Quedaron una omisión y cuatro fallos esperados previos de clústeres,
+red y terreno, sin fallos inesperados. Pasó el arranque del ECS.
+La prueba informativa sin GIL no pudo ejecutarse por la ausencia del
+intérprete al que apunta `.venv-t`.
 
 ## Deuda y alcance
 

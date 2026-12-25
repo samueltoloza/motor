@@ -2,6 +2,7 @@
 
 --ventana reproduce el recorrido. --manual permite jugar con WASD, espacio
 para saltar y R para volver al inicio. P pausa o reanuda y Escape sale.
+B alterna la cámara lenta. X avanza un paso durante la pausa voluntaria.
 --manual --informe comprueba el regreso al juego tras cambiar de ventana.
 --manual --mando habilita la palanca izquierda, la cruceta y los botones A, Start e Y.
 """
@@ -26,6 +27,7 @@ from engine.geometry import Solid
 from games.plataformas import valle
 
 DT = FIXED_DT
+CAMARA_LENTA = 0.25
 INCLINACION = 0.32
 CELDA = 0.75
 REGLAS = {
@@ -156,12 +158,22 @@ class SesionValle:
         # El primer dibujo puede llegar antes del primer paso, incluso en pausa.
         p.camara.update(p.pos, yaw=0.0, pitch=INCLINACION, dt=0.0, grid=p.consultas)
         self.reloj.resume()
+        self.reloj.scale = 1.0
         self.reloj.restore(0)
         self.salto_pendiente = False
         self.terminada = False
 
     def avanzar(
-        self, intervalo, lateral=0.0, avance=1.0, salto=False, *, pausa=False, reinicio=False
+        self,
+        intervalo,
+        lateral=0.0,
+        avance=1.0,
+        salto=False,
+        *,
+        pausa=False,
+        reinicio=False,
+        cambiar_velocidad=False,
+        paso_unico=False,
     ):
         """Entrega un flanco al primer paso y devuelve cuántos se ejecutaron."""
         if not math.isfinite(intervalo) or intervalo < 0:
@@ -170,7 +182,7 @@ class SesionValle:
         reloj = self.reloj
         if self.terminada:
             return 0
-        if self.manual and (reinicio or p.perdido):
+        if self.manual and (reinicio or (p.perdido and not reloj.paused)):
             self.reiniciar()
             reloj.advance(0.0)
             return 0
@@ -184,7 +196,16 @@ class SesionValle:
             reloj.advance(0.0)
             return 0
 
-        pasos = reloj.advance(intervalo)
+        if self.manual and reloj.paused and paso_unico and not p.perdido:
+            pasos = reloj.step_once()
+            # Incluso si el anfitrión pausó el reloj directamente, la
+            # inspección consume sólo la orden de salto de esta muestra.
+            self.salto_pendiente = salto
+        else:
+            pasos = reloj.advance(intervalo)
+            if self.manual and cambiar_velocidad and not reloj.paused:
+                # La muestra marca el final del intervalo a la escala anterior.
+                reloj.scale = CAMARA_LENTA if reloj.scale == 1.0 else 1.0
         if self.manual and not reloj.paused:
             self.salto_pendiente |= salto
         for i in range(pasos):
@@ -232,6 +253,22 @@ def pintor_valle(nivel, *, vsync=True):
     )
 
 
+def titulo_valle(sesion, control, mando):
+    """Se actualiza sólo en transiciones o pasos de inspección."""
+    titulo = "Motor - Valle del Arco"
+    if sesion.reloj.scale == CAMARA_LENTA:
+        titulo += " | Cámara lenta 0,25x"
+    if sesion.reloj.paused:
+        seguir = "P o Start" if mando is not None else "P"
+        titulo += f" | Pausa ({seguir} para seguir)"
+        if control is not None and not control.espera:
+            if sesion.partida.perdido:
+                titulo += " | R para reiniciar"
+            else:
+                titulo += f" | Paso {sesion.partida.pasos} (X para avanzar)"
+    return titulo
+
+
 def jugar(nivel, manual, *, informe=None, mando=None):
     from engine.platform import Input, Key
     from games.plataformas.control_valle import PRIORITARIAS, ControlManual
@@ -265,24 +302,24 @@ def jugar(nivel, manual, *, informe=None, mando=None):
             intervalo = ahora - anterior
             anterior = ahora
             pausada = sesion.reloj.paused
+            escala = sesion.reloj.scale
+            espera = control is not None and control.espera
             previa = sesion.partida
             if control is not None:
-                control.avanzar(estado, intervalo, informe=informe)
+                pasos = control.avanzar(estado, intervalo, informe=informe)
             else:
-                sesion.avanzar(intervalo, pausa=estado.just_pressed(Key.P))
+                pasos = sesion.avanzar(intervalo, pausa=estado.just_pressed(Key.P))
             partida = sesion.partida
             if partida is not previa:
                 # Recargar la geometría no es tiempo de juego.
                 anterior = time.perf_counter()
-            if pausada != sesion.reloj.paused:
-                titulo = "Motor - Valle del Arco"
-                if sesion.reloj.paused:
-                    titulo += (
-                        " | Pausa (P o Start para seguir)"
-                        if mando is not None
-                        else " | Pausa (P para seguir)"
-                    )
-                ventana.set_title(titulo)
+            if (
+                pausada != sesion.reloj.paused
+                or escala != sesion.reloj.scale
+                or (control is not None and espera != control.espera)
+                or (sesion.reloj.paused and pasos)
+            ):
+                ventana.set_title(titulo_valle(sesion, control, mando))
             if control is not None and control.oculta:
                 if informe is not None:
                     informe.comprobar_dibujo(sesion, pintor)
@@ -313,7 +350,10 @@ def jugar(nivel, manual, *, informe=None, mando=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Valle del Arco")
+    parser = argparse.ArgumentParser(
+        description="Valle del Arco",
+        epilog="En manual, B alterna la cámara lenta y X avanza un paso en pausa.",
+    )
     parser.add_argument("--ventana", action="store_true")
     parser.add_argument("--manual", action="store_true")
     parser.add_argument(
