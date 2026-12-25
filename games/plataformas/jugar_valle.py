@@ -3,6 +3,7 @@
 --ventana reproduce el recorrido. --manual permite jugar con WASD, espacio
 para saltar y R para volver al inicio. P pausa o reanuda y Escape sale.
 B alterna la cámara lenta. X avanza un paso durante la pausa voluntaria.
+C marca la postura actual y Z vuelve a ella. En mando se usan LB y RB.
 --manual --informe comprueba el regreso al juego tras cambiar de ventana.
 --manual --mando habilita la palanca izquierda, la cruceta y los botones A, Start e Y.
 """
@@ -11,6 +12,8 @@ import argparse
 import math
 import time
 from contextlib import ExitStack
+from copy import copy, deepcopy
+from dataclasses import dataclass
 
 from engine.camera import FollowCamera
 from engine.collision import (
@@ -68,6 +71,14 @@ class Partida:
         self.vida = 100
         self.apoyo = None
         self.estadisticas = {}
+
+    def copia_practica(self):
+        """Duplicar sólo el estado de juego mutable, fuera de la simulación."""
+        otra = copy(self)
+        otra.mundo = self.mundo.fork()
+        otra.camara = deepcopy(self.camara)
+        otra.estadisticas = self.estadisticas.copy()
+        return otra
 
     @property
     def victoria(self):
@@ -144,6 +155,36 @@ class Partida:
         self.camara.update(self.pos, yaw=0.0, pitch=INCLINACION, dt=DT, grid=self.consultas)
 
 
+@dataclass(frozen=True)
+class MarcaPractica:
+    """La copia de referencia nunca se convierte en la partida activa."""
+
+    __slots__ = ("_partida", "escala")
+    _partida: Partida
+    escala: float
+
+    @property
+    def paso(self):
+        return self._partida.pasos
+
+    def recuperar(self):
+        return self._partida.copia_practica()
+
+    def cotejar(self, activa, observar):
+        """El informe puede contrastar la reserva sin activar otra copia."""
+        p = self._partida
+        return (
+            p is not activa
+            and p.mundo is not activa.mundo
+            and p.camara is not activa.camara
+            and p.estadisticas is not activa.estadisticas
+            and p.rejilla is activa.rejilla
+            and p.movil is activa.movil
+            and p.consultas is activa.consultas
+            and observar(p) == observar(activa)
+        )
+
+
 class SesionValle:
     """Una muestra de entrada y de tiempo por dibujo, de cero a ocho pasos físicos."""
 
@@ -153,7 +194,9 @@ class SesionValle:
         self.reloj = GameClock()
         self.reiniciar()
 
-    def reiniciar(self):
+    def reiniciar(self, *, conservar_marca=False):
+        if not conservar_marca:
+            self.marca = None
         self.partida = p = Partida(self.nivel)
         # El primer dibujo puede llegar antes del primer paso, incluso en pausa.
         p.camara.update(p.pos, yaw=0.0, pitch=INCLINACION, dt=0.0, grid=p.consultas)
@@ -174,6 +217,8 @@ class SesionValle:
         reinicio=False,
         cambiar_velocidad=False,
         paso_unico=False,
+        marcar=False,
+        volver=False,
     ):
         """Entrega un flanco al primer paso y devuelve cuántos se ejecutaron."""
         if not math.isfinite(intervalo) or intervalo < 0:
@@ -182,8 +227,9 @@ class SesionValle:
         reloj = self.reloj
         if self.terminada:
             return 0
-        if self.manual and (reinicio or (p.perdido and not reloj.paused)):
-            self.reiniciar()
+        retorno = self.manual and volver and self.marca is not None and not pausa
+        if self.manual and (reinicio or (p.perdido and not reloj.paused and not retorno)):
+            self.reiniciar(conservar_marca=not reinicio)
             reloj.advance(0.0)
             return 0
         if pausa:
@@ -193,6 +239,18 @@ class SesionValle:
             else:
                 reloj.pause()
             # El intervalo anterior al cambio de estado no pertenece al nuevo.
+            reloj.advance(0.0)
+            return 0
+
+        if retorno or (self.manual and marcar and not p.perdido):
+            if retorno:
+                self.partida = self.marca.recuperar()
+                reloj.restore(self.partida.pasos)
+                reloj.scale = self.marca.escala
+            else:
+                self.marca = MarcaPractica(p.copia_practica(), reloj.scale)
+            self.salto_pendiente = False
+            reloj.pause()
             reloj.advance(0.0)
             return 0
 
@@ -258,6 +316,10 @@ def titulo_valle(sesion, control, mando):
     titulo = "Motor - Valle del Arco"
     if sesion.reloj.scale == CAMARA_LENTA:
         titulo += " | Cámara lenta 0,25x"
+    if sesion.marca is not None:
+        titulo += f" | Marca {sesion.marca.paso}"
+        if control is not None and not control.espera:
+            titulo += " (Z o RB para volver)" if mando is not None else " (Z para volver)"
     if sesion.reloj.paused:
         seguir = "P o Start" if mando is not None else "P"
         titulo += f" | Pausa ({seguir} para seguir)"
@@ -303,6 +365,7 @@ def jugar(nivel, manual, *, informe=None, mando=None):
             anterior = ahora
             pausada = sesion.reloj.paused
             escala = sesion.reloj.scale
+            marca_previa = sesion.marca
             espera = control is not None and control.espera
             previa = sesion.partida
             if control is not None:
@@ -316,6 +379,8 @@ def jugar(nivel, manual, *, informe=None, mando=None):
             if (
                 pausada != sesion.reloj.paused
                 or escala != sesion.reloj.scale
+                or marca_previa is not sesion.marca
+                or (partida is not previa and sesion.reloj.paused)
                 or (control is not None and espera != control.espera)
                 or (sesion.reloj.paused and pasos)
             ):
@@ -352,7 +417,8 @@ def jugar(nivel, manual, *, informe=None, mando=None):
 def main():
     parser = argparse.ArgumentParser(
         description="Valle del Arco",
-        epilog="En manual, B alterna la cámara lenta y X avanza un paso en pausa.",
+        epilog="En manual, B alterna la cámara lenta y X avanza un paso en pausa. "
+        "C marca la postura y Z vuelve a ella. En mando se usan LB y RB.",
     )
     parser.add_argument("--ventana", action="store_true")
     parser.add_argument("--manual", action="store_true")

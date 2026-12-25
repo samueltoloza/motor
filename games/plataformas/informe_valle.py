@@ -4,6 +4,7 @@ import json
 import time
 from pathlib import Path
 
+from engine.core import MAX_STEPS
 from engine.platform import GamepadButton, Key
 
 
@@ -19,9 +20,18 @@ def foto_fisica(p):
         p.vel,
         p.vida,
         p.hitos,
+        p.metros,
         p.transporte,
         p.apoyo,
         p.mundo.source_origin(1),
+        tuple(p.mundo.support or ()),
+        p.mundo.support_contacts,
+        tuple(p.estadisticas.items()),
+        p.camara.focus,
+        p.camara.distance,
+        p.camara.frames,
+        p.camara.shortened_frames,
+        p.camara.close_frames,
         tuple(p.camara.eye),
         tuple(p.camara.target),
         tuple(p.camara.forward),
@@ -36,6 +46,8 @@ class InformeManual:
         self.ciclos = self.dibujos = self.ocultos = self.dibujos_ocultos = 0
         self.pasos = self.reinicios = self.interrupciones = 0
         self.pasos_lentos = self.pasos_sueltos = self.cambios_velocidad = 0
+        self.marcas = self.retornos = 0
+        self.referencia_marca = None
         self.con_referencia = self.reanudaciones = self.completadas = 0
         self.oculta = self.progreso_visible = self.por_ver = False
         self.inicio_inactivo = False
@@ -73,6 +85,9 @@ class InformeManual:
         tecla = estado.just_pressed(Key.P)
         paso = estado.just_pressed(Key.X)
         cambio = estado.just_pressed(Key.B)
+        reiniciar = estado.just_pressed(Key.R)
+        marcar = estado.just_pressed(Key.C)
+        volver = estado.just_pressed(Key.Z)
         self.start = False
         if mando is not None:
             self.con_mando = True
@@ -83,6 +98,9 @@ class InformeManual:
             if conectado and mando.listo:
                 paso = paso or mando.flancos[GamepadButton.X]
                 cambio = cambio or mando.flancos[GamepadButton.B]
+                reiniciar = reiniciar or mando.flancos[GamepadButton.Y]
+                marcar = marcar or mando.flancos[GamepadButton.LEFT_BUMPER]
+                volver = volver or mando.flancos[GamepadButton.RIGHT_BUMPER]
             if mando.pausa:
                 self.start = (
                     conectado and mando.listo and mando.flancos[GamepadButton.START] and not tecla
@@ -99,13 +117,21 @@ class InformeManual:
         self.escala = sesion.reloj.scale
         self.pausada = sesion.reloj.paused
         self.descartes = sesion.reloj.dropped_steps
-        habilitado = (
+        self.marca_previa = sesion.marca
+        self.borrar = self.congelada is None and reiniciar
+        habilitado = self.congelada is None and not self.orden and not self.borrar
+        self.espera_volver = habilitado and volver and self.marca_previa is not None
+        self.espera_reinicio = self.borrar or (
             self.congelada is None
-            and not self.orden
-            and not self.anterior.perdido
-            and not estado.just_pressed(Key.R)
-            and not (mando is not None and mando.reinicio)
+            and self.anterior.perdido
+            and not self.pausada
+            and not self.espera_volver
         )
+        habilitado = habilitado and not self.espera_volver and not self.anterior.perdido
+        self.espera_marcar = habilitado and marcar
+        if self.espera_marcar:
+            self.referencia_marca = foto_fisica(self.anterior), self.escala
+        habilitado = habilitado and not self.espera_marcar
         self.espera_paso = habilitado and self.pausada and paso
         self.espera_cambio = habilitado and not self.pausada and cambio
 
@@ -121,16 +147,53 @@ class InformeManual:
 
     def despues(self, sesion, dibujado):
         p = sesion.partida
-        reinicio = p is not self.anterior
+        distinta = p is not self.anterior
+        reinicio = distinta and not self.espera_volver
+        if reinicio != self.espera_reinicio:
+            self.fallo = True
         self.reinicios += reinicio
-        pasos = p.pasos if reinicio else p.pasos - self.inicio
+        # Cambiar de punto en la trayectoria no ejecuta pasos adicionales.
+        pasos = 0 if distinta else p.pasos - self.inicio
+        if not 0 <= pasos <= MAX_STEPS:
+            self.fallo = True
+            pasos = 0
         self.pasos += pasos
         self.dibujos += dibujado
-        if reinicio:
+        if self.espera_marcar or self.espera_volver:
             self.progreso_visible = self.por_ver = False
-            if sesion.reloj.scale != 1.0 or self.espera_paso or self.espera_cambio:
+            self.marcas += self.espera_marcar
+            self.retornos += self.espera_volver
+            if (
+                distinta != self.espera_volver
+                or (sesion.marca is not self.marca_previa) != self.espera_marcar
+                or sesion.marca is None
+                or sesion.marca.paso != p.pasos
+                or sesion.marca.escala != sesion.reloj.scale
+                or not sesion.marca.cotejar(p, foto_fisica)
+                or (foto_fisica(p), sesion.reloj.scale) != self.referencia_marca
+                or not sesion.reloj.paused
+                or sesion.salto_pendiente
+                or sesion.reloj.dropped_steps != self.descartes
+            ):
+                self.fallo = True
+        elif reinicio:
+            self.progreso_visible = self.por_ver = False
+            if self.borrar:
+                self.referencia_marca = None
+            if (
+                p.pasos
+                or sesion.reloj.scale != 1.0
+                or sesion.reloj.paused
+                or sesion.salto_pendiente
+                or sesion.reloj.dropped_steps != self.descartes
+                or self.espera_paso
+                or self.espera_cambio
+                or sesion.marca is not (None if self.borrar else self.marca_previa)
+            ):
                 self.fallo = True
         else:
+            if self.borrar or sesion.marca is not self.marca_previa:
+                self.fallo = True
             if self.pausada:
                 if pasos != int(self.espera_paso) or sesion.reloj.dropped_steps != self.descartes:
                     self.fallo = True
@@ -219,6 +282,9 @@ class InformeManual:
             "escala_final": sesion.reloj.scale,
             "pasos_descartados": sesion.reloj.dropped_steps,
             "reinicios": self.reinicios,
+            "marcas_creadas": self.marcas,
+            "vueltas_a_marca": self.retornos,
+            "paso_marcado": None if sesion.marca is None else sesion.marca.paso,
             "interrupciones": self.interrupciones,
             "inicio_inactivo": self.inicio_inactivo,
             "con_progreso_previo": self.con_referencia,

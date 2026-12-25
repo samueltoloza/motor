@@ -18,6 +18,8 @@ Al cambiar de aplicación o minimizar la ventana, la partida manual se pausa. Cu
 
 **Para practicar un salto**, pulsa B para jugar a un cuarto de velocidad. Pulsa P para pausar y X para avanzar un paso de 1/60 s. Pulsa espacio y X juntos para iniciar el salto en ese paso. El título muestra la velocidad y el número de paso en pausa. [Guía de cámara lenta y avance paso a paso](docs/fase26-bloque101-pc.md).
 
+**Para repetir una maniobra**, pulsa C para marcar y Z para volver. En mando usa LB y RB. Ambas órdenes dejan el juego en pausa. Puedes probar otra dirección con X o continuar con P o Start. La marca se conserva si caes, se sustituye al marcar otra vez y se borra al reiniciar manualmente o salir. [Guía para el PC](docs/fase26-bloque102-pc.md).
+
 Para jugar con mando, añade `--mando` al comando manual. Deja los controles en reposo al conectar. Usa la palanca izquierda o la cruceta para caminar, A para saltar, Start para pausar o seguir e Y para reiniciar. Al desconectar el mando la partida se pausa y puedes continuar con P.
 
 | Tarea | Comando con el entorno activado |
@@ -30,6 +32,7 @@ Para jugar con mando, añade `--mando` al comando manual. Deja los controles en 
 | Medir la entrada y la simulación manual | `python -m benchmarks.fase26_control --headless --perfil` |
 | Comparar teclado y mando simulado | `python -m benchmarks.fase26_control --headless --mando --perfil` |
 | Comparar velocidad normal, cámara lenta y paso suelto | `python -m benchmarks.fase26_tiempo --headless --perfil` |
+| Medir la creación y recuperación de una marca sobre la balsa | `python -m benchmarks.fase26_marca --headless --perfil` |
 | Regenerar el GLB versionado y su vista de inspección | `python -m games.plataformas.valle --png valle.png` |
 | Probar una recocción sin reemplazar el GLB del juego | `python -m games.plataformas.valle --salida copia.glb` |
 | Medir la simulación y perfilar la ruta | `python -m benchmarks.fase25_valle --headless --perfil` |

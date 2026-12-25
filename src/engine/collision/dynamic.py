@@ -85,6 +85,7 @@ supuesto declarado del panel, no hallazgo: nadie lo midió.
 
 import dataclasses
 import math
+from copy import copy
 
 import numpy as np
 
@@ -1105,6 +1106,21 @@ class ScalarDynamicWorld:
         # Igual que en el vectorizado: resuelto en la llamada, no en la firma.
         self._support_ny = SUPPORT_NY if support_ny is None else float(support_ny)
         self._transported = 0.0
+
+    def fork(self) -> ScalarDynamicWorld:
+        """Copia la simulación sin reconstruir sus índices de colisión.
+
+        Las consultas comparten la geometría y su caché de celdas. Cada
+        fuente conserva por separado la pose actual, la anterior y el
+        ciclo del último movimiento. Los contactos son inmutables.
+        """
+        world = copy(self)
+        world._dynamic = [copy(source) for source in self._dynamic]
+        if self._support is not None:
+            world._support = self._support.copy()
+        if self._support_contact is not None:
+            world._support_contact = self._support_contact.copy()
+        return world
 
     def add(self, grid: TriangleGrid, source_id: int, transform=None) -> None:
         if source_id < 0:

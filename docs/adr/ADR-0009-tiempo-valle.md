@@ -112,6 +112,31 @@ activo. Se cuenta por separado de los pasos lentos. El título anuncia
 X únicamente cuando está disponible. Estos cambios no afectan al
 recorrido automático.
 
+## Enmienda del bloque 102 · Marca de práctica
+
+La sesión manual conserva una marca en memoria. C o LB la crea o sustituye.
+Z o RB vuelve a una copia nueva. Ambas operaciones dejan la simulación en
+pausa, consumen un ciclo de pared sin pasos y cancelan cualquier salto
+pendiente. Al reanudar se descarta la fracción de tiempo acumulada. Volver
+recupera el número de paso y la escala de la marca. El reloj conserva
+los ciclos de pared y descartes y el informe conserva los pasos ejecutados.
+
+La suspensión de seguridad bloquea las dos órdenes. R o Y reinicia y
+borra la marca. La pausa solicitada por el jugador prevalece sobre las
+acciones de práctica. Si se pulsan juntas, volver tiene prioridad cuando
+ya hay marca. Sin marca, Z o RB se ignora. Una caída impide marcar pero
+permite volver. Si el juego reinicia automáticamente, conserva la marca
+hasta que se sustituya, se reinicie manualmente o termine la sesión.
+
+`ScalarDynamicWorld.fork()` duplica las fuentes móviles, los apoyos y los
+contactos pendientes sin reconstruir las rejillas. Se comparten los índices
+y sus cachés de consulta para uso secuencial. Cada copia tiene su propia
+cámara, estadísticas y estado de juego. La amortiguación de cámara y el
+transporte de la balsa influyen en el paso siguiente aunque la imagen actual
+parezca idéntica. El informe coteja el foco preciso de `FollowCamera.focus`
+y ambos apoyos con los valores previos a la captura. La copia se realiza
+sólo al marcar o volver. El recorrido automático sigue sin usar marcas.
+
 ## Alternativas, límites y verificación
 
 - Multiplicar el paso físico por el tiempo de dibujo cambiaría la trayectoria

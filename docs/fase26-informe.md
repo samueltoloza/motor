@@ -1,7 +1,7 @@
 # Fase 26 · Tiempo y controles del Valle del Arco
 
 **En curso.** Bloques 96–98 sobre `0318146`, 99 sobre `32f7a3d`,
-100 sobre `6d67e7c` y 101 sobre `ee89d92`. La prioridad elegida
+100 sobre `6d67e7c`, 101 sobre `ee89d92` y 102 sobre `b432dfb`. La prioridad elegida
 para la apertura es que la velocidad del juego dependa del tiempo transcurrido.
 Sigue pendiente la [medición en frío del PC](fase25-prueba-pc.md) de la fase 25.
 
@@ -26,13 +26,16 @@ python -m benchmarks.fase26_valle --headless --perfil
 python -m benchmarks.fase26_control --headless --perfil
 python -m benchmarks.fase26_control --headless --mando --perfil
 python -m benchmarks.fase26_tiempo --headless --perfil
-python -m pytest tests/test_fase26.py tests/test_bloque99.py tests/test_bloque100.py tests/test_bloque101.py tests/test_input.py tests/test_jugabilidad.py --hardware
+python -m benchmarks.fase26_marca --headless --perfil
+python -m pytest tests/test_fase26.py tests/test_bloque99.py tests/test_bloque100.py tests/test_bloque101.py tests/test_bloque102.py tests/test_input.py tests/test_jugabilidad.py --hardware
 ```
 
 En manual, mantén W para avanzar. Con el personaje apoyado, pulsa y suelta
 espacio. Pulsa P sobre la balsa y comprueba que el título indica pausa y que
 la escena queda quieta. Espera unos segundos y vuelve a pulsar P. La balsa
 debe continuar desde el mismo punto. R reinicia incluso en pausa voluntaria.
+Para [practicar un tramo](fase26-bloque102-pc.md), pulsa C para marcar
+y Z para volver. En mando usa LB y RB. Ambas órdenes dejan el juego en pausa.
 Si cambias de ventana, vuelve y pulsa P antes de usar R. Escape sale.
 Al cerrar se imprimen ciclos de ventana, dibujos y pasos descartados por
 demora. El modo automático recorre el mismo nivel y cierra en la meta.
@@ -321,11 +324,123 @@ red y terreno, sin fallos inesperados. Pasó el arranque del ECS.
 La prueba informativa sin GIL no pudo ejecutarse por la ausencia del
 intérprete al que apunta `.venv-t`.
 
+## 102 · Marca de práctica en memoria
+
+[Diseño](design/fase26-bloque102-v1.md) · [Panel](design/fase26-bloque102-panel.md) ·
+[Revisión](fase26-revision.md) · [Guía para el PC](fase26-bloque102-pc.md).
+
+**T18.** Se comparó cada paso físico con una partida directa después de
+dos retornos y dos desvíos de ocho pasos en sentidos opuestos. Se marcó
+al inicio, en vuelo tras saltar en el paso 13, en hielo, en lodo y sobre la
+balsa, en los pasos 0, 40, 250, 320 y 480 respectivamente. La llegada fue
+idéntica en el paso 585, o en el 586 tras el salto. Las placas conservaron
+el efecto aplicado. En tres repeticiones por placa, el personaje mantuvo
+90 de vida tras las brasas y 8,7 m/s de velocidad vertical en el primer
+paso después del impulso. Los dos mundos con desplazamientos pendientes de
+0,2 y 0,3 m transportaron al personaje según su propia trayectoria.
+
+**T19.** C o LB sustituye la marca y Z o RB vuelve a una copia independiente.
+Ambas órdenes pausan y cancelan cualquier salto pendiente. Al recuperar una
+marca a escala ¼ se conservaron los siete descartes posteriores, el reloj
+de pared llegó a siete ciclos y el de simulación volvió al paso 1. Fueron
+necesarios cuatro intervalos de 1/60 s para avanzar de nuevo tras reanudar.
+Una caída conserva la marca y R o Y la borra. La seguridad al cambiar de
+ventana o desconectar el mando se verificó también con botones retenidos
+y una cola saturada de 512 eventos.
+
+**T20.** Con ventana real del servidor, entradas e intervalos sintéticos,
+los dos retornos reprodujeron la imagen del paso 1 píxel por píxel. Las
+dos capturas del salto en el paso 2 coincidieron entre sí y diferían de la
+marca. El JSON registró 12 ciclos, 11 dibujos, una captura de estado, dos
+vueltas a la marca, dos avances en pausa y cero reinicios o descartes.
+Se ejecutaron cinco pasos en total aunque la última trayectoria terminó
+en el paso 3. El resultado de cambio de ventana exige además reanudar y
+progresar en primer plano. Una vuelta a la marca por sí sola no lo acredita.
+
+**T21.** Servidor con CPython 3.14.5, sin ventana y con temperatura sin
+controlar. Se ejecutó una ronda de calentamiento y cinco rondas de 300
+pares por operación, alternando el orden por pareja y ronda. El control
+es esperar en pausa en el paso 480. El tramo medido incluye consolidar la
+entrada de teclado y procesarla con un segundo simulado de espera, siempre
+sin avance físico. Se excluyen el envío de eventos, la preparación, el
+informe, el dibujo, los controles de estado, X tras cada vuelta y Z para
+preparar la captura siguiente. Cada 60 pares se intercaló fuera del tiempo
+medido el trabajo fijo de 5.760.000 operaciones de coma flotante.
+
+Primera serie, antes de declarar los campos de la marca de forma explícita
+para el auditor de separación entre juego y motor.
+
+| Orden | Ronda | p99 espera (ms) | p99 orden (ms) | Orden/espera | Orden/suelo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Marcar | 1 | 0,0925 | 0,2306 | 2,4927 | 0,0896 |
+| | 2 | 0,0914 | 0,2217 | 2,4249 | 0,0860 |
+| | 3 | 0,0916 | 0,2296 | 2,5052 | 0,0884 |
+| | 4 | 0,3919 | 0,8993 | 2,2947 | 0,3241 |
+| | 5 | 0,1011 | 0,3136 | 3,1029 | 0,1178 |
+| Volver | 1 | 0,0914 | 0,2376 | 2,5993 | 0,0931 |
+| | 2 | 0,1150 | 0,3323 | 2,8889 | 0,1295 |
+| | 3 | 0,0910 | 0,4175 | 4,5900 | 0,1628 |
+| | 4 | 0,0912 | 0,2308 | 2,5303 | 0,0888 |
+| | 5 | 0,0991 | 0,4160 | 4,1969 | 0,1599 |
+
+Las medianas de p99 fueron 0,0925 y **0,2306 ms** para marcar, 0,0914 y
+**0,3323 ms** para volver. La cuarta ronda de captura fue la más lenta
+en ambos brazos. Se conservan todas las rondas. Los suelos medianos fueron
+2,6477 y 2,5764 ms, con dispersión p90/p10 de 1,094 y 1,045. Copiar el
+estado tiene un coste medible que se paga sólo al ejecutar la orden.
+El perfil separado registró 901 copias en 0,319 s acumulados, de los
+cuales 0,219 s corresponden a la copia profunda de la cámara y 0,066 s
+a las bifurcaciones del mundo. Incluye operaciones de preparación y control.
+
+Tras la [corrección de integración](fase26-revision.md) se repitió el
+mismo ensayo en serie sobre el código final.
+
+| Orden | Ronda | p99 espera (ms) | p99 orden (ms) | Orden/espera | Orden/suelo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Marcar | 1 | 0,1019 | 0,2431 | 2,3846 | 0,0940 |
+| | 2 | 0,0997 | 0,2287 | 2,2936 | 0,0892 |
+| | 3 | 0,0903 | 0,2280 | 2,5250 | 0,0891 |
+| | 4 | 0,0916 | 0,2218 | 2,4214 | 0,0868 |
+| | 5 | 0,0910 | 0,2338 | 2,5690 | 0,0926 |
+| Volver | 1 | 0,0780 | 0,2419 | 3,0998 | 0,0950 |
+| | 2 | 0,0923 | 0,2292 | 2,4823 | 0,0895 |
+| | 3 | 0,0903 | 0,2368 | 2,6219 | 0,0930 |
+| | 4 | 0,0922 | 0,2455 | 2,6618 | 0,0950 |
+| | 5 | 0,1123 | 0,4063 | 3,6179 | 0,1578 |
+
+En la serie final, medianas de p99 de **0,2287 ms** al marcar y
+**0,2419 ms** al volver frente a 0,0916 y 0,0922 ms en espera. Suelos
+medianos de 2,5600 y 2,5706 ms y dispersión p90/p10 de 1,037 y 1,049.
+El perfil dio 0,311 s en las 901 copias, 0,211 s en la cámara y 0,064 s
+en la bifurcación del mundo. La variabilidad entre rondas impide atribuir
+la diferencia entre series a la declaración de campos.
+
+Se repitió también el banco de tiempo del bloque 101 para comprobar la
+trayectoria, con una ronda de 588 pasos por modalidad. Los p99 fueron
+0,7220 y 0,6888 ms para velocidad normal y cámara lenta, 0,7405 y
+0,6924 ms para velocidad normal y avance en pausa. Los suelos fueron
+2,5424 y 2,6086 ms con dispersión 1,203 y 1,388. Una ronda no permite
+concluir que haya una variación de rendimiento frente al bloque anterior.
+
+## Integración del bloque 102
+
+El 25 de diciembre de 2026, tras corregir la declaración de campos de
+la marca, `.\scripts\check.ps1 -Hardware` terminó con código 0. Ruff y
+la comprobación de formato pasaron en 349 archivos. Se aprobaron **2.350
+pruebas en 1.183,39 s**, incluidas las 50 nuevas. Hubo una omisión y los
+cuatro fallos esperados anteriores en clústeres, red y terreno. Cero
+fallos inesperados. Pasó la prueba de arranque del ECS. La comprobación
+informativa sin GIL quedó sin ejecutar por falta del intérprete de
+`.venv-t`. Los ensayos de ventana y mando del servidor no acreditan
+rendimiento en GPU física ni una prueba con un dispositivo real.
+
 ## Deuda y alcance
 
 La fase queda abierta localmente. Para contrastar sensaciones de control
 y fluidez falta probar el modo manual en el PC con aceleración gráfica
-y un mando físico en el primer puesto. Los eventos de mando que empiezan
+y un mando físico en el primer puesto. La [marca de práctica](fase26-bloque102-pc.md)
+sólo existe dentro de la sesión. No se graban partidas ni secuencias de
+órdenes. Los eventos de mando que empiezan
 y acaban entre dos lecturas pueden pasar inadvertidos.
 La entrada se agrupa por dibujo. La posición visual se toma del último
 paso ejecutado, sin interpolación entre dos posturas. La partida sigue

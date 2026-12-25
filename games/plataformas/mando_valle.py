@@ -20,11 +20,13 @@ class MandoValle:
         "flancos",
         "lateral",
         "listo",
+        "marcar",
         "neutro",
         "paso_unico",
         "pausa",
         "reinicio",
         "salto",
+        "volver",
     )
 
     def __init__(self, mando):
@@ -37,8 +39,10 @@ class MandoValle:
         self.lateral = self.avance = 0.0
         self.salto = self.pausa = self.reinicio = False
         self.cambiar_velocidad = self.paso_unico = False
+        self.marcar = self.volver = False
 
     def leer(self, estado):
+        self.marcar = self.volver = False
         self.salto = self.pausa = self.reinicio = self.desconexion = False
         self.cambiar_velocidad = self.paso_unico = False
         self.lateral = self.avance = 0.0
@@ -77,6 +81,8 @@ class MandoValle:
                 or botones[Boton.Y]
                 or botones[Boton.B]
                 or botones[Boton.X]
+                or botones[Boton.LEFT_BUMPER]
+                or botones[Boton.RIGHT_BUMPER]
             )
             self.direccion_bloqueada = False
             return
@@ -86,6 +92,8 @@ class MandoValle:
         self.reinicio = self.flancos[Boton.Y]
         self.cambiar_velocidad = self.flancos[Boton.B]
         self.paso_unico = self.flancos[Boton.X]
+        self.marcar = self.flancos[Boton.LEFT_BUMPER]
+        self.volver = self.flancos[Boton.RIGHT_BUMPER]
         if self.direccion_bloqueada:
             self.direccion_bloqueada = not self.neutro
         elif cruceta:

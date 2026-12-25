@@ -853,6 +853,7 @@ siendo `python -m games.plataformas.jugar_valle --manual`.
 | 99 · [Interrupciones](design/fase26-bloque99-v1.md) | La partida manual se detiene al perder el foco o minimizar. P nuevo para continuar. [Comprobación local en PC](fase26-bloque99-pc.md) |
 | 100 · [Mando](design/fase26-bloque100-v1.md) | Palanca y cruceta reproducen el avance del teclado. Pausa al desconectar y reanudación con P o Start. [Prueba del dispositivo en PC](fase26-bloque100-pc.md) |
 | 101 · [Cámara lenta y paso suelto](design/fase26-bloque101-v1.md) | B alterna entre velocidad normal y ¼. X avanza un paso en pausa voluntaria. Se conserva la trayectoria física. [Prueba en PC](fase26-bloque101-pc.md) |
+| 102 · [Marca de práctica](design/fase26-bloque102-v1.md) | C o LB marca y Z o RB vuelve en pausa. Desde la balsa, la cámara y el personaje repiten la trayectoria hasta la meta. [Prueba en PC](fase26-bloque102-pc.md) |
 
 [Diseño](design/fase26-v1.md) · [Panel](design/fase26-v1-panel.md) ·
 [Enmiendas](design/fase26-v2.md) · [ADR-0009](adr/ADR-0009-tiempo-valle.md) ·

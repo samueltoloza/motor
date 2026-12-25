@@ -142,6 +142,14 @@ class FollowCamera:
         self.forward = np.array([0.0, 0.0, -1.0], dtype=np.float32)
 
     @property
+    def focus(self) -> tuple[float, float, float] | None:
+        """Foco amortiguado a precisión de simulación, sin exponer la vista mutable."""
+        if self._focus is None:
+            return None
+        x, y, z = self._focus
+        return float(x), float(y), float(z)
+
+    @property
     def nominal_distance(self) -> float:
         """Longitud del brazo cuando nada estorba."""
         return self._distance

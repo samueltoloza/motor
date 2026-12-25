@@ -158,3 +158,60 @@ con `--hardware` aprobó **210 pruebas en 58,00 s**.
   de ventana. En otros cuatro recorridos de 16 ciclos, mezclando teclado
   y mando sintéticos, registró 15 dibujos, 17 pasos, cuatro lentos, uno
   suelto, dos cambios de velocidad y cero descartes por recorrido.
+
+## Bloque 102 · Marca de práctica
+
+Tras el [panel](design/fase26-bloque102-panel.md) y la implementación,
+los tres revisores contrastaron la física, las órdenes y la verificación.
+En el servidor se usaron intervalos y dispositivos simulados, con temperatura
+sin controlar. El ensayo de imagen abrió una ventana real. Las primeras
+**31 pruebas pasaron en 34,26 s**. Los casos siguientes requieren introducir
+un defecto intencionado. No se observaron divergencias jugando sin alterar
+la simulación.
+
+| Prueba adversarial | Qué dejaba pasar la primera versión | Corrección |
+| --- | --- | --- |
+| Activar la vuelta del mando sin pulsar RB tras marcar en el paso 0 | El informe confundió dos de dos vueltas no solicitadas con reinicios | Predecir el reinicio por caída o por R o Y a partir del estado anterior y los flancos del dispositivo |
+| Desplazar el contador y el reloj juntos en −2 o +9 | El total podía restar trabajo o aceptar más de ocho pasos en un ciclo | Rechazar el incremento fuera de los límites del reloj antes de sumarlo |
+| Activar la reserva directamente o dañar metros, apoyo o foco al capturar | El informe podía conservar una marca alterada, incluso sin usar Z | Contrastar la reserva con la partida y la referencia previa. Exigir estados mutables independientes |
+| Perder apoyo o amortiguación en el último retorno de la serie de C | Con una sola muestra, la última recuperación quedaba sin un paso posterior | Comprobar la continuación tras el último Z. Incluir el foco en precisión de simulación y el soporte del mundo en la foto |
+| Duplicar las consultas o borrar contactos, contadores de cámara o estadísticas | Tanto C como Z pasaban, incluso cuando 1 contacto, 481 actualizaciones y 3 estadísticas quedaban en cero | Exigir identidad de los índices y cotejar los datos antes del paso que podría reconstruirlos |
+
+La refutación independiente ejecutó 23 casos seleccionados. Antes de
+corregirlos hubo **17 fallos y 6 aciertos en 14,41 s**. Siete fallos
+correspondían al informe y diez al banco. Tras la corrección, los 23
+pasaron dentro de las **260 pruebas en 90,43 s** del conjunto de entrada,
+jugabilidad y fase 26 con `--hardware`.
+
+### Controles independientes
+
+- Dos recorridos con y sin salto en el paso 13, semillas 103 y 104.
+  Se contrastaron 134 marcas, 402 vueltas y 1.072 pasos de control.
+  Alterar deliberadamente 2.412 matrices de cámara en las ramas
+  descartadas, además de balsa, vida, apoyos y estadísticas, no cambió
+  la reserva. En dos repeticiones con dos fuentes móviles y movimiento
+  pendiente, original y copia transportaron 0,7 y 0,9 m. En el paso
+  siguiente ambos dieron 0 m. Una tercera fuente sólo existió en la copia.
+- A escala ¼ se probaron 120 órdenes de liberación de LB, RB, Start, A y X
+  ante cinco tipos de interrupción. En las 600 secuencias se conservaron la
+  marca y el retorno exacto, con cero órdenes involuntarias y cero descartes.
+  Hubo 6.243 consultas en 6.243 ciclos visibles y ninguna en los 360 ocultos.
+- Otras tres series de órdenes mixtas con semillas 101, 102 y 103 sumaron
+  2.100 ciclos. Se contaron 57, 25 y 47 capturas, 76, 54 y 90 vueltas y
+  71, 58 y 57 pasos. Cero incoherencias espontáneas del monitor.
+  Dos recorridos con pintor simulado hasta la balsa registraron 72 ciclos,
+  71 dibujos, una marca, dos vueltas, 498 pasos históricos y 496 finales.
+  Reiniciar el foco o suprimir el transporte podía cambiar el siguiente
+  dibujo sin alterar la imagen recién recuperada. De ahí las comparaciones
+  de estado además de las imágenes.
+
+### Integración y separación entre juego y motor
+
+La primera ejecución de `check.ps1 -Hardware` dejó 2.349 aciertos, una
+omisión, cuatro fallos esperados y un fallo en 1.273,61 s. El auditor de
+la frontera de API señaló los tres accesos a `self._partida` en la marca.
+El campo pertenece al propio juego. La declaración automática de campos
+mediante `dataclass(slots=True)` era invisible para el análisis estático.
+Se declaró `__slots__` en la propia clase, conservando el campo privado y
+la clase congelada. El auditor se mantuvo intacto. Los 10 casos de
+`TestSeparacionMotorJuego` y los 50 de la marca pasaron en 42,94 s.

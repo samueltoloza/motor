@@ -168,7 +168,7 @@ def medir(nivel, rondas, *, mando=False):
     medir_pares(pares, rondas)
 
 
-def medir_pares(pares, rondas):
+def medir_pares(pares, rondas, *, unidad="pasos"):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
     try:
         from suelo_fijo import dispersion, muestrear
@@ -185,7 +185,7 @@ def medir_pares(pares, rondas):
             a, b = np.percentile(muestras, 99, axis=1)
             p99.append((a, b))
             print(
-                f"{ronda + 1} · {len(muestras[0])} pasos, p99 {a:.4f} y {b:.4f} ms, "
+                f"{ronda + 1} · {len(muestras[0])} {unidad}, p99 {a:.4f} y {b:.4f} ms, "
                 f"B/A {b / a:.4f}, B/suelo {b / statistics.median(base):.4f}"
             )
         a, b = np.median(p99, axis=0)
