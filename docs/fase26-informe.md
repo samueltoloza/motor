@@ -1,6 +1,6 @@
 # Fase 26 · Tiempo y controles del Valle del Arco
 
-**En curso. Bloques 96–98 sobre `0318146` y bloque 99 sobre `32f7a3d`.** La prioridad elegida
+**En curso. Bloques 96–98 sobre `0318146`, 99 sobre `32f7a3d` y 100 sobre `6d67e7c`.** La prioridad elegida
 para la apertura es que la velocidad del juego dependa del tiempo transcurrido.
 Sigue pendiente la [medición en frío del PC](fase25-prueba-pc.md) de la fase 25.
 
@@ -19,10 +19,12 @@ por `.\.venv\Scripts\python.exe`.
 ```powershell
 python -m games.plataformas.jugar_valle --manual
 python -m games.plataformas.jugar_valle --manual --informe
+python -m games.plataformas.jugar_valle --manual --mando --informe
 python -m games.plataformas.jugar_valle --ventana
 python -m benchmarks.fase26_valle --headless --perfil
 python -m benchmarks.fase26_control --headless --perfil
-python -m pytest tests/test_fase26.py tests/test_bloque99.py tests/test_input.py --hardware
+python -m benchmarks.fase26_control --headless --mando --perfil
+python -m pytest tests/test_fase26.py tests/test_bloque99.py tests/test_bloque100.py tests/test_input.py tests/test_jugabilidad.py --hardware
 ```
 
 En manual, mantén W para avanzar. Con el personaje apoyado, pulsa y suelta
@@ -177,10 +179,79 @@ inesperados. Pasó el chequeo de arranque del ECS. La prueba informativa
 sin GIL sigue sin ejecutarse porque falta el intérprete al que apunta
 `.venv-t`.
 
+## 100 · Mando en la partida manual
+
+[Diseño](design/fase26-bloque100-v1.md) · [Panel](design/fase26-bloque100-panel.md) ·
+[Revisión](fase26-revision.md) · [Guía de prueba física](fase26-bloque100-pc.md).
+
+**T10.** El modo manual admite un mando opcional en el puesto 0. Palanca
+izquierda o cruceta para caminar, A para saltar, Start para pausar o seguir
+e Y para reiniciar. Se respetan los toques breves del teclado. A plena
+intensidad, palanca y cruceta coincidieron con W en cada uno de los 585
+pasos. El modo automático y el teclado por defecto siguen sin sondear el
+mando. El adaptador de plataforma copia botones y ejes en bloque. El cálculo
+de flancos reutiliza los dos búferes de salida.
+
+**T11.** La desconexión observada sobre la balsa, con un salto pendiente
+en el paso 480, canceló el salto y conservó la partida sin descartes. Para
+reconectar o recuperar el foco se exige una lectura en reposo. Se puede
+seguir con P aunque falte el mando. Los controles cubren también pausa
+voluntaria, caída, reinicio, eje no finito y pérdida y recuperación de
+foco en el mismo sondeo.
+
+**T12.** Desde el comando de juego hasta el JSON, la prueba con ventana
+real del servidor registró siete ciclos, cinco dibujos, tres pasos, dos
+ciclos en segundo plano sin dibujos ni lecturas del mando y una vuelta
+completa reanudada con Start. Se inyectaron reloj, teclado, cambio de foco
+y respuestas de GLFW. El mismo caso pasó con ventana simulada. Si se
+solicita `--mando --informe`, una reanudación sólo con P no acredita
+el mando. La desconexión se contabiliza aparte del cambio de ventana.
+
+**T13.** En CPython 3.14.5 del servidor, sin ventana ni carga de GPU y
+con temperatura sin controlar. Tras una ronda de calentamiento se midieron
+cinco rondas intercaladas AB/BA, alternando por muestra y por ronda.
+Ambos brazos consolidan teclado y ejecutan el ciclo manual. B añade
+un mando simulado con contador de lecturas y teclado vacío. El movimiento
+se interrumpe en los pasos 12–14 y el salto ocurre en el 13. Se compara
+cada paso con los otros dos recorridos, incluido un tercero con órdenes
+directas a la sesión. Comprobaciones y suelo fijo cada 60 pasos quedan
+fuera del cronómetro. Se excluyen el controlador físico, el dibujo, las
+esperas y el informe de ventana.
+
+| Ronda | Pasos por brazo | p99 teclado (ms) | p99 mando (ms) | Mando/teclado | Mando/suelo |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 588 | 1,2959 | 1,5003 | 1,1577 | 0,5770 |
+| 2 | 588 | 0,7032 | 0,9375 | 1,3332 | 0,3558 |
+| 3 | 588 | 0,7856 | 0,8552 | 1,0886 | 0,3349 |
+| 4 | 588 | 0,8819 | 1,0420 | 1,1816 | 0,3897 |
+| 5 | 588 | 0,8674 | 0,8976 | 1,0348 | 0,3455 |
+
+Medianas de p99 de **0,8674 ms con teclado** y **0,9375 ms con mando**.
+El control de suelo dio 2,6156 ms de mediana y p90/p10 de 1,127. El brazo
+con mando fue más lento en cinco de cinco rondas, con cocientes de 1,0348
+a 1,3332. La diferencia relativa varía demasiado para atribuirle un
+porcentaje fijo. La primera ronda alcanzó 1,5003 ms con entrada incluida.
+Queda pendiente la validación en frío. En el perfil separado hubo 589
+lecturas, contando la inicial en reposo. Acumularon 0,023 s, incluidos
+0,017 s de actualización de la plataforma y 0,007 s de zona muerta
+dentro de esa actualización.
+
+## Integración del bloque 100
+
+El 25 de diciembre de 2026, `.\scripts\check.ps1 -Hardware` terminó
+con código 0. Ruff y el formato pasaron en 345 archivos. En 1.315,16 s
+pasaron **2.258 pruebas**, incluidas las 38 nuevas. Se mantuvieron una
+omisión y los cuatro fallos esperados de clústeres, red y terreno. Cero
+fallos inesperados. Pasó el arranque del ECS. La comprobación informativa
+sin GIL sigue pendiente porque el intérprete de `.venv-t` no está instalado
+en el servidor.
+
 ## Deuda y alcance
 
 La fase queda abierta localmente. Para contrastar sensaciones de control
-y fluidez falta probar el modo manual en el PC con aceleración gráfica.
+y fluidez falta probar el modo manual en el PC con aceleración gráfica
+y un mando físico en el primer puesto. Los eventos de mando que empiezan
+y acaban entre dos lecturas pueden pasar inadvertidos.
 La entrada se agrupa por dibujo. La posición visual se toma del último
 paso ejecutado, sin interpolación entre dos posturas. La partida sigue
 usando el pintor compartido del juego y no migra aún al bucle de `Engine`.

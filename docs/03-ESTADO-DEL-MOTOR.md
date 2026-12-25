@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-24 · **Fases 0–24 cerradas** · [Fase 25](fase25-informe.md) en local · [Fase 26, tiempo y controles del valle](fase26-informe.md) en curso por indicación del director. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la autorización para publicar.
+**Fecha de revisión** 2026-12-25 · **Fases 0–24 cerradas** · [Fase 25](fase25-informe.md) en local · [Fase 26, tiempo y controles del valle](fase26-informe.md) en curso por indicación del director. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md), la [prueba de mando físico](fase26-bloque100-pc.md) y la autorización para publicar.
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -44,7 +44,7 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | `engine.anim` | 5 | 1.041 | Contactos, mezcla por peso, grafo con *stride warping*, root motion |
 | `engine.physics` | 3 | 947 | Colisión de círculos, solver Jacobi, verificadores, velocidad/masa/gravedad |
 | `engine.audio` | 6 | 918 | Mezclador, panoramización, atenuación, **decodificador WAV** |
-| `engine.platform` | 4 | 936 | Ventana, entrada, mando |
+| `engine.platform` | 4 | 937 | Ventana, entrada, mando |
 | `engine.spatial` | 3 | 878 | Rejilla uniforme, raycast, consulta por radio |
 | `engine.serial` | 4 | 858 | Guardado, carga, checksum, scratch de módulo y su arena por-`World` |
 | `engine.runtime` | 2 | 801 | El bucle de frame y la raíz de composición |
@@ -66,14 +66,14 @@ y `engine.camera`. Ni la Fase 21 ni la 22 añadieron paquete: creció `assets`,
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **43.013 líneas** · 136 ficheros |
+| **Motor** (`src/engine`, Python) | **43.014 líneas** · 136 ficheros |
 | **Nivel C** (`src/engine/native/*.c`) | **713 líneas** |
-| **Tests** | **49.587 líneas** · 114 ficheros |
-| **Bancos** (`benchmarks/`) | **16.631 líneas** · 62 ficheros Python |
-| **Juegos** (`games/`) | **6.734 líneas** · 23 ficheros |
+| **Tests** | **50.066 líneas** · 115 ficheros |
+| **Bancos** (`benchmarks/`) | **16.715 líneas** · 62 ficheros Python |
+| **Juegos** (`games/`) | **6.908 líneas** · 24 ficheros |
 
-En Python hay **66.218 líneas de pruebas y bancos frente a 49.747 de motor y
-juegos** (33,1 % más). Se cuentan todos los `.py` de esos cuatro directorios.
+En Python hay **66.781 líneas de pruebas y bancos frente a 49.922 de motor y
+juegos** (33,8 % más). Se cuentan todos los `.py` de esos cuatro directorios.
 
 La Fase 14 lo enseñó en un cociente extremo: 294 líneas de producción contra
 2.870 de instrumento, **9,8×**. Y aquí hay que declarar la unidad, porque la
@@ -639,7 +639,7 @@ sirve: a M=1 el impuesto de crear arrays de un elemento domina el trabajo real.
 
 ### Tiempo y controles del valle ([Fase 26](fase26-informe.md))
 
-El CI local con hardware en servidor aprobó 2.220 pruebas, con una omitida,
+El CI local con hardware en servidor aprobó 2.258 pruebas, con una omitida,
 cuatro fallos esperados y cero fallos inesperados. El smoke del ECS pasó.
 
 | Pieza | Prueba | Resultado |
@@ -650,6 +650,7 @@ cuatro fallos esperados y cero fallos inesperados. El smoke del ECS pasó.
 | Pausa | Ventana con cero pasos | Dos imágenes coincidentes, 16 dibujos de submallas por fotograma |
 | [Cambio de ventana](fase26-bloque99-pc.md) | Ventana real con eventos sintéticos | Cuatro dibujos en seis ciclos, cero dibujos en los dos ciclos ocultos y cero descartes |
 | Entrada manual y simulación | Cinco rondas de 585 pasos sin ventana | Mediana de p99 de 0,8532 ms. Cociente frente al control de 0,9141 a 1,0351 |
+| [Mando del valle](fase26-bloque100-pc.md) | Cinco rondas de 588 pasos frente al teclado y una referencia independiente | Trayectorias iguales. Medianas de p99 de 0,8674 ms con teclado y 0,9375 ms con mando simulado |
 
 ### Plataforma y contenido
 

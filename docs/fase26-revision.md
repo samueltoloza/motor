@@ -77,3 +77,41 @@ revisor ejecutó once secuencias por el bucle con ventana simulada, nueve
 completas y dos interrumpidas por un reinicio, todas con cero descartes
 y cero dibujos en segundo plano. La prueba con superficie real usó eventos
 controlados. El teclado físico y Alt+Tab siguen pendientes en el PC.
+
+## Bloque 100 · Mando
+
+Tres revisores contrastaron la implementación con el [panel
+previo](design/fase26-bloque100-panel.md). Se usaron entradas controladas,
+sin mando físico ni GPU en los reproductores de revisión. Estado térmico
+sin controlar. La ventana con dibujo real se probó en la integración.
+
+| Caso | Resultado antes de corregir | Refutación y decisión |
+| --- | --- | --- |
+| Sostener el avance durante pausa voluntaria, reinicio o caída | Tras nueve pasos antes y después de la transición, la diferencia con W era 0,310022 m en pausa y 0,2316 m al reiniciar o caer. Al soltar y volver a pulsar, 8/8 casos coincidían | Se reprodujeron las tres diferencias. Mantener las direcciones como en teclado. Exigir el centro tras una suspensión de seguridad |
+| Volver con Start, pausar con P antes de avanzar y reanudar con P | Se atribuía a Start una vuelta con dos pasos en 2/2 repeticiones. El control sin paso final sí quedaba incompleto | Una segunda pausa antes de ver progreso anula la vuelta. Cubierto con siete muestras y con control de reanudación directa |
+| Forzar la intención de Start sin dispositivo | El informe acreditó una vuelta con cero muestras conectadas | Contrastar conexión, habilitación y pulsación de Start del dispositivo. La inyección falsa da fallo |
+| Sustituir A por pulsación y liberación de espacio en el mismo ciclo | Se aceptaban las 588 muestras porque no quedaba ninguna tecla retenida | Verificar también los flancos de teclado en el brazo del mando. El sabotaje se rechaza en el paso 13 |
+| Aplicar cero y dos pasos a los tres recorridos a partir del paso 21 | 284 muestras vacías y 284 dobles por brazo dieron una traza común y una meta aparentemente válida | Comprobar índice de paso físico y reloj en cada muestra. La primera irregularidad se rechaza en el paso 21 |
+| Mantener una vista permanente de los ejes en `Gamepad` | Fallaron cuatro copias o serializaciones de dos fuentes. Al reemplazar el array, un eje bruto de 0,59 podía leerse como cero | Retirar la vista del objeto público y comprobar la copia independiente. Las vistas reutilizadas del juego sólo existen en su adaptador local |
+
+La refutación independiente produjo seis pruebas fallidas en 4,72 s y
+otras dos en 2,15 s antes de corregir. Después pasaron **168 pruebas en
+39,09 s**, con `--hardware`, incluidos los ocho casos y las suites de
+entrada, jugabilidad, fase 26 y bloque 99.
+
+Los revisores realizaron también los siguientes controles.
+
+- 16.384 combinaciones de WASD, cruceta y palanca sin diferencias superiores
+  a 10⁻⁷ con el cálculo independiente del vector. 4.500 muestras del adaptador
+  de plataforma con llamadas nativas simuladas (semillas 9, 26 y 100) sin
+  divergencias de pulsaciones, ejes o conexión frente a `6d67e7c`.
+- 600 secuencias con 120 órdenes de liberación para cada una de cinco
+  formas de interrupción. Cero pasos, descartes u órdenes imprevistos.
+  Una consulta por ciclo visible y cero en los 360 ciclos ocultos.
+- Con el bucle del juego, reloj y ventana simulados, 589 dibujos por
+  recorrido para 588 pasos, 46,062 m, 100 de vida y cero diferencias entre
+  teclado, palanca y cruceta. Se contaron 0, 589 y 589 consultas al mando.
+  La muestra inicial en reposo permite aceptar la primera orden. Mantener
+  la palanca inclinada desde la conexión impide que se active hasta soltarla.
+  La consola identifica los hitos como sondas de la ruta automática cuando
+  se juega a mano, pues se puede llegar al patio sin tocarlas todas.

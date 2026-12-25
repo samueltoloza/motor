@@ -51,6 +51,38 @@ reanudar se ignoran hasta que se suelten. El personaje mantiene su inercia.
 R sigue disponible durante la pausa voluntaria y vuelve a estarlo al salir
 de la suspensión. El recorrido automático puede ejecutarse sin foco.
 
+## Enmienda del bloque 100 · Mando opcional
+
+Se añade `--mando` al modo manual. La plataforma conserva la lectura en
+el puesto 0 de GLFW y el tratamiento radial de la palanca. El juego
+sondea una vez por ciclo visible, después de atender la salida. Omitir
+la opción conserva el coste de entrada de teclado sin consultas al mando.
+
+El teclado, la cruceta y la palanca tienen prioridad en ese orden, cada
+uno como vector completo. Dos direcciones opuestas en la misma fuente se
+anulan. Se conserva la intensidad analógica por debajo de la magnitud
+unidad. La física sigue normalizando las diagonales. Se combinan las
+pulsaciones de cada acción una vez por ciclo. Reconstruirlas sólo desde
+el estado final de `ActionMap` perdería los toques breves de teclado.
+
+Una desconexión observada tiene la misma prioridad que perder el foco
+y detiene el juego aunque se pida reiniciar a la vez. Basta una pulsación
+nueva de P para seguir sin mando. Start también permite reanudar después de
+recuperar la ventana o reconectar. El mando sólo se habilita tras observar
+palanca centrada, cruceta y botones de juego sueltos. Una muestra no finita
+de la palanca izquierda vuelve a exigir reposo. La dirección retenida al
+salir de una suspensión de seguridad se ignora hasta soltarla. Durante
+una pausa voluntaria o un reinicio las direcciones se mantienen en ambas
+fuentes.
+
+El informe de foco distingue desconexiones de cambios de ventana. Si se
+solicita mando, exige al menos una vuelta reanudada con Start sin P, con
+progreso visible antes de otra pausa. El sondeo puede perder tanto un
+toque breve como una desconexión y reconexión entre dos muestras. Es el
+mismo límite de C18. El primer puesto de joystick requiere un dispositivo
+con mapeo estándar. El [ensayo en PC](../fase26-bloque100-pc.md) permite
+comprobar el controlador físico.
+
 ## Alternativas, límites y verificación
 
 - Multiplicar el paso físico por el tiempo de dibujo cambiaría la trayectoria

@@ -62,6 +62,10 @@ class GamepadAxis(enum.IntEnum):
 
 _BUTTONS = len(GamepadButton)
 _AXES = len(GamepadAxis)
+_STICKS = (
+    (GamepadAxis.LEFT_X, GamepadAxis.LEFT_Y),
+    (GamepadAxis.RIGHT_X, GamepadAxis.RIGHT_Y),
+)
 
 #: Zona muerta radial de los sticks. Un stick en reposo no da cero: da ruido de
 #: ±0,05 largo, y sin zona muerta un personaje camina solo. Se aplica **radial y
@@ -87,11 +91,12 @@ class GamepadSource:
 class GlfwGamepadSource(GamepadSource):
     """La de producción. Import perezoso: `engine.platform` corre sin ventana."""
 
-    __slots__ = ("_axes", "_buttons")
+    __slots__ = ("_axes", "_buttons", "_sample")
 
     def __init__(self) -> None:
         self._buttons = np.zeros(_BUTTONS, dtype=np.bool_)
         self._axes = np.zeros(_AXES, dtype=np.float32)
+        self._sample = self._buttons, self._axes
 
     def read(self, slot: int) -> tuple[np.ndarray, np.ndarray] | None:
         import glfw
@@ -104,11 +109,9 @@ class GlfwGamepadSource(GamepadSource):
         # Se copia a los arrays propios en vez de devolver los de glfw: son
         # búferes que glfw reutiliza, y guardarse una referencia daría el estado
         # del frame siguiente al leerla.
-        for b in GamepadButton:
-            self._buttons[b] = bool(native.buttons[int(b)])
-        for a in GamepadAxis:
-            self._axes[a] = float(native.axes[int(a)])
-        return self._buttons, self._axes
+        self._buttons[:] = native.buttons
+        self._axes[:] = native.axes
+        return self._sample
 
 
 class FakeGamepadSource(GamepadSource):
@@ -184,8 +187,9 @@ class Gamepad:
             self.buttons[:] = pressed_buttons
             self.axes[:] = axis_values
             _apply_deadzone(self.axes)
-        np.logical_and(self.buttons, ~self._previous, out=self.press)
-        np.logical_and(~self.buttons, self._previous, out=self.release)
+        # En booleanos sólo 1 > 0 es un flanco. Evitar dos negaciones temporales.
+        np.greater(self.buttons, self._previous, out=self.press)
+        np.greater(self._previous, self.buttons, out=self.release)
 
     def stick(self, x: GamepadAxis, y: GamepadAxis) -> tuple[float, float]:
         """Los dos ejes de un stick, ya con la zona muerta radial aplicada."""
@@ -199,10 +203,7 @@ def _apply_deadzone(axes: np.ndarray) -> None:
     zona muerta le quitaría el primer 18 % de recorrido, que es donde vive la
     aceleración suave de un coche.
     """
-    for ex, ey in (
-        (GamepadAxis.LEFT_X, GamepadAxis.LEFT_Y),
-        (GamepadAxis.RIGHT_X, GamepadAxis.RIGHT_Y),
-    ):
+    for ex, ey in _STICKS:
         x, y = float(axes[int(ex)]), float(axes[int(ey)])
         magnitude = (x * x + y * y) ** 0.5
         if magnitude < DEADZONE:
@@ -211,8 +212,8 @@ def _apply_deadzone(axes: np.ndarray) -> None:
             # Reescalado para que el borde de la zona muerta sea 0 y el tope
             # siga siendo 1: sin él, el stick salta de 0 a 0,18 al arrancar.
             factor = (magnitude - DEADZONE) / (1.0 - DEADZONE) / magnitude
-            axes[int(ex)] = np.float32(x * factor)
-            axes[int(ey)] = np.float32(y * factor)
+            axes[int(ex)] = x * factor
+            axes[int(ey)] = y * factor
 
 
 # ── mapeo de acciones ─────────────────────────────────────────────────────

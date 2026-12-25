@@ -4,7 +4,7 @@ import json
 import time
 from pathlib import Path
 
-from engine.platform import Key
+from engine.platform import GamepadButton, Key
 
 
 def foto(sesion):
@@ -39,30 +39,51 @@ class InformeManual:
         self.inicio_inactivo = False
         self.congelada = None
         self.fallo = False
+        self.con_mando = self.foco_pendiente = self.vuelta_start = False
+        self.muestras_conectado = self.desconexiones = self.completadas_start = 0
 
     def registrar_ventana(self, sesion, estado):
         """Observar también el bombeo de cierre, sin contarlo como ciclo de juego."""
         oculta = not estado.focused or estado.iconified
         self.transicion = self.oculta or oculta or estado.interrupted
         if not self.oculta and (oculta or estado.interrupted):
+            self.foco_pendiente = True
             self.interrupciones += 1
             if self.ciclos == 0:
                 self.inicio_inactivo = True
             self.candidata = self.progreso_visible
             self.con_referencia += self.candidata
-            self.congelada = foto(sesion)
+            if self.congelada is None:
+                self.congelada = foto(sesion)
             self.pausa_visible = self.por_ver = False
             self.progreso_visible = False
         self.oculta = oculta
 
-    def antes(self, sesion, estado):
+    def antes(self, sesion, estado, mando=None):
         """Se observa la intención antes de que el juego pueda consumirla."""
         self.registrar_ventana(sesion, estado)
         self.ciclos += 1
         self.anterior = sesion.partida
         self.inicio = self.anterior.pasos
         self.ocultos += self.oculta
-        self.orden = estado.just_pressed(Key.P) and not self.transicion
+        tecla = estado.just_pressed(Key.P)
+        self.start = False
+        if mando is not None:
+            self.con_mando = True
+            conectado = not self.oculta and mando.dispositivo.connected
+            self.muestras_conectado += conectado
+            if mando.pausa:
+                self.start = (
+                    conectado and mando.listo and mando.flancos[GamepadButton.START] and not tecla
+                )
+            if mando.desconexion:
+                # Una desconexión también suspende. Nunca acredita un cambio de ventana.
+                self.desconexiones += 1
+                self.transicion = True
+                self.por_ver = self.progreso_visible = False
+                if self.congelada is None:
+                    self.congelada = foto(sesion)
+        self.orden = (tecla or self.start) and not self.transicion
 
     def comprobar_dibujo(self, sesion, pintor):
         """El último dibujo puede seguir en memoria aunque no haya uno nuevo."""
@@ -95,15 +116,22 @@ class InformeManual:
                 return
             if not self.orden:
                 self.fallo = True
-            self.reanudaciones += 1
+            if self.foco_pendiente:
+                self.reanudaciones += 1
+                self.por_ver = self.pausa_visible and self.candidata
+                self.vuelta_start = self.start
+                self.foco_pendiente = False
             self.congelada = None
-            self.por_ver = self.pausa_visible and self.candidata
             return
 
-        if dibujado and p.pasos > self.inicio and not sesion.reloj.paused:
+        if sesion.reloj.paused:
+            # Una segunda pausa antes de dibujar el progreso rompe la vuelta.
+            self.por_ver = False
+        elif dibujado and p.pasos > self.inicio:
             self.progreso_visible = True
             if self.por_ver:
                 self.completadas += 1
+                self.completadas_start += self.vuelta_start
                 self.por_ver = False
 
     @property
@@ -117,6 +145,7 @@ class InformeManual:
             == self.interrupciones - self.inicio_inactivo
             > 0
             and self.reanudaciones == self.interrupciones
+            and (not self.con_mando or self.completadas_start > 0)
         ):
             return "comprobado"
         return "incompleto"
@@ -141,6 +170,10 @@ class InformeManual:
             "con_progreso_previo": self.con_referencia,
             "reanudaciones": self.reanudaciones,
             "comprobaciones_completas": self.completadas,
+            "mando_habilitado": self.con_mando,
+            "muestras_con_mando_conectado": self.muestras_conectado,
+            "desconexiones_de_mando": self.desconexiones,
+            "vueltas_con_start": self.completadas_start,
         }
 
     def guardar(self, sesion, adaptador, salida):
@@ -150,3 +183,9 @@ class InformeManual:
         with destino.open("x", encoding="utf-8") as archivo:
             json.dump(datos, archivo, indent=2, ensure_ascii=False)
         print(f"Cambio de ventana {datos['resultado']}. Informe en {destino.resolve()}")
+        if self.con_mando:
+            print(
+                f"Mando conectado en {self.muestras_conectado} muestras, "
+                f"{self.desconexiones} desconexiones, "
+                f"{self.completadas_start} vueltas reanudadas con Start"
+            )

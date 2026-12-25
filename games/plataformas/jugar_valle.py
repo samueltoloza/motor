@@ -3,6 +3,7 @@
 --ventana reproduce el recorrido. --manual permite jugar con WASD, espacio
 para saltar y R para volver al inicio. P pausa o reanuda y Escape sale.
 --manual --informe comprueba el regreso al juego tras cambiar de ventana.
+--manual --mando habilita la palanca izquierda, la cruceta y los botones A, Start e Y.
 """
 
 import argparse
@@ -231,18 +232,19 @@ def pintor_valle(nivel, *, vsync=True):
     )
 
 
-def jugar(nivel, manual, *, informe=None):
+def jugar(nivel, manual, *, informe=None, mando=None):
     from engine.platform import Input, Key
     from games.plataformas.control_valle import PRIORITARIAS, ControlManual
 
     sesion = SesionValle(nivel, manual=manual)
-    control = ControlManual(sesion) if manual else None
+    control = ControlManual(sesion, mando=mando) if manual else None
     salida = "cierre"
     with ExitStack() as recursos:
         pintor = pintor_valle(nivel)
         recursos.callback(pintor.cerrar)
         if informe is not None:
             adaptador = pintor.gfx.adapter
+            informe.con_mando = mando is not None
         ventana = pintor.ventana
         entrada = Input(ventana, priority_keys=PRIORITARIAS if manual else (Key.ESCAPE,))
         recursos.callback(entrada.close)
@@ -264,10 +266,8 @@ def jugar(nivel, manual, *, informe=None):
             anterior = ahora
             pausada = sesion.reloj.paused
             previa = sesion.partida
-            if informe is not None:
-                informe.antes(sesion, estado)
             if control is not None:
-                control.avanzar(estado, intervalo)
+                control.avanzar(estado, intervalo, informe=informe)
             else:
                 sesion.avanzar(intervalo, pausa=estado.just_pressed(Key.P))
             partida = sesion.partida
@@ -276,9 +276,13 @@ def jugar(nivel, manual, *, informe=None):
                 anterior = time.perf_counter()
             if pausada != sesion.reloj.paused:
                 titulo = "Motor - Valle del Arco"
-                ventana.set_title(
-                    titulo + " | Pausa (P para seguir)" if sesion.reloj.paused else titulo
-                )
+                if sesion.reloj.paused:
+                    titulo += (
+                        " | Pausa (P o Start para seguir)"
+                        if mando is not None
+                        else " | Pausa (P para seguir)"
+                    )
+                ventana.set_title(titulo)
             if control is not None and control.oculta:
                 if informe is not None:
                     informe.comprobar_dibujo(sesion, pintor)
@@ -313,9 +317,20 @@ def main():
     parser.add_argument("--ventana", action="store_true")
     parser.add_argument("--manual", action="store_true")
     parser.add_argument(
+        "--mando", action="store_true", help="usar también el primer mando en modo manual"
+    )
+    parser.add_argument(
         "--informe", action="store_true", help="comprobar interrupciones en modo manual"
     )
     args = parser.parse_args()
+    mando = None
+    if args.mando:
+        if not args.manual:
+            parser.error("--mando requiere --manual")
+        from engine.platform import Gamepad
+        from games.plataformas.mando_valle import MandoValle
+
+        mando = MandoValle(Gamepad())
     informe = None
     if args.informe:
         if not args.manual:
@@ -325,12 +340,13 @@ def main():
         informe = InformeManual()
     nivel = valle.cargar()
     partida = (
-        jugar(nivel, args.manual, informe=informe)
+        jugar(nivel, args.manual, informe=informe, mando=mando)
         if args.ventana or args.manual
         else recorrido(nivel)
     )
+    etiqueta = "Sondas de la ruta automática" if args.manual else "Hitos"
     print(
-        f"Hitos {partida.hitos}/{len(HITOS)} en {partida.pasos} pasos, "
+        f"{etiqueta} {partida.hitos}/{len(HITOS)} en {partida.pasos} pasos, "
         f"distancia {partida.metros:.3f} m, transporte {partida.transporte:.3f} m, "
         f"vida {partida.vida}, posición final {partida.pos}"
     )

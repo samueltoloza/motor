@@ -9,24 +9,36 @@ PRIORITARIAS = (Key.ESCAPE, Key.P, *DIRECCIONES)
 
 
 class ControlManual:
-    """Mantiene la pausa de seguridad hasta recibir un nuevo P en primer plano."""
+    """Mantiene la pausa de seguridad hasta una nueva orden en primer plano."""
 
-    __slots__ = ("bloqueadas", "espera", "oculta", "sesion")
+    __slots__ = ("bloqueadas", "espera", "mando", "oculta", "sesion")
 
-    def __init__(self, sesion):
+    def __init__(self, sesion, *, mando=None):
         self.sesion = sesion
+        self.mando = mando
         self.oculta = False
         self.espera = False
         self.bloqueadas = set()
 
-    def avanzar(self, estado, intervalo):
+    def avanzar(self, estado, intervalo, *, informe=None):
         if not math.isfinite(intervalo) or intervalo < 0:
             raise ValueError("el intervalo de la sesión debe ser finito y no negativo")
         sesion = self.sesion
         reloj = sesion.reloj
+        mando = self.mando
+        if mando is not None:
+            mando.leer(estado)
+        if informe is not None:
+            informe.antes(sesion, estado, mando)
+        pausa = estado.just_pressed(Key.P) or (mando is not None and mando.pausa)
         antes_oculta = self.oculta
         self.oculta = not estado.focused or estado.iconified
-        if self.oculta or antes_oculta or estado.interrupted:
+        if (
+            self.oculta
+            or antes_oculta
+            or estado.interrupted
+            or (mando is not None and mando.desconexion)
+        ):
             # Prioridad sobre P, R y el reinicio automático tras una caída.
             # También cubre una salida y vuelta dentro del mismo bombeo.
             self.espera = True
@@ -35,9 +47,11 @@ class ControlManual:
             reloj.advance(0.0)
             return 0
         if self.espera:
-            if estado.just_pressed(Key.P):
+            if pausa:
                 self.espera = False
                 reloj.resume()
+                if mando is not None:
+                    mando.bloquear_direccion()
                 self.bloqueadas.clear()
                 for tecla in DIRECCIONES:
                     if estado.pressed(tecla):
@@ -56,14 +70,29 @@ class ControlManual:
         else:
             lateral = estado.axis(Key.A, Key.D)
             avance = estado.axis(Key.S, Key.W)
+        salto = estado.just_pressed(Key.SPACE)
+        reinicio = estado.just_pressed(Key.R)
+        if mando is not None:
+            if not lateral and not avance and not self.direccion_teclado(estado):
+                lateral = mando.lateral
+                avance = mando.avance
+            salto = salto or mando.salto
+            reinicio = reinicio or mando.reinicio
         return sesion.avanzar(
             intervalo,
             lateral,
             avance,
-            estado.just_pressed(Key.SPACE),
-            pausa=estado.just_pressed(Key.P),
-            reinicio=estado.just_pressed(Key.R),
+            salto,
+            pausa=pausa,
+            reinicio=reinicio,
         )
+
+    def direccion_teclado(self, estado):
+        # Dos teclas opuestas también tienen prioridad sobre la palanca.
+        for tecla in DIRECCIONES:  # noqa: SIM110 - sin generador por dibujo
+            if tecla not in self.bloqueadas and estado.pressed(tecla):
+                return True
+        return False
 
     def eje(self, estado, negativa, positiva):
         return float(positiva not in self.bloqueadas and estado.pressed(positiva)) - float(
