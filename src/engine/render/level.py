@@ -187,7 +187,9 @@ class LevelFeature(RenderFeature):
         "_default_slot",
         "_geometry",
         "_gfx",
+        "_last_light",
         "_layout",
+        "_light_buf",
         "_materials",
         "_materials_generation",
         "_mesh",
@@ -240,6 +242,8 @@ class LevelFeature(RenderFeature):
         self._camera = np.zeros(20, dtype=np.float32)
         self._camera[:16] = np.eye(4, dtype=np.float32).reshape(16)
         self.light = (0.35, 0.86, 0.37)
+        self._last_light = None
+        self._light_buf = np.zeros(3, dtype=np.float32)
         self.draws = 0
         self.uploaded_bytes = 0
 
@@ -274,7 +278,15 @@ class LevelFeature(RenderFeature):
         return self._slots[material]
 
     def set_camera(self, view_proj) -> None:
-        self._camera[:16] = np.asarray(view_proj, dtype=np.float32).reshape(16)
+        if (
+            isinstance(view_proj, np.ndarray)
+            and view_proj.dtype == np.float32
+            and view_proj.size == 16
+            and view_proj.flags.c_contiguous
+        ):
+            self._camera[:16] = view_proj.ravel()
+        else:
+            self._camera[:16] = np.asarray(view_proj, dtype=np.float32).reshape(16)
 
     def build(self, world, destination: RenderDestination) -> None:
         gfx = self._gfx
@@ -372,7 +384,7 @@ class LevelFeature(RenderFeature):
         )
         self._materials_generation = materiales.generation
 
-    def extract(self, frame) -> int:
+    def extract(self, frame, *, sync_materials: bool = True) -> int:
         """El uniforme y **la tabla de materiales**. La geometría, nunca.
 
         `self._materials.sync()` estaba sin llamar, y el nivel salía **negro**:
@@ -395,9 +407,16 @@ class LevelFeature(RenderFeature):
         reloj. En régimen permanente `sync()` devuelve 0 y esto son los 80 B del
         uniforme.
         """
-        self._camera[16:19] = np.asarray(self.light, dtype=np.float32)
+        light = self.light
+        if light != self._last_light:
+            self._light_buf[0] = light[0]
+            self._light_buf[1] = light[1]
+            self._light_buf[2] = light[2]
+            self._last_light = tuple(light) if not isinstance(light, tuple) else light
+        self._camera[16:19] = self._light_buf
         self._gfx.write_buffer(self._ub, self._camera)
-        self.uploaded_bytes = int(self._camera.nbytes) + int(self._materials.sync())
+        synced = int(self._materials.sync()) if sync_materials else 0
+        self.uploaded_bytes = int(self._camera.nbytes) + synced
         return self.uploaded_bytes
 
     def draw_geometry(self, render_pass) -> int:

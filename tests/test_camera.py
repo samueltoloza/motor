@@ -12,7 +12,17 @@ import numpy as np
 import pytest
 
 from engine.platform.input import InputState, Key, MouseButton
-from engine.render import FlyCamera, look_at, look_to, perspective
+from engine.render import (
+    FlyCamera,
+    fill_follow_view_proj_batch,
+    follow_view_proj,
+    look_at,
+    look_to,
+    perspective,
+)
+from engine.render import (
+    camera as cam_mod,
+)
 
 
 def _finito(m: np.ndarray) -> bool:
@@ -122,3 +132,88 @@ class TestProyeccion:
         cerca = np.array([0.0, 0.0, -1.0, 1.0], dtype=np.float32) @ p
         lejos = np.array([0.0, 0.0, -50.0, 1.0], dtype=np.float32) @ p
         assert cerca[2] / cerca[3] < lejos[2] / lejos[3]
+
+
+class _CamaraPrueba:
+    def __init__(self, eye, forward, up=(0.0, 1.0, 0.0)) -> None:
+        self.eye = np.array(eye, dtype=np.float32)
+        self.forward = np.array(forward, dtype=np.float32)
+        self.up = np.array(up, dtype=np.float32)
+
+
+class TestFillFollowViewProjBatch:
+    @pytest.mark.parametrize("usar_nativo", [False, True])
+    def test_paridad_con_follow_view_proj_y_traslaciones(self, monkeypatch, usar_nativo) -> None:
+        if usar_nativo and cam_mod._camera_ext is None:
+            pytest.skip("extensión nativa camera_ext no compilada")
+        if not usar_nativo:
+            monkeypatch.setattr(cam_mod, "_camera_ext", None)
+
+        cam = _CamaraPrueba((1.2, 4.5, 12.3), (-0.15, -0.32, -0.935))
+        aspect = 16.0 / 9.0
+        ref = follow_view_proj(cam, aspect).reshape(16)
+        offsets = ((3.5, 0.2, -10.4), (-0.4, 0.9, -23.8))
+        esperadas = []
+        for origen in offsets:
+            traslacion = np.eye(4, dtype=np.float32)
+            traslacion[3, :3] = origen
+            esperadas.append((traslacion @ ref.reshape(4, 4)).reshape(16))
+
+        base = np.zeros(16, dtype=np.float32)
+        moviles = tuple(np.zeros(16, dtype=np.float32) for _ in offsets)
+        fill_follow_view_proj_batch(
+            cam,
+            aspect,
+            memoryview(base),
+            offsets,
+            tuple(memoryview(m) for m in moviles),
+        )
+        assert np.allclose(base, ref, atol=1e-5)
+        for obtenida, esperada in zip(moviles, esperadas, strict=True):
+            assert np.allclose(obtenida, esperada, atol=1e-5)
+
+        # También funciona sin piezas móviles (cero traslaciones).
+        solo_base = np.zeros(16, dtype=np.float32)
+        fill_follow_view_proj_batch(cam, aspect, solo_base)
+        assert np.allclose(solo_base, ref, atol=1e-5)
+
+    def test_camino_c_y_fallback_python_coinciden(self, monkeypatch) -> None:
+        if cam_mod._camera_ext is None:
+            pytest.skip("extensión nativa camera_ext no compilada")
+        cam = _CamaraPrueba((-8.0, 2.5, 30.0), (0.25, -0.18, -0.95))
+        offsets = ((0.0, 0.0, 0.0), (12.0, -3.5, 7.25))
+        c_base = np.zeros(16, dtype=np.float32)
+        c_mov = tuple(np.zeros(16, dtype=np.float32) for _ in offsets)
+        fill_follow_view_proj_batch(cam, 4.0 / 3.0, c_base, offsets, c_mov)
+
+        monkeypatch.setattr(cam_mod, "_camera_ext", None)
+        p_base = np.zeros(16, dtype=np.float32)
+        p_mov = tuple(np.zeros(16, dtype=np.float32) for _ in offsets)
+        fill_follow_view_proj_batch(cam, 4.0 / 3.0, p_base, offsets, p_mov)
+
+        assert np.allclose(c_base, p_base, atol=1e-5)
+        for mc, mp in zip(c_mov, p_mov, strict=True):
+            assert np.allclose(mc, mp, atol=1e-5)
+
+    @pytest.mark.parametrize("usar_nativo", [False, True])
+    def test_entradas_invalidas_lanzan_value_error(self, monkeypatch, usar_nativo) -> None:
+        if usar_nativo and cam_mod._camera_ext is None:
+            pytest.skip("extensión nativa camera_ext no compilada")
+        if not usar_nativo:
+            monkeypatch.setattr(cam_mod, "_camera_ext", None)
+
+        base = np.zeros(16, dtype=np.float32)
+        cam = _CamaraPrueba((0.0, 2.0, 5.0), (0.0, 0.0, -1.0))
+        with pytest.raises(ValueError, match="aspecto"):
+            fill_follow_view_proj_batch(cam, 0.0, base)
+        with pytest.raises(ValueError, match="nula"):
+            fill_follow_view_proj_batch(_CamaraPrueba((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), 1.0, base)
+        with pytest.raises(ValueError, match="paralela"):
+            fill_follow_view_proj_batch(_CamaraPrueba((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)), 1.0, base)
+        with pytest.raises(ValueError, match="longitud"):
+            fill_follow_view_proj_batch(cam, 1.0, base, ((1.0, 0.0, 0.0),), ())
+
+        if usar_nativo:
+            corto = np.zeros(15, dtype=np.float32)
+            with pytest.raises(ValueError, match="16 float32"):
+                fill_follow_view_proj_batch(cam, 1.0, corto)

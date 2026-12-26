@@ -8,6 +8,7 @@ escena, nunca en el `SystemContext` de L2.
 from engine.render.camera import (
     FOLLOW_FOV_Y,
     FlyCamera,
+    fill_follow_view_proj_batch,
     follow_view_proj,
     look_at,
     look_to,
@@ -154,6 +155,7 @@ __all__ = [
     "aces_reference",
     "compose_sequence",
     "cube_mesh",
+    "fill_follow_view_proj_batch",
     "follow_view_proj",
     "light_view_proj",
     "load_gltf_textures",

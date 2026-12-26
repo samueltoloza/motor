@@ -12,6 +12,11 @@ import math
 
 import numpy as np
 
+try:
+    from engine.native import camera_ext as _camera_ext
+except ImportError:
+    _camera_ext = None
+
 # Límite del cabeceo. Justo por debajo de 90°: en 90° exactos el vector de
 # avance se alinea con el «arriba» del mundo, el producto vectorial que da el
 # «derecha» se anula y la base de la cámara degenera.
@@ -70,26 +75,49 @@ def look_to(eye: np.ndarray, fwd: np.ndarray, up: np.ndarray) -> np.ndarray:
     mirando hacia arriba—, y de ese cero salía el NaN silencioso que dejaba la
     pantalla en negro con el motor creyendo que había dibujado.
     """
-    norma = float(np.linalg.norm(fwd))
-    if not norma:
+    fx, fy, fz = float(fwd[0]), float(fwd[1]), float(fwd[2])
+    norm = math.sqrt(fx * fx + fy * fy + fz * fz)
+    if not norm:
         raise ValueError("look_to: dirección de vista nula")
-    fwd = np.asarray(fwd, dtype=np.float32) / norma
-    right = np.cross(fwd, up)
-    norma_right = float(np.linalg.norm(right))
-    if not norma_right:
+    inv_norm = 1.0 / norm
+    fx *= inv_norm
+    fy *= inv_norm
+    fz *= inv_norm
+    ux, uy, uz = float(up[0]), float(up[1]), float(up[2])
+    rx = fy * uz - fz * uy
+    ry = fz * ux - fx * uz
+    rz = fx * uy - fy * ux
+    right_norm = math.sqrt(rx * rx + ry * ry + rz * rz)
+    if not right_norm:
         # Mirar exactamente a lo largo del «arriba» del mundo: la base
         # degenera. Antes se emitía NaN sin lanzar, y el NaN viajaba hasta el
         # buffer de uniforms.
         raise ValueError("look_to: la dirección de vista es paralela al vector 'arriba'")
-    right = right / norma_right
-    true_up = np.cross(right, fwd)
-    m = np.eye(4, dtype=np.float32)
-    m[:3, 0] = right
-    m[:3, 1] = true_up
-    m[:3, 2] = -fwd
-    m[3, 0] = -np.dot(right, eye)
-    m[3, 1] = -np.dot(true_up, eye)
-    m[3, 2] = np.dot(fwd, eye)
+    inv_right = 1.0 / right_norm
+    rx *= inv_right
+    ry *= inv_right
+    rz *= inv_right
+    tux = ry * fz - rz * fy
+    tuy = rz * fx - rx * fz
+    tuz = rx * fy - ry * fx
+    ex, ey, ez = float(eye[0]), float(eye[1]), float(eye[2])
+    m = np.empty((4, 4), dtype=np.float32)
+    m[0, 0] = rx
+    m[1, 0] = ry
+    m[2, 0] = rz
+    m[0, 1] = tux
+    m[1, 1] = tuy
+    m[2, 1] = tuz
+    m[0, 2] = -fx
+    m[1, 2] = -fy
+    m[2, 2] = -fz
+    m[0, 3] = 0.0
+    m[1, 3] = 0.0
+    m[2, 3] = 0.0
+    m[3, 0] = -(rx * ex + ry * ey + rz * ez)
+    m[3, 1] = -(tux * ex + tuy * ey + tuz * ez)
+    m[3, 2] = fx * ex + fy * ey + fz * ez
+    m[3, 3] = 1.0
     return m
 
 
@@ -246,3 +274,130 @@ def follow_view_proj(
             f"aspect={aspect}: una relación de aspecto no positiva da una matriz sin inversa"
         )
     return look_to(camera.eye, camera.forward, camera.up) @ perspective(fov_y, aspect, near, far)
+
+
+def fill_follow_view_proj_batch(
+    camera,
+    aspect: float,
+    base_out,
+    offsets=(),
+    translated_outs=(),
+    *,
+    fov_y: float = FOLLOW_FOV_Y,
+    near: float = 0.1,
+    far: float = 500.0,
+) -> None:
+    """Rellena ``base_out`` y sus copias trasladadas sin asignar matrices.
+
+    Usa la extensión nativa `engine.native.camera_ext` (`METH_FASTCALL`) si está
+    compilada, o cae en aritmética escalar `math` equivalente.
+    """
+    eye = camera.eye
+    fwd = camera.forward
+    up = camera.up
+    ex, ey, ez = float(eye[0]), float(eye[1]), float(eye[2])
+    fx, fy, fz = float(fwd[0]), float(fwd[1]), float(fwd[2])
+    ux, uy, uz = float(up[0]), float(up[1]), float(up[2])
+    if _camera_ext is not None:
+        _camera_ext.fill_follow_vp_batch(
+            ex,
+            ey,
+            ez,
+            fx,
+            fy,
+            fz,
+            ux,
+            uy,
+            uz,
+            float(fov_y),
+            float(aspect),
+            float(near),
+            float(far),
+            base_out,
+            offsets,
+            translated_outs,
+        )
+        return
+    if aspect <= 0.0:
+        raise ValueError(
+            f"aspect={aspect}: una relación de aspecto no positiva da una matriz sin inversa"
+        )
+    if len(offsets) != len(translated_outs):
+        raise ValueError("offsets y translated_outs deben tener la misma longitud")
+    norm = math.sqrt(fx * fx + fy * fy + fz * fz)
+    if not norm:
+        raise ValueError("look_to: dirección de vista nula")
+    inv_norm = 1.0 / norm
+    fx *= inv_norm
+    fy *= inv_norm
+    fz *= inv_norm
+    rx = fy * uz - fz * uy
+    ry = fz * ux - fx * uz
+    rz = fx * uy - fy * ux
+    right_norm = math.sqrt(rx * rx + ry * ry + rz * rz)
+    if not right_norm:
+        raise ValueError("look_to: la dirección de vista es paralela al vector 'arriba'")
+    inv_right = 1.0 / right_norm
+    rx *= inv_right
+    ry *= inv_right
+    rz *= inv_right
+    tux = ry * fz - rz * fy
+    tuy = rz * fx - rx * fz
+    tuz = rx * fy - ry * fx
+    f = 1.0 / math.tan(fov_y * 0.5)
+    px = f / aspect
+    py = f
+    pz = far / (near - far)
+    pw = near * far / (near - far)
+    tx = -(rx * ex + ry * ey + rz * ez)
+    ty = -(tux * ex + tuy * ey + tuz * ez)
+    tz = fx * ex + fy * ey + fz * ez
+    m00 = rx * px
+    m01 = tux * py
+    m02 = -fx * pz
+    m03 = fx
+    m10 = ry * px
+    m11 = tuy * py
+    m12 = -fy * pz
+    m13 = fy
+    m20 = rz * px
+    m21 = tuz * py
+    m22 = -fz * pz
+    m23 = fz
+    m30 = tx * px
+    m31 = ty * py
+    m32 = tz * pz + pw
+    m33 = -tz
+    base_out[0] = m00
+    base_out[1] = m01
+    base_out[2] = m02
+    base_out[3] = m03
+    base_out[4] = m10
+    base_out[5] = m11
+    base_out[6] = m12
+    base_out[7] = m13
+    base_out[8] = m20
+    base_out[9] = m21
+    base_out[10] = m22
+    base_out[11] = m23
+    base_out[12] = m30
+    base_out[13] = m31
+    base_out[14] = m32
+    base_out[15] = m33
+    for (ox, oy, oz), dst in zip(offsets, translated_outs, strict=True):
+        dst[0] = m00
+        dst[1] = m01
+        dst[2] = m02
+        dst[3] = m03
+        dst[4] = m10
+        dst[5] = m11
+        dst[6] = m12
+        dst[7] = m13
+        dst[8] = m20
+        dst[9] = m21
+        dst[10] = m22
+        dst[11] = m23
+        dst[12] = ox * m00 + oy * m10 + oz * m20 + m30
+        dst[13] = ox * m01 + oy * m11 + oz * m21 + m31
+        dst[14] = ox * m02 + oy * m12 + oz * m22 + m32
+        dst[15] = ox * m03 + oy * m13 + oz * m23 + m33

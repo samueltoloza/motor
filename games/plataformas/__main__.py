@@ -325,10 +325,14 @@ class _Pintor:
         self.frames_dibujados = 0
         self.ultimo_frame = None
         self._traslacion = np.eye(4, dtype=np.float32)
+        self._vp_base = np.zeros(16, dtype=np.float32)
+        self._vp_base_view = memoryview(self._vp_base)
+        self._vp_moviles = tuple(np.zeros(16, dtype=np.float32) for _ in self.moviles)
+        self._vp_moviles_views = tuple(memoryview(m) for m in self._vp_moviles)
 
     def frame(self, camara, posiciones=(), *, capturar=False, sondear=True) -> bool:
         """Dibuja. Si el juego ya bombeó antes de leer la entrada, omite el sondeo."""
-        from engine.render import follow_view_proj
+        from engine.render import fill_follow_view_proj_batch
         from engine.rhi import ColorAttachment, DepthAttachment
 
         self.ultimo_frame = None
@@ -337,12 +341,16 @@ class _Pintor:
         if self.ventana.should_close:
             return False
         ancho, alto = self._tam
-        vp = follow_view_proj(camara, ancho / alto)
-        self.feature.set_camera(vp)
-        for pieza, origen in zip(self.moviles, posiciones, strict=True):
-            # Vectores fila. La normal no cambia con una traslación.
-            self._traslacion[3, :3] = origen
-            pieza.set_camera(self._traslacion @ vp)
+        fill_follow_view_proj_batch(
+            camara,
+            ancho / alto,
+            self._vp_base_view,
+            posiciones,
+            self._vp_moviles_views,
+        )
+        self.feature.set_camera(self._vp_base)
+        for pieza, vp_movil in zip(self.moviles, self._vp_moviles, strict=True):
+            pieza.set_camera(vp_movil)
         # La tabla la sincroniza `LevelFeature.extract`, dentro del frame. Aqui
         # se llamaba a mano, y eso tapaba que la feature NO lo hacia: el nivel
         # salia negro y los bancos pasaban porque el banco hacia el montaje.
@@ -353,7 +361,8 @@ class _Pintor:
             return True
         self.feature.extract(frame)
         for pieza in self.moviles:
-            pieza.extract(frame)
+            # Las piezas móviles comparten `self.tabla`: una sola sincronización por frame.
+            pieza.extract(frame, sync_materials=False)
         rp = frame.render_pass(
             colors=(
                 # `backbuffer` es del FRAME, no del contexto: se adquiere
