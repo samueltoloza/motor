@@ -837,9 +837,9 @@ donde el criterio leía **lo que el guion escribía**. El acta está en
 | --- | --- | --- |
 | [23](fase23-informe.md) | Huella exacta, cápsula y rozamiento | Cerrada con alcance revisado |
 | [24](fase24-informe.md) | Sólidos, topología y vista previa | Cerrada |
-| [25](fase25-informe.md) | Valle del Arco, nivel jugable con dos mallas y física por superficie | Implementada en local. [Medición en PC](fase25-prueba-pc.md) pendiente |
+| [25](fase25-informe.md) | Valle del Arco, nivel jugable con dos mallas y física por superficie | Cerrada. [Medición en PC](fase25-prueba-pc.md) pendiente |
 
-## Fase 26 — Tiempo y controles del Valle del Arco · cierre local
+## Fase 26 — Tiempo y controles del Valle del Arco · cerrada
 
 Apertura local indicada por el director. El objetivo es llegar al mismo
 punto de la simulación aunque varíe la frecuencia de dibujo. La demo sigue
@@ -862,8 +862,22 @@ siendo `python -m games.plataformas.jugar_valle --manual`.
 [Enmiendas](design/fase26-v2.md) · [ADR-0009](adr/ADR-0009-tiempo-valle.md) ·
 [ADR-0010](adr/ADR-0010-diagnosticos-recursos.md) · [Informe de cierre](fase26-informe.md).
 
-Quedan pendientes la comprobación con GPU y mando físicos y la autorización
-del director para publicar los cambios.
+Queda pendiente la comprobación con GPU y mando físicos.
+
+## Fase 27 — Movimiento visual del Valle del Arco · en curso
+
+El [bloque 106](fase27-informe.md) añade el dibujo opcional entre pasos
+físicos. Con `--interpolar` el personaje, la balsa y la cámara se muestran
+en el mismo instante. La pausa, la marca, los reinicios y la llegada
+muestran el estado físico exacto.
+
+Se mantiene el dibujo directo por defecto. El siguiente trabajo propuesto
+es verificar las oclusiones de cámara entre dos pasos y evaluar el retraso
+del control en el PC. La apertura queda en local.
+
+[Diseño](design/fase27-v1.md) · [Panel](design/fase27-v1-panel.md) ·
+[ADR-0011](adr/ADR-0011-interpolacion-valle.md) ·
+[Revisión](fase27-revision.md) · [Prueba en PC](fase27-bloque106-pc.md).
 
 ## Registro histórico de pendientes al terminar la fase 22
 

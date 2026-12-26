@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-25 · **Fases 0–24 cerradas** · [Fase 25](fase25-informe.md) en local · [Fase 26, tiempo y controles del valle](fase26-informe.md) con cierre local. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md), la [prueba del PC y del mando físico](fase26-bloque105-pc.md) y la autorización para publicar.
+**Fecha de revisión** 2026-12-26 · **Fases 0–26 cerradas** · [Fase 27 en curso](fase27-informe.md). Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la [prueba del PC y del mando físico](fase26-bloque105-pc.md).
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -666,6 +666,14 @@ La [corrección de precisión](camara-precision-informe.md) posterior a la
 fase 26 redujo de 0,501013 a 0 píxeles la diferencia entre C y Python al
 proyectar una pieza a 10.000 unidades del origen. En el servidor coincidieron
 las 5.265 matrices del valle y los cinco pares de capturas por software.
+
+### Movimiento visual del valle ([Fase 27](fase27-informe.md))
+
+El bloque 106 incorpora `--interpolar`. En un segundo en marcha a 144 Hz
+sintéticos, cada una de las tres posiciones pasó de 84 repeticiones a cero
+a velocidad normal. En cámara lenta pasaron de 129 a cero. Se mantienen
+los 585 pasos físicos hasta la llegada. El coste adicional mediano del
+dibujo sin rasterización fue 0,0146 ms por ciclo en el servidor.
 
 ### Plataforma y contenido
 

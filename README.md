@@ -2,9 +2,9 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 26 · Valle del Arco · cierre local.** La simulación avanza a 60 pasos por segundo de juego. La ventana puede dibujar con otra frecuencia. El nivel conserva las superficies, el puente, el bosque y la balsa de la [fase 25](docs/fase25-informe.md). [Pruebas y resultados](docs/fase26-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
+**Fase 27 · Movimiento visual del Valle del Arco · en curso.** El bloque 106 permite suavizar el dibujo entre los 60 pasos físicos por segundo de juego. [Pruebas y resultados](docs/fase27-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
 
-Para comprobar la fase desde el ZIP sigue la [guía de cierre en PC](docs/fase26-bloque105-pc.md). Incluye la preparación, las pruebas sin ventana, la ruta automática con GPU y la partida manual con teclado o mando.
+La [guía del bloque 106](docs/fase27-bloque106-pc.md) explica cómo comparar las dos formas de dibujo en el PC. El ZIP de la [fase 26](docs/fase26-bloque105-pc.md) corresponde a la versión anterior.
 
 ### Jugar y comprobar el valle
 
@@ -16,6 +16,8 @@ Con las dependencias instaladas, desde la raíz en PowerShell:
 
 Cruza el puente, pasa bajo el arco y sube a la balsa dorada. Deja que te transporte y alcanza la línea dorada del patio. WASD mueve al personaje, espacio salta, P pausa o reanuda, R reinicia y Escape sale. La placa roja quita vida y la amarilla impulsa. El hielo prolonga el deslizamiento y el barro reduce la velocidad.
 
+Añade `--interpolar` para suavizar el movimiento de la cámara, el personaje y la balsa. El dibujo queda un paso por detrás del tiempo de juego. La pausa y la inspección con X muestran la postura física exacta. Sin la opción se dibuja el último paso ejecutado.
+
 Al cambiar de aplicación o minimizar la ventana, la partida manual se pausa. Cuando vuelvas, espera a ver el valle y pulsa P para seguir. Suelta y vuelve a pulsar las direcciones que mantenías al reanudar.
 
 **Para practicar un salto**, pulsa B para jugar a un cuarto de velocidad. Pulsa P para pausar y X para avanzar un paso de 1/60 s. Pulsa espacio y X juntos para iniciar el salto en ese paso. El título muestra la velocidad y el número de paso en pausa. [Guía de cámara lenta y avance paso a paso](docs/fase26-bloque101-pc.md).
@@ -26,7 +28,9 @@ Para jugar con mando, añade `--mando` al comando manual. Deja los controles en 
 
 | Tarea | Comando con el entorno activado |
 | --- | --- |
-| Verificar la fase sin GPU | `python -m scripts.verificar_fase26 --headless` |
+| Probar la interpolación sin ventana | `python -m pytest tests/test_phase27.py -ra` |
+| Medir el coste de interpolar y calcular las matrices | `python -m benchmarks.phase27_view --headless --perfil` |
+| Verificar la fase 26 sin GPU | `python -m scripts.verificar_fase26 --headless` |
 | Verificar las ventanas y recoger la cadencia en el PC | `python -m scripts.verificar_fase26 --ventana` |
 | Ver el recorrido automático | `python -m games.plataformas.jugar_valle --ventana` |
 | [Medir la cadencia de dibujo en el PC](docs/fase26-bloque103-pc.md) | `python -m games.plataformas.jugar_valle --ventana --cadencia` |

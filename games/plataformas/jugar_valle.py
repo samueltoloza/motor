@@ -6,6 +6,7 @@ B alterna la cámara lenta. X avanza un paso durante la pausa voluntaria.
 C marca la postura actual y Z vuelve a ella. En mando se usan LB y RB.
 --manual --informe comprueba el regreso al juego tras cambiar de ventana.
 --cadencia mide los intervalos entre dibujos terminados en el juego.
+--interpolar suaviza el movimiento entre pasos en --ventana y --manual.
 --manual --mando habilita la palanca izquierda, la cruceta y los botones A, Start e Y.
 """
 
@@ -15,6 +16,7 @@ import time
 from contextlib import ExitStack
 from copy import copy, deepcopy
 from dataclasses import dataclass
+from functools import partial
 
 from engine.camera import FollowCamera
 from engine.collision import (
@@ -189,13 +191,36 @@ class MarcaPractica:
 class SesionValle:
     """Una muestra de entrada y de tiempo por dibujo, de cero a ocho pasos físicos."""
 
-    def __init__(self, nivel, *, manual):
+    def __init__(self, nivel, *, manual, interpolate=False):
         self.nivel = nivel
         self.manual = manual
         self.reloj = GameClock()
+        self.view = None
+        if interpolate:
+            from games.plataformas.valley_view import InterpolatedView
+
+            self.view = InterpolatedView()
         self.reiniciar()
 
+    def reset_view_history(self):
+        """Mostrar el estado físico hasta tener un nuevo par de pasos consecutivos."""
+        if self.view is not None:
+            self.view.clear()
+
+    def render(self, draw):
+        """Entregar al pintor la cámara y los dos orígenes del mismo instante."""
+        state = self.partida
+        view = self.view
+        if view is not None and view.ready:
+            if not self.reloj.paused:
+                view.prepare(state, self.reloj.interpolation_fraction)
+                return draw(view, view.positions)
+            # El anfitrión también puede pausar el reloj fuera del controlador.
+            view.clear()
+        return draw(state.camara, (state.mundo.source_origin(1), state.pos))
+
     def reiniciar(self, *, conservar_marca=False):
+        self.reset_view_history()
         if not conservar_marca:
             self.marca = None
         self.partida = p = Partida(self.nivel)
@@ -234,6 +259,7 @@ class SesionValle:
             reloj.advance(0.0)
             return 0
         if pausa:
+            self.reset_view_history()
             self.salto_pendiente = False
             if reloj.paused:
                 reloj.resume()
@@ -244,6 +270,7 @@ class SesionValle:
             return 0
 
         if retorno or (self.manual and marcar and not p.perdido):
+            self.reset_view_history()
             if retorno:
                 self.partida = self.marca.recuperar()
                 reloj.restore(self.partida.pasos)
@@ -255,6 +282,7 @@ class SesionValle:
             reloj.advance(0.0)
             return 0
 
+        dropped_before = reloj.dropped_steps
         if self.manual and reloj.paused and paso_unico and not p.perdido:
             pasos = reloj.step_once()
             # Incluso si el anfitrión pausó el reloj directamente, la
@@ -267,7 +295,13 @@ class SesionValle:
                 reloj.scale = CAMARA_LENTA if reloj.scale == 1.0 else 1.0
         if self.manual and not reloj.paused:
             self.salto_pendiente |= salto
+        view = self.view
+        if view is not None and (reloj.paused or reloj.dropped_steps != dropped_before):
+            view.clear()
+            view = None
         for i in range(pasos):
+            if view is not None and i + 1 == pasos:
+                view.save_previous(p)
             if self.manual:
                 p.paso(lateral, avance, self.salto_pendiente)
                 self.salto_pendiente = False
@@ -278,6 +312,7 @@ class SesionValle:
             if self.terminada or (self.manual and p.perdido):
                 # La meta puede ser el primer paso de la tanda. El resto
                 # nunca llegó a ejecutarse ni se perdió por sobrecarga.
+                self.reset_view_history()
                 reloj.restore(p.pasos)
                 return i + 1
         return pasos
@@ -332,16 +367,17 @@ def titulo_valle(sesion, control, mando):
     return titulo
 
 
-def jugar(nivel, manual, *, informe=None, mando=None, cadencia=None):
+def jugar(nivel, manual, *, informe=None, mando=None, cadencia=None, interpolate=False):
     from engine.platform import Input, Key
     from games.plataformas.control_valle import PRIORITARIAS, ControlManual
 
-    sesion = SesionValle(nivel, manual=manual)
+    sesion = SesionValle(nivel, manual=manual, interpolate=interpolate)
     control = ControlManual(sesion, mando=mando) if manual else None
     salida = "cierre"
     with ExitStack() as recursos:
         pintor = pintor_valle(nivel)
         recursos.callback(pintor.cerrar)
+        draw = partial(pintor.frame, sondear=False)
         if informe is not None or cadencia is not None:
             adaptador = pintor.gfx.adapter
         if informe is not None:
@@ -389,9 +425,7 @@ def jugar(nivel, manual, *, informe=None, mando=None, cadencia=None):
                 ventana.set_title(titulo_valle(sesion, control, mando))
             oculta = control is not None and control.oculta
             if not oculta:
-                abierta = pintor.frame(
-                    partida.camara, (partida.mundo.source_origin(1), partida.pos), sondear=False
-                )
+                abierta = sesion.render(draw)
             if cadencia is not None:
                 cadencia.registrar(sesion, pintor, pasos, escala, partida is not previa, oculta)
             if informe is not None:
@@ -452,7 +486,15 @@ def main():
     parser.add_argument(
         "--cadencia", action="store_true", help="medir los dibujos en --ventana o --manual"
     )
+    parser.add_argument(
+        "--interpolar",
+        dest="interpolate",
+        action="store_true",
+        help="suavizar el dibujo con un paso de retraso",
+    )
     args = parser.parse_args()
+    if args.interpolate and not (args.ventana or args.manual):
+        parser.error("--interpolar requiere --ventana o --manual")
     cadencia = None
     if args.cadencia:
         if not (args.manual or args.ventana):
@@ -477,7 +519,14 @@ def main():
         informe = InformeManual()
     nivel = valle.cargar()
     partida = (
-        jugar(nivel, args.manual, informe=informe, mando=mando, cadencia=cadencia)
+        jugar(
+            nivel,
+            args.manual,
+            informe=informe,
+            mando=mando,
+            cadencia=cadencia,
+            interpolate=args.interpolate,
+        )
         if args.ventana or args.manual
         else recorrido(nivel)
     )

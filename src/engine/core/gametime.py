@@ -80,6 +80,18 @@ class GameClock:
         if not math.isfinite(self.fixed_dt) or self.fixed_dt <= 0.0:
             raise ValueError(f"fixed_dt={self.fixed_dt}: el paso debe ser positivo y finito")
 
+    @property
+    def interpolation_fraction(self) -> float:
+        """Peso del paso actual al dibujar entre los dos últimos pasos completos.
+
+        Leerlo no consume tiempo. En pausa se conserva el resto hasta reanudar.
+        Si se redujo el paso después de avanzar, se limita el peso a uno.
+        """
+        fixed_dt = float(self.fixed_dt)
+        if not math.isfinite(fixed_dt) or fixed_dt <= 0.0:
+            raise ValueError(f"fixed_dt={self.fixed_dt}: el paso debe ser positivo y finito")
+        return min(1.0, self._acc / fixed_dt)
+
     def advance(self, wall_dt: float) -> int:
         """Consume `wall_dt` de pared. Devuelve **cuántos pasos fijos** correr.
 

@@ -11,6 +11,10 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Añadido
 
+- [Interpolación del valle](docs/fase27-informe.md) con `--interpolar` en
+  la partida manual y el recorrido con ventana. El reloj expone la fracción
+  de paso para el dibujo y la simulación sigue avanzando a 60 Hz.
+
 - [Valle del Arco](docs/fase26-informe.md) con simulación a paso fijo,
   controles de teclado y mando, pausa de seguridad, cámara lenta, avance
   paso a paso y marca de práctica. Incluye informes de cadencia y foco

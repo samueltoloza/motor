@@ -1171,9 +1171,22 @@ class ScalarDynamicWorld:
         criterio detectaba que el dato afectaba a algo, no que la plataforma
         estuviera donde el fichero dice.
         """
+        transform = self._source_transform(source_id)
+        return (transform[9], transform[10], transform[11])
+
+    def write_source_origin(self, source_id: int, output: list[float]) -> None:
+        """Escribe el origen en tres posiciones reutilizables del llamador."""
+        if len(output) < 3:
+            raise ValueError("el destino del origen debe tener al menos tres componentes")
+        transform = self._source_transform(source_id)
+        output[0] = transform[9]
+        output[1] = transform[10]
+        output[2] = transform[11]
+
+    def _source_transform(self, source_id: int):
         for source in self._dynamic:
             if source.source_id == source_id:
-                return (source.transform[9], source.transform[10], source.transform[11])
+                return source.transform
         raise KeyError(f"no hay ninguna fuente con identificador {source_id}")
 
     @property

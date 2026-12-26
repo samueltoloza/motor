@@ -43,6 +43,7 @@ class ControlManual:
             # También cubre una salida y vuelta dentro del mismo bombeo.
             self.espera = True
             sesion.salto_pendiente = False
+            sesion.reset_view_history()
             reloj.pause()
             reloj.advance(0.0)
             return 0
