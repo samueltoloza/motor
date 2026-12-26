@@ -2,7 +2,9 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 26 en curso · Valle del Arco.** La simulación avanza a 60 pasos por segundo de juego. La ventana puede dibujar con otra frecuencia. El nivel conserva las superficies, el puente, el bosque y la balsa de la [fase 25](docs/fase25-informe.md). [Pruebas de cadencia](docs/fase26-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
+**Fase 26 · Valle del Arco · cierre local.** La simulación avanza a 60 pasos por segundo de juego. La ventana puede dibujar con otra frecuencia. El nivel conserva las superficies, el puente, el bosque y la balsa de la [fase 25](docs/fase25-informe.md). [Pruebas y resultados](docs/fase26-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
+
+Para comprobar la fase desde el ZIP sigue la [guía de cierre en PC](docs/fase26-bloque105-pc.md). Incluye la preparación, las pruebas sin ventana, la ruta automática con GPU y la partida manual con teclado o mando.
 
 ### Jugar y comprobar el valle
 
@@ -24,6 +26,8 @@ Para jugar con mando, añade `--mando` al comando manual. Deja los controles en 
 
 | Tarea | Comando con el entorno activado |
 | --- | --- |
+| Verificar la fase sin GPU | `python -m scripts.verificar_fase26 --headless` |
+| Verificar las ventanas y recoger la cadencia en el PC | `python -m scripts.verificar_fase26 --ventana` |
 | Ver el recorrido automático | `python -m games.plataformas.jugar_valle --ventana` |
 | [Medir la cadencia de dibujo en el PC](docs/fase26-bloque103-pc.md) | `python -m games.plataformas.jugar_valle --ventana --cadencia` |
 | Comparar velocidad normal y lenta en una partida | `python -m games.plataformas.jugar_valle --manual --cadencia` |

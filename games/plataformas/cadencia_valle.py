@@ -1,6 +1,7 @@
 """Cadencia entre dibujos terminados del valle, observada desde la CPU."""
 
 import json
+import operator
 import time
 from array import array
 from pathlib import Path
@@ -36,9 +37,11 @@ class Cadencia:
     def resumen(self):
         usados = min(self.intervalos, CAPACIDAD)
         p50 = p99 = tasa = None
-        if usados:
-            p50, p99 = np.percentile(self.tiempos[:usados], [50, 99]).tolist()
-            tasa = self.intervalos * 1e9 / self.total_ns
+        if usados and self.total_ns > 0:
+            muestra = np.frombuffer(self.tiempos, dtype=np.float64, count=usados)
+            if np.isfinite(muestra).all() and np.all(muestra > 0):
+                p50, p99 = np.percentile(muestra, [50, 99]).tolist()
+                tasa = self.intervalos * 1e9 / self.total_ns
         return {
             "intervalos": self.intervalos,
             "sin_paso": self.sin_paso,
@@ -71,6 +74,14 @@ class InformeCadencia:
     def registrar(self, sesion, pintor, pasos, escala_previa, sustituida, oculta=False):
         nuevos = pintor.frames_dibujados - self.dibujos
         fin = self.reloj_ns() if nuevos == 1 else None
+        if nuevos == 1:
+            try:
+                fin = operator.index(fin)
+            except TypeError:
+                # Un reloj averiado no debe producir NaN en el JSON ni
+                # convertir un dibujo confirmado en un hueco normal.
+                self.fallo = True
+                self.referencia_ns = fin = None
         reloj = sesion.reloj
         paso = sesion.partida.pasos
         self.ciclos += 1
@@ -119,7 +130,16 @@ class InformeCadencia:
                     self.fallo = True
                 else:
                     tramo = self.normal if escala_previa == 1.0 else self.lenta
+                    cuenta = tramo.intervalos + 1
+                    tiempo = tramo.total_ns + ns
+                    esperados = tramo.pasos + avance
                     tramo.agregar(ns, avance)
+                    if (
+                        tramo.intervalos != cuenta
+                        or tramo.total_ns != tiempo
+                        or tramo.pasos != esperados
+                    ):
+                        self.fallo = True
             self.referencia_ns = fin
         self.ultimo_paso_dibujado = paso
 
@@ -128,8 +148,33 @@ class InformeCadencia:
             self.ciclos != sesion.reloj.wall_frame
             or self.paso_previo != sesion.partida.pasos
             or self.paso_previo != sesion.reloj.sim_frame
+            or self.normal.pasos + self.lenta.pasos > self.pasos
+            or self.normal.intervalos + self.lenta.intervalos
+            > max(0, self.dibujos - self.en_pausa - 1)
         ):
             self.fallo = True
+        normal, lenta = self.normal.resumen(), self.lenta.resumen()
+        for tramo, datos in ((self.normal, normal), (self.lenta, lenta)):
+            multiples = tramo.pasos - tramo.un_paso
+            if (
+                tramo.sin_paso + tramo.un_paso + tramo.varios_pasos != tramo.intervalos
+                or (tramo.intervalos and datos["p99_ms"] is None)
+                or min(tramo.sin_paso, tramo.un_paso, tramo.varios_pasos) < 0
+                or (
+                    not tramo.varios_pasos
+                    and (multiples or tramo.max_pasos != int(tramo.un_paso > 0))
+                )
+                or (
+                    tramo.varios_pasos
+                    and (
+                        tramo.max_pasos < 2
+                        or not tramo.max_pasos + 2 * (tramo.varios_pasos - 1)
+                        <= multiples
+                        <= tramo.max_pasos * tramo.varios_pasos
+                    )
+                )
+            ):
+                self.fallo = True
         hay_intervalos = self.normal.intervalos or self.lenta.intervalos
         return {
             "prueba": "fase26_cadencia",
@@ -147,8 +192,8 @@ class InformeCadencia:
             "pasos_descartados": sesion.reloj.dropped_steps,
             "ultimo_paso_dibujado": self.ultimo_paso_dibujado,
             "paso_final": sesion.partida.pasos,
-            "normal": self.normal.resumen(),
-            "lenta": self.lenta.resumen(),
+            "normal": normal,
+            "lenta": lenta,
         }
 
     def guardar(self, sesion, adaptador, salida):
@@ -160,7 +205,7 @@ class InformeCadencia:
         print(f"Cadencia de dibujo en CPU ({datos['resultado']}). Informe en {destino.resolve()}")
         for nombre in ("normal", "lenta"):
             tramo = datos[nombre]
-            if tramo["intervalos"]:
+            if tramo["dibujos_por_segundo"] is not None:
                 print(
                     f"Velocidad {nombre}, {tramo['dibujos_por_segundo']:.2f} dibujos/s, "
                     f"p99 de los últimos {tramo['intervalos_percentiles']} intervalos "

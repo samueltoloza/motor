@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-25 · **Fases 0–24 cerradas** · [Fase 25](fase25-informe.md) en local · [Fase 26, tiempo y controles del valle](fase26-informe.md) en curso por indicación del director. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md), la [prueba de mando físico](fase26-bloque100-pc.md) y la autorización para publicar.
+**Fecha de revisión** 2026-12-25 · **Fases 0–24 cerradas** · [Fase 25](fase25-informe.md) en local · [Fase 26, tiempo y controles del valle](fase26-informe.md) con cierre local. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md), la [prueba del PC y del mando físico](fase26-bloque105-pc.md) y la autorización para publicar.
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -34,7 +34,7 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | Paquete | Ficheros | Líneas | Qué es |
 |---|---|---|---|
 | `engine.render` | 23 | 8.985 | Features, pases, PBR, sombras y cascadas, post, raymarcher, partículas, skinning, transform, terreno, **nivel por submalla** |
-| `engine.assets` | 12 | 4.785 | Identidad, cocinado, glTF **con grafo de nodos y materiales**, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
+| `engine.assets` | 12 | 4.816 | Identidad, cocinado, glTF **con grafo de nodos y materiales**, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
 | `engine.net` | 10 | 3.896 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
 | `engine.rhi` | 4 | 3.001 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
 | `engine.collision` | 7 | 4.222 | Malla de triángulos, rejilla SAT 2D, consultas, rayos, cápsula y reglas por superficie |
@@ -66,14 +66,14 @@ y `engine.camera`. Ni la Fase 21 ni la 22 añadieron paquete: creció `assets`,
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **43.070 líneas** · 136 ficheros |
+| **Motor** (`src/engine`, Python) | **43.101 líneas** · 136 ficheros |
 | **Nivel C** (`src/engine/native/*.c`) | **713 líneas** |
-| **Tests** | **51.687 líneas** · 119 ficheros |
+| **Tests** | **52.182 líneas** · 120 ficheros |
 | **Bancos** (`benchmarks/`) | **17.176 líneas** · 66 ficheros Python |
-| **Juegos** (`games/`) | **7.358 líneas** · 25 ficheros |
+| **Juegos** (`games/`) | **7.435 líneas** · 25 ficheros |
 
-En Python hay **68.863 líneas de pruebas y bancos frente a 50.428 de motor y
-juegos** (36,6 % más). Se cuentan todos los `.py` de esos cuatro directorios.
+En Python hay **69.358 líneas de pruebas y bancos frente a 50.536 de motor y
+juegos** (37,2 % más). Se cuentan todos los `.py` de esos cuatro directorios.
 
 La Fase 14 lo enseñó en un cociente extremo: 294 líneas de producción contra
 2.870 de instrumento, **9,8×**. Y aquí hay que declarar la unidad, porque la
@@ -639,7 +639,7 @@ sirve: a M=1 el impuesto de crear arrays de un elemento domina el trabajo real.
 
 ### Tiempo y controles del valle ([Fase 26](fase26-informe.md))
 
-El CI local con hardware en servidor aprobó 2.429 pruebas, con una omitida,
+El CI local con hardware en servidor aprobó 2.464 pruebas, con una omitida,
 tres fallos esperados y cero fallos inesperados. Pasó el arranque del ECS.
 El ensayo opcional sin GIL sigue pendiente por falta del intérprete.
 
@@ -657,6 +657,8 @@ El ensayo opcional sin GIL sigue pendiente por falta del intérprete.
 | [Cadencia de dibujo](fase26-bloque103-pc.md) | Un segundo simulado a 144 Hz con dibujo inicial | 84 intervalos sin paso y 60 de un paso a velocidad normal. En cámara lenta fueron 129 y 15 |
 | [C14 de terreno](fase26-bloque104-pc.md) | 32.000 agentes, 300 pasos y ocho ejecuciones | 0,3794–0,3999 suelos frente a 0,506. Coincidencia exacta con la bilineal directa |
 | [Diagnósticos de carga](adr/ADR-0010-diagnosticos-recursos.md) | Un GLB sano y otro dañado con el registro del error detenido | Malla sana disponible en dos sondeos en ambos órdenes |
+| [Cierre de la fase](fase26-bloque105-pc.md) | Partida manual con teclado, mando simulado, pérdida de foco, velocidad lenta y vuelta a la marca | 586 posturas iguales a la referencia, 357 ciclos y 356 dibujos simulados hasta la meta en el paso 585 |
+| [Cierre de recursos](fase26-revision.md) | Apagado inmediato y reintento de recarga al reiniciar | Cero respuestas perdidas en 90 cierres. Una malla modificada pasó de la versión 1 a la 2 sin volver a guardar |
 
 ### Plataforma y contenido
 
@@ -931,6 +933,7 @@ exactamente lo que esta lista existe para impedir.
 | 66 | **Cerrada en F25.** En `test_backbuffer.py::TestC21` (×2) el canal verde de 0,5 lineal da 187,516 sRGB. Se admiten sólo 187 o 188 con los otros bytes exactos | Fase 24 |
 | 67 | **Corregida en F25**. Profundidad en cascadas y clústeres, productor de audio independiente del dibujo. [Resultados y control](fase25-informe.md) | Observados en F25 |
 | 68 | **Presupuesto del valle**. Mediana de p99 bajo 1,5 ms en el servidor, con variación entre sesiones. Falta la [medición en frío en PC](fase25-prueba-pc.md) para validar CPU y 60 FPS con GPU | Fase 25 |
+| 69 | **Control y dibujo en el PC**. Falta comprobar el mando físico, el cambio de aplicación y la cadencia con aceleración gráfica. [Procedimiento](fase26-bloque105-pc.md) | Fase 26 |
 
 ---
 

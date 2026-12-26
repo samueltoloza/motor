@@ -408,9 +408,17 @@ def jugar(nivel, manual, *, informe=None, mando=None, cadencia=None):
                 break
             if pintor.ultimo_frame is None or sesion.reloj.paused:
                 time.sleep(max(0.0, DT - (time.perf_counter() - anterior)))
+    # Contrastar el cierre antes de escribir los dos informes. No queda
+    # otro ciclo en el que se pueda detectar una última lectura perdida.
     if informe is not None:
+        if informe.ciclos != sesion.reloj.wall_frame or informe.dibujos != pintor.frames_dibujados:
+            informe.fallo = True
+        if cadencia is not None and informe.pasos != cadencia.pasos:
+            informe.fallo = cadencia.fallo = True
         informe.guardar(sesion, adaptador, salida)
     if cadencia is not None:
+        if cadencia.dibujos != pintor.frames_dibujados:
+            cadencia.fallo = True
         if not manual and sesion.terminada:
             if sesion.partida.victoria:
                 salida = "victoria"

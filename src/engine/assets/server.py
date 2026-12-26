@@ -31,7 +31,6 @@ from engine.assets.skeleton import (
     read_skeleton,
     write_skeleton,
 )
-from engine.core.log import get_logger
 
 if TYPE_CHECKING:
     # Solo para la anotación del resultado. Importarlo de verdad ataría
@@ -39,7 +38,6 @@ if TYPE_CHECKING:
     # construye heightmaps, solo devuelve lo que `read_heightmap` le da.
     from engine.terrain import HeightMap
 
-_log = get_logger("assets")
 
 COOKED_DIR = Path(".motor") / "cooked"
 
@@ -247,6 +245,7 @@ class AssetStats:
     reloads: int = 0
     bytes_loaded: int = 0
     diagnostics_dropped: int = 0
+    stop_timeouts: int = 0
 
 
 class AssetServer:
@@ -312,6 +311,10 @@ class AssetServer:
     # -- ciclo de vida -----------------------------------------------------
 
     def start(self) -> None:
+        if not self._io.running and (self._pending or self._watch_scan_inflight):
+            # Un cierre que agotó el plazo puede haber terminado después.
+            self._io.stop()
+            self._integrate(float("inf"), closing=True)
         self._prune_cooked()
         self._io.start()
 
@@ -366,8 +369,6 @@ class AssetServer:
                     borrados += 1
                 except OSError:
                     pass  # en uso por otro proceso: se intentará en otro arranque
-        if borrados:
-            _log.info("podados %d cocinados obsoletos", borrados)
         return borrados
 
     def _descartar_cocinado(self, cooked_rel: str, asset_id: str) -> None:
@@ -395,6 +396,8 @@ class AssetServer:
     def stop(self) -> None:
         """Se llama ANTES de cerrar features y GPU: pueden tener handles vivos."""
         self._io.stop()
+        # Integrar en el hilo propietario, sin abrir otro ciclo de vigilancia.
+        self._integrate(float("inf"), closing=True)
         self._db.save()
 
     @property
@@ -543,8 +546,15 @@ class AssetServer:
         """
         t0 = time.perf_counter()
         self._io.pump()
+        published = self._integrate(t0 + budget_ms * 1e-3)
+        if self.dev_mode:
+            self._check_changes()
+        self._published = published
+        self.last_poll_ms = (time.perf_counter() - t0) * 1e3
+        return published
+
+    def _integrate(self, deadline: float, *, closing: bool = False) -> int:
         published = 0
-        deadline = t0 + budget_ms / 1e3
         while True:
             # De uno en uno: drenar la cola entera y luego cortar por
             # presupuesto perdía los resultados sobrantes y sus handles se
@@ -554,7 +564,7 @@ class AssetServer:
                 break
             if result.key == _WATCH_KEY:
                 self._watch_scan_inflight = False
-                if not (result.error or result.cancelled):
+                if not (closing or result.error or result.cancelled):
                     cambios, borrados = result.value
                     self._basura.difference_update(borrados)
                     for asset_id, hint, digest in cambios:
@@ -567,6 +577,12 @@ class AssetServer:
                 continue
             if result.cancelled:
                 handle._mark(AssetState.CANCELLED)
+                # El vigilante había aceptado el hash al enviar la recarga.
+                # Tras cancelar, el mismo contenido debe poder reintentarse.
+                if handle.asset_id in self._watch:
+                    self._watch[handle.asset_id] = ""
+                    self._watch_hint.pop(handle.asset_id, None)
+                    self._watch_seen.pop(handle.asset_id, None)
             elif result.error:
                 handle._mark(AssetState.FAILED, result.error)
             else:
@@ -606,15 +622,6 @@ class AssetServer:
                 self._descartar_cocinado(anterior, result.key)
             if time.perf_counter() >= deadline:
                 break
-        if self.dev_mode:
-            # Ya no hace I/O: solo decide si toca pedir un barrido. Antes
-            # corría después del bucle y sin acotar, y con 0,115 ms de stat()
-            # por asset vigilado 8 assets rompían los 0,5 ms en la mediana.
-            # Es la causa de los 15/200 sondeos fuera de presupuesto que
-            # quedaron declarados en el informe de 5a.
-            self._check_changes()
-        self._published = published
-        self.last_poll_ms = (time.perf_counter() - t0) * 1e3
         return published
 
     # -- hot reload de assets ---------------------------------------------
@@ -702,7 +709,8 @@ class AssetServer:
         if not handles:
             self._watch[asset_id] = current
             return
-        _log.info("asset modificado, recargando: %s", record.source)
+        # Se observan recargas y rechazos en stats(). Escribir en un
+        # manejador compartido aquí podría bloquear también el frame.
         # El vigilante NO da por visto el contenido nuevo hasta que el trabajo
         # está encolado. Al revés —que es como estaba— un rechazo por cola llena
         # dejaba a `_watch` creyendo que ya conocía ese hash, así que no lo
@@ -718,10 +726,6 @@ class AssetServer:
         # para siempre, que es el fallo que este submit ya tenía corregido para
         # el caso de un solo tipo.
         if not all(self._submit(record, h, priority=10, kind=k) for k, h in handles):
-            _log.warning(
-                "cola de IO llena: la recarga de %s se reintentará en el próximo barrido",
-                record.source,
-            )
             return
         self._watch[asset_id] = current
         self._reloads += 1
@@ -745,6 +749,7 @@ class AssetServer:
             reloads=self._reloads,
             bytes_loaded=self._bytes_loaded,
             diagnostics_dropped=io.diagnostics_dropped,
+            stop_timeouts=io.stop_timeouts,
         )
 
     def wait_until_ready(self, handle: Handle, timeout: float = 10.0) -> bool:

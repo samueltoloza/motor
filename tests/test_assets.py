@@ -434,6 +434,120 @@ class TestAssetServer:
             liberar.set()
             server.stop()
 
+    def test_t32_reintentar_el_mismo_handle_tras_cerrar_sin_poll(self, proyecto):
+        (proyecto / "assets/m.glb").write_bytes(make_glb(2))
+        servidor = AssetServer(proyecto)
+        servidor.start()
+        try:
+            h = servidor.load("assets/m.glb")
+        finally:
+            servidor.stop()
+        assert h.state is AssetState.CANCELLED and not servidor._pending
+        servidor.start()
+        try:
+            assert h is servidor.load("assets/m.glb")
+            assert servidor.wait_until_ready(h)
+            assert h.version == 1 and h.snapshot()[0].triangle_count == 4
+        finally:
+            servidor.stop()
+
+    def test_t32_reanudar_vigilancia_sin_exigir_otro_guardado(self, proyecto):
+        archivo = proyecto / "assets/m.glb"
+        archivo.write_bytes(make_glb(1))
+        servidor = AssetServer(proyecto)
+        servidor.start()
+        try:
+            h = servidor.load("assets/m.glb")
+            assert servidor.wait_until_ready(h)
+            servidor.watch(h)
+            archivo.write_bytes(make_glb(2))
+            cambio = content_hash(archivo)
+            for _ in range(2):
+                servidor._on_watch_result(h.asset_id, cambio)
+            assert servidor.stats().reloads == 1
+        finally:
+            servidor.stop()
+        assert h.state is AssetState.CANCELLED and h.version == 1
+        servidor.start()
+        try:
+            for _ in range(200):
+                servidor.poll()
+                if h.version == 2:
+                    break
+                time.sleep(0.005)
+            assert h.ready and h.version == 2
+            assert h.snapshot()[0].triangle_count == 4 and servidor.stats().reloads == 2
+        finally:
+            servidor.stop()
+
+    def test_t32_al_cerrar_publica_lo_terminado_y_no_recarga(self, proyecto):
+        from engine.assets.iothread import Result
+
+        (proyecto / "assets/m.glb").write_bytes(make_glb(2))
+        servidor = AssetServer(proyecto)
+        servidor.start()
+        try:
+            h = servidor.load("assets/m.glb")
+            servidor._io.pump()
+            for _ in range(200):
+                if servidor._io.stats().completed:
+                    break
+                time.sleep(0.005)
+            assert servidor._io.stats().completed == 1
+            servidor.watch(h)
+            servidor._watch_seen[h.asset_id] = ("nuevo", 1)
+            servidor._watch_scan_inflight = True
+            servidor._io._results.put(Result(_WATCH_KEY, ([(h.asset_id, (1, 1), "nuevo")], [])))
+        finally:
+            servidor.stop()
+        assert h.ready and h.version == 1
+        assert not servidor._watch_scan_inflight and not servidor._pending
+        assert servidor.stats().reloads == servidor.stats().rejected == 0
+
+    @pytest.mark.parametrize("aceptada", [False, True])
+    def test_t32_recarga_independiente_del_registro_compartido(
+        self, proyecto, monkeypatch, aceptada
+    ):
+        from engine.assets import iothread, server
+
+        retenido, liberar, agotado = threading.Event(), threading.Event(), threading.Event()
+
+        class Lento(logging.Handler):
+            def emit(self, record):
+                if record.levelno >= logging.ERROR:
+                    retenido.set()
+                    if not liberar.wait(4):
+                        agotado.set()
+
+        comun = logging.Logger("prueba", logging.INFO)
+        comun.addHandler(Lento())
+        monkeypatch.setattr(iothread, "_log", comun)
+        monkeypatch.setattr(server, "_log", comun, raising=False)
+        (proyecto / "assets/m.glb").write_bytes(make_glb(2))
+        servidor = AssetServer(proyecto, max_queue=1)
+        servidor.start()
+        try:
+            h = servidor.load("assets/m.glb")
+            assert servidor.wait_until_ready(h)
+            servidor.watch(h)
+            assert servidor._io.submit("mal", lambda: 1 / 0)
+            servidor._io.pump()
+            assert retenido.wait(2)
+            if not aceptada:
+                assert servidor._io.submit("ocupada", lambda: 1)
+                monkeypatch.setattr(iothread.IOThread, "pump", lambda self: None)
+            servidor._watch_seen[h.asset_id] = ("nuevo", 1)
+            servidor._io._results.put(
+                iothread.Result(_WATCH_KEY, ([(h.asset_id, (1, 1), "nuevo")], []))
+            )
+            servidor.poll(budget_ms=10)
+            assert not agotado.is_set()
+            assert servidor.stats().reloads == int(aceptada)
+            assert servidor.stats().rejected == int(not aceptada)
+        finally:
+            liberar.set()
+            servidor.stop()
+
     def test_hot_reload_de_asset(self, proyecto: Path) -> None:
         ruta = proyecto / "assets" / "m.glb"
         ruta.write_bytes(make_glb(2))

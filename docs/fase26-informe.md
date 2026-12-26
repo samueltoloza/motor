@@ -1,14 +1,15 @@
 # Fase 26 · Tiempo y controles del Valle del Arco
 
-**En curso.** Bloques 96–98 sobre `0318146`, 99 sobre `32f7a3d`,
+**Cierre local, 25 de diciembre de 2026.** Bloques 96–98 sobre `0318146`, 99 sobre `32f7a3d`,
 100 sobre `6d67e7c`, 101 sobre `ee89d92`, 102 sobre `b432dfb`, 103 sobre
-`4aae64a` y 104 sobre `373d769`. La prioridad elegida
+`4aae64a`, 104 sobre `373d769` y 105 sobre `d1cc567`. La prioridad elegida
 para la apertura es que la velocidad del juego dependa del tiempo transcurrido.
 Sigue pendiente la [medición en frío del PC](fase25-prueba-pc.md) de la fase 25.
 
 [Diseño](design/fase26-v1.md) · [Panel](design/fase26-v1-panel.md) ·
 [Enmiendas](design/fase26-v2.md) · [ADR-0009](adr/ADR-0009-tiempo-valle.md) ·
-[Revisión y refutación](fase26-revision.md).
+[ADR-0010](adr/ADR-0010-diagnosticos-recursos.md) ·
+[Revisión y refutación](fase26-revision.md) · [Verificación en PC](fase26-bloque105-pc.md).
 
 ## Qué se puede probar
 
@@ -19,6 +20,8 @@ puedes usar los comandos siguientes. Sin activarlo, sustituye `python`
 por `.\.venv\Scripts\python.exe`.
 
 ```powershell
+python -m scripts.verificar_fase26 --headless
+python -m scripts.verificar_fase26 --ventana
 python -m games.plataformas.jugar_valle --manual
 python -m games.plataformas.jugar_valle --manual --informe
 python -m games.plataformas.jugar_valle --manual --mando --informe
@@ -32,7 +35,7 @@ python -m benchmarks.fase26_tiempo --headless --perfil
 python -m benchmarks.fase26_marca --headless --perfil
 python -m benchmarks.fase26_cadencia --headless --perfil
 python -m benchmarks.fase26_estabilidad --headless --perfil
-python -m pytest tests/test_bloque104.py tests/test_terrain.py tests/test_assets.py tests/test_puertas_absolutas.py tests/test_layering.py tests/test_bloque103.py tests/test_bloque102.py tests/test_bloque101.py tests/test_bloque100.py tests/test_bloque99.py tests/test_jugabilidad.py tests/test_input.py tests/test_fase26.py tests/test_slice.py::TestSeparacionMotorJuego --hardware
+python -m pytest tests/test_bloque105.py tests/test_bloque104.py tests/test_terrain.py tests/test_assets.py tests/test_puertas_absolutas.py tests/test_layering.py tests/test_bloque103.py tests/test_bloque102.py tests/test_bloque101.py tests/test_bloque100.py tests/test_bloque99.py tests/test_jugabilidad.py tests/test_input.py tests/test_fase26.py tests/test_slice.py::TestSeparacionMotorJuego --hardware
 ```
 
 En manual, mantén W para avanzar. Con el personaje apoyado, pulsa y suelta
@@ -666,9 +669,132 @@ suelos y la mediana de los 20 cocientes con posiciones fijas fue 4,01
 rango amplio aconsejan usar las ocho series aisladas para estimar el
 margen. Se mantienen los dos umbrales originales.
 
+## 105 · Auditoría y cierre local
+
+[Diseño](design/fase26-bloque105-v1.md) · [Panel](design/fase26-bloque105-panel.md) ·
+[Revisión con refutación](fase26-revision.md) · [Guía única del PC](fase26-bloque105-pc.md).
+
+**T30. Recorrido de principio a fin.** El bucle manual con superficie
+simulada llegó a la meta en los mismos 585 pasos de la referencia física.
+Se usaron teclado y mando simulado, intervalos de medio y de tres pasos y
+medio, un cambio de aplicación, cámara lenta y práctica en la balsa.
+Se compararon **586 posturas**, incluidas las dos ejecuciones del paso 481.
+En los 357 ciclos hubo 356 dibujos y lecturas de mando, 109 pasos a ¼,
+un paso suelto en pausa, una marca, una vuelta y cero descartes.
+El recorrido coincidió con y sin observación. La revisión detectó los
+seis cambios transitorios de prueba que conservaban la postura final.
+
+**T31. Informes de la partida.** El informe de foco reconoce un avance
+cuando se muestra, incluso si el dibujo se retrasó hasta el ciclo siguiente.
+Se contrastan las órdenes de pausa con la actuación del juego. Se cotejan
+los ciclos, pasos y dibujos al cerrar. La cadencia rechaza lecturas inválidas,
+categorías incompatibles y tiempos inutilizables. Los fallos de prueba
+quedan visibles en la consola, el código de salida y los JSON. Las dos series
+de 1.000 ciclos válidos de la revisión no produjeron falsos fallos.
+
+**T32. Recursos y terreno.** El servidor entrega una respuesta por cada
+petición aceptada al terminar el hilo de E/S. Se incluyen las peticiones
+que aún no habían llegado al bucle y las tareas canceladas antes de
+ejecutarse. Cero pérdidas de 90 en cierres inmediatos. La vigilancia
+vuelve a leer el mismo cambio al reiniciar tras cancelar una recarga.
+El hilo principal evita los avisos síncronos del registro compartido.
+Se cuentan los diagnósticos perdidos y los tiempos de espera agotados
+según el [ADR-0010](adr/ADR-0010-diagnosticos-recursos.md). La caché de
+terreno conservó los umbrales de C14 y la igualdad de alturas de T26.
+
+### T33 · Repetición de bancos y perfiles
+
+Servidor con CPython 3.14.5, sin GPU concurrente ni control térmico.
+Se ejecutaron en serie los siete comandos de la cabecera, con cinco
+rondas por comparación, las dos variantes en el mismo proceso y orden
+alternado por pareja y ronda. La ruta automática a 24, 30, 60, 120 y
+144 Hz produjo 600 pasos en diez segundos. La meta llegó en 234, 293,
+585, 1.170 y 1.404 dibujos simulados, sin descartes en las cinco series.
+
+Las dos primeras columnas numéricas son las medianas de cinco p99 en
+milisegundos. Cada cociente de la columna siguiente corresponde a una
+ronda, en orden. El suelo es la mediana del trabajo de referencia de la
+prueba. La última columna representa su dispersión p90/p10.
+
+| Comparación A → B | p99 A (ms) | p99 B (ms) | B/A por ronda | Suelo (ms) | Dispersión |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Paso directo → reloj | 0,6601 | 0,6652 | 0,5628 · 0,9768 · 0,9831 · 1,0077 · 1,2703 | 2,5606 | 1,051 |
+| Entrada anterior → actual | 0,7922 | 0,8802 | 1,0964 · 0,9078 · 1,0763 · 1,1598 · 1,0584 | 2,5437 | 1,119 |
+| Entrada actual → informe manual | 0,7749 | 0,7827 | 1,0384 · 1,0015 · 1,1389 · 1,0521 · 0,8252 | 2,5146 | 1,058 |
+| Teclado → mando simulado | 0,8288 | 0,9109 | 1,1602 · 1,0868 · 1,1529 · 0,9493 · 1,0586 | 2,6273 | 1,170 |
+| Normal → lenta | 0,9738 | 0,8651 | 1,2523 · 1,0432 · 0,9183 · 0,8884 · 0,7566 | 2,6663 | 1,196 |
+| Normal → paso suelto | 0,7891 | 0,8114 | 0,7733 · 1,0599 · 1,1704 · 1,0344 · 0,8646 | 2,6222 | 1,137 |
+| Espera → marcar | 0,0926 | 0,2445 | 2,6784 · 3,3720 · 2,7313 · 2,9681 · 2,4536 | 2,5812 | 1,052 |
+| Espera → volver | 0,1130 | 0,3672 | 2,6170 · 2,6296 · 2,5849 · 9,5348 · 3,2487 | 2,5634 | 1,038 |
+| Manual → con cadencia | 1,0248 | 0,9808 | 1,0044 · 1,2713 · 0,9328 · 0,9557 · 1,0501 | 2,6414 | 1,299 |
+
+La variación entre rondas impide atribuir un coste porcentual fijo al
+reloj, los controles o los informes. La vuelta a la marca alcanzó un
+p99 de 1,5752 ms en la cuarta ronda y el control con cadencia llegó a
+1,9814 ms en la primera. Se conservan ambos resultados. La marca y la
+vuelta se miden como órdenes independientes, con 300 operaciones por
+variante. En las tres primeras comparaciones hubo 585 pasos por variante,
+588 en mando y controles de tiempo y 1.170 ciclos en cadencia.
+
+Con 32.000 agentes en movimiento, 300 pasos y una mediana de 1.013
+recargas por paso, la comparación pareada del cálculo directo y la
+caché dio los siguientes resultados.
+
+| Ronda | p99 directa/caché (ms) | Mediana directa/caché [p10–p90] | Suelo (ms) | Dispersión | p50 caché/suelo |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 6,6327 / 1,9999 | 3,589 [2,573–4,154] | 2,7364 | 1,146 | 0,4078 |
+| 2 | 6,0514 / 1,8870 | 3,107 [2,624–3,919] | 2,5780 | 1,075 | 0,4418 |
+| 3 | 6,0485 / 1,8009 | 2,957 [2,480–4,120] | 2,5840 | 1,068 | 0,4344 |
+| 4 | 4,9695 / 1,7981 | 3,123 [2,680–4,034] | 2,5156 | 1,070 | 0,4400 |
+| 5 | 8,3929 / 2,9747 | 3,473 [2,801–4,136] | 2,5665 | 1,381 | 0,4482 |
+
+Las medianas de p99 fueron 6,0514 y 1,8870 ms. La dispersión del suelo
+superó 1,30 en la quinta serie. Los perfiles se ejecutaron aparte.
+En la ruta automática se acumularon 0,361 s en 585 pasos físicos y 0,005 s
+en el avance del reloj. El informe manual acumuló 0,013 y 0,004 s antes
+y después de los 585 pasos. Leer el mando llevó 0,023 s en 589 llamadas.
+El paso suelto del reloj acumuló 0,004 s en 588 llamadas. Hubo 901 copias
+de práctica en 0,316 s y 1.170 observaciones de cadencia en 0,018 s.
+En terreno, 301 llamadas a cada método acumularon 1,089 s en el muestreo
+directo y 0,386 s en la caché.
+
+### Cobertura del cierre
+
+| Criterios | Evidencia reproducible |
+| --- | --- |
+| T1–T5 | [Reloj, entrada, ruta y llegada](../tests/test_fase26.py) y banco de ruta |
+| T6–T9 | [Interrupciones](../tests/test_bloque99.py) y banco de control manual |
+| T10–T13 | [Mando simulado](../tests/test_bloque100.py) y comparación con teclado |
+| T14–T17 | [Cámara lenta y paso suelto](../tests/test_bloque101.py) y banco de tiempo |
+| T18–T21 | [Marca y vuelta](../tests/test_bloque102.py) y banco de práctica |
+| T22–T25 | [Cadencia](../tests/test_bloque103.py) y comprobación de intervalos |
+| T26–T29 | [Estabilidad](../tests/test_bloque104.py), [terreno](../tests/test_terrain.py) y [recursos](../tests/test_assets.py) |
+| T30–T33 | [Recorrido e informes](../tests/test_bloque105.py), cierre de recursos y [verificador del PC](../scripts/verificar_fase26.py) |
+
+### Integración del bloque 105
+
+En el servidor, `.\scripts\check.ps1 -Hardware` terminó con código 0.
+Pasaron Ruff, el formato de los 355 archivos, el arranque del ECS y
+**2.464 pruebas en 1.264,97 s**. Se omitió una y se conservaron tres
+fallos esperados anteriores de clústeres y red. Cero fallos inesperados.
+La prueba informativa sin GIL sigue sin intérprete en `.venv-t`.
+
+El verificador de cierre en modo `--headless` terminó con código 0,
+siete hitos en 585 pasos y **496 pruebas aprobadas en 122,80 s**. Las
+seis pruebas de la selección que requieren gráficos se excluyen en este
+modo. Para repetirlas desde la copia extraída se usa `--ventana`. Los
+dos modos guardan un informe XML independiente en una carpeta nueva.
+
+C14 se ejecutó sin marca de fallo esperado. Su p50 de 0,9763 ms
+equivalió a 0,3804 suelos frente al límite de 0,506. El p99 fue de
+4,1560 ms y el suelo de 2,5667 ms con dispersión de 1,859. Con posiciones
+fijas, la mediana de los 20 cocientes dio 3,62 frente al mínimo de 2,
+con un rango de 3,17 a 7,52. La dispersión aconseja tomar como referencia
+las series aisladas del bloque 104 para estimar el margen.
+
 ## Deuda y alcance
 
-La fase queda abierta localmente. Para contrastar sensaciones de control
+Se cierra la implementación local de los bloques 96–105. Para contrastar sensaciones de control
 y fluidez falta probar el modo manual en el PC con aceleración gráfica
 y un mando físico en el primer puesto. La [marca de práctica](fase26-bloque102-pc.md)
 sólo existe dentro de la sesión. No se graban partidas ni secuencias de

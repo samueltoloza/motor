@@ -390,3 +390,98 @@ verificar la primera postura, pasar vistas de sólo lectura, exigir
 direcciones unitarias y comprobar que los intervalos son positivos y
 finitos. El banco compara todas las alturas y calcula los cruces a partir
 de las posiciones, sin consultar las celdas guardadas en la caché.
+
+## Bloque 105 · Auditoría de cierre local
+
+Tres revisores sometieron el [diseño](design/fase26-bloque105-v1.md) al
+[panel](design/fase26-bloque105-panel.md) antes de implementar. Después
+se repitieron los casos y se intentó invalidar los arreglos de forma
+independiente. CPython 3.14.5 en el servidor, sin ventana y sin control
+térmico. Los tiempos que incluyen una retención intencionada comprueban
+el orden de operaciones. No miden la latencia habitual de un disco.
+
+### T30 · El estado final ocultaba fallos transitorios
+
+El guion combina dos cadencias, movimiento con teclado y cruceta,
+pérdida de foco, reanudación con Start, cámara lenta, marca en la balsa,
+un paso suelto, vuelta y llegada. Los 585 pasos de la referencia se
+ejecutan directamente sobre la misma geometría. Se espera el historial
+1–481 seguido de 481–585. La comparación incluye cuerpo, contacto, vida,
+distancia, transporte, balsa, estadísticas y cámara.
+
+- Dos controles sanos independientes coincidieron en 586 posturas,
+  357 ciclos y 356 dibujos. Los dos llegaron al paso 585.
+- Desviar el primer paso 481 cambió X de 0,259483 a 0,267261 m. La
+  vuelta a la marca eliminó la discrepancia del estado final en ambos
+  intentos. La comparación por paso la detecta incluso con victoria.
+- Otra revisión alteró la vida sólo en el paso 39, cambió un contador
+  de cámara sólo en el primer paso 481 o suprimió esa postura. Rechazó
+  las seis alteraciones en dos repeticiones por caso, respectivamente
+  en los índices históricos 39, 481 y 482. El estado final coincidía.
+
+### T31 · Pruebas de los dos informes
+
+- La ventana a ¼ de velocidad dibujó una postura un ciclo después de
+  simularla. Antes se obtuvieron seis falsos incompletos de seis al
+  provocar un hueco antes de cambiar de ventana, después de volver o
+  en ambos momentos. Después se acreditaron los ocho recorridos con y
+  sin huecos. El contraste independiente a velocidad normal y lenta
+  también recuperó los seis casos con huecos. Si intervienen una pausa,
+  una marca, un reinicio o una nueva suspensión, ese avance deja de
+  servir como evidencia de la vuelta.
+- En nueve ciclos, cuatro controles con P o Start dieron tres pasos y
+  resultado comprobado. Ignorar deliberadamente el botón produjo 13
+  pasos y el mismo resultado en las cuatro ejecuciones previas. Tras el
+  arreglo se detectaron los cuatro errores. Para validar Start se toma
+  el flanco del dispositivo una vez habilitado.
+- En dos ejecuciones de la CLI se observaron ocho ciclos, siete dibujos,
+  cinco pasos, cuatro intervalos y código 0. Omitir el último control
+  manual o el de un ciclo oculto, duplicar pasos entre dibujos, devolver
+  un instante nulo o un valor no finito dio código 1 con JSON legible en
+  las diez pruebas posteriores.
+- Se intentó cambiar la categoría de un paso sin alterar el número de
+  intervalos, anular el máximo, borrar la duración o introducir un NaN
+  en el anillo. En dos repeticiones, los dos primeros cambios daban un
+  falso resultado medido y los otros dos provocaban errores al resumir
+  o guardar. Se reprodujeron antes de corregir y se rechazaron ocho de
+  ocho después. Los percentiles inválidos se dejan sin valor.
+- Con las semillas 105 y 106 se ejecutaron 1.000 ciclos válidos por
+  serie. Hubo 669 y 665 dibujos, 229 y 231 cambios de pausa, 24 y 15
+  pulsaciones simultáneas de P y Start, 101 y 95 marcas, 105 y 114
+  vueltas y 51 y 49 pasos sueltos. Diez desconexiones y diez recuperaciones
+  de foco por serie. Cero falsos fallos. Si no se veía una vuelta completa,
+  el resultado de foco seguía siendo incompleto.
+
+### T32 · Cierre de recursos bajo presión
+
+| Caso | Antes | Refutación tras el cambio |
+| --- | --- | --- |
+| Cierre inmediato tras avisar al bucle | 27, 27 y 26 respuestas perdidas en tres series de 30 | 0 pérdidas de 90 |
+| Trabajos todavía en cola o cancelados antes de entrar en la corrutina | En cada variante, cuatro sin resultado en las tres repeticiones | 24 cancelaciones, cero trabajos pendientes |
+| Cuatro cargas iniciadas y cuatro en cola con idéntica clave | Riesgo de confundir peticiones por clave | Ocho cancelaciones en cada una de tres series. Sólo se publicó la novena carga al reiniciar |
+| Denegar el arranque del escritor de errores | Excepción al esperar un hilo sin iniciar, sin contabilizar la pérdida | Dos resultados, un descarte de diagnóstico y cierre limpio en las tres repeticiones del revisor y las dos de contraste |
+| Registro retenido 200 ms, plazo de cierre de 10 ms | 212,476–219,252 ms | 22,796–25,199 ms. En dos contrastes con 150 ms y plazo de 15 ms pasó de 172,363–177,667 a 20,030–21,733 ms |
+| Sondeo de recarga con registro compartido retenido 220 ms | 220,716–234,053 ms | 0,087–0,137 ms, frente a 0,069–0,124 ms con manejador libre. En dos contrastes de 160 ms pasó de 165,584–165,975 a 0,092–0,133 ms |
+
+Al cancelar una recarga vigilada, el hash aceptado antes del cierre
+impedía reconocer el mismo contenido al reiniciar. El revisor lo reprodujo
+tres veces. Con un GLB real modificado de dos a cuatro triángulos, los
+dos contrastes conservaron la versión 1 cancelada antes del arreglo.
+Después los dos llegaron a la versión 2 sin otra escritura del fichero.
+La regresión permanente comprueba el barrido real con `poll`.
+
+Los controles de terreno del panel compararon 62.208 alturas en cada
+semilla 211–213. Se probaron rejillas de 2 × 2 a 67 × 81, cuatro escalas,
+orígenes desplazados hasta 10⁹, vistas invertidas, fronteras, valores
+hasta ±10²⁵ e invalidación. Hubo 22.961, 22.665 y 22.908 recargas, sin
+discrepancias ni cambios en las entradas. Se conservó el código de terreno.
+
+### T33 · Verificador del PC
+
+Dos pasadas con informes sintéticos confirmaron la clasificación del
+[verificador](../scripts/verificar_fase26.py). Aceptó en las dos la GPU
+integrada y la dedicada declaradas. Identificó en ambas el adaptador
+básico, la CPU y dos formas de falta de intervalos como evidencia
+insuficiente. Rechazó una salida anticipada, un recuento de 584 pasos
+y un informe marcado como fallo. Estas pruebas sólo verifican el
+tratamiento de los informes. Falta la medición del dispositivo físico.

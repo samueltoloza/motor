@@ -11,6 +11,11 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Añadido
 
+- [Valle del Arco](docs/fase26-informe.md) con simulación a paso fijo,
+  controles de teclado y mando, pausa de seguridad, cámara lenta, avance
+  paso a paso y marca de práctica. Incluye informes de cadencia y foco
+  y un [verificador local para PC](docs/fase26-bloque105-pc.md).
+
 - **Motor** (`engine`): RHI sobre wgpu (L0), núcleo y reloj (L1), ECS con
   columnas de numpy y arquetipos, sistema de trabajos y assets con recarga en
   caliente (L2), renderer instanciado, tabla de materiales con arrays de textura
@@ -19,6 +24,14 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 - **Vertical slice** (`games.colonia`): colonia con agentes que deciden, eligen
   montón, caminan, recolectan y depositan. Va **dentro del wheel**.
 - `LICENSE` (MIT) y `py.typed` (PEP 561).
+
+### Corregido
+
+- La caché de alturas conserva la precisión de la interpolación directa
+  y evita recargas repetidas de celdas en los bordes.
+- La carga de recursos aísla las escrituras de diagnóstico, responde a
+  las solicitudes canceladas al cerrar y reintenta las recargas vigiladas
+  al reiniciar.
 
 ### Deuda declarada
 

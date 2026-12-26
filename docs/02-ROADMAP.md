@@ -839,7 +839,7 @@ donde el criterio leía **lo que el guion escribía**. El acta está en
 | [24](fase24-informe.md) | Sólidos, topología y vista previa | Cerrada |
 | [25](fase25-informe.md) | Valle del Arco, nivel jugable con dos mallas y física por superficie | Implementada en local. [Medición en PC](fase25-prueba-pc.md) pendiente |
 
-## Fase 26 — Tiempo y controles del Valle del Arco · en curso
+## Fase 26 — Tiempo y controles del Valle del Arco · cierre local
 
 Apertura local indicada por el director. El objetivo es llegar al mismo
 punto de la simulación aunque varíe la frecuencia de dibujo. La demo sigue
@@ -856,10 +856,14 @@ siendo `python -m games.plataformas.jugar_valle --manual`.
 | 102 · [Marca de práctica](design/fase26-bloque102-v1.md) | C o LB marca y Z o RB vuelve en pausa. Desde la balsa, la cámara y el personaje repiten la trayectoria hasta la meta. [Prueba en PC](fase26-bloque102-pc.md) |
 | 103 · [Cadencia de dibujo](design/fase26-bloque103-v1.md) | `--cadencia` mide intervalos completados y distingue cero, uno o varios pasos por intervalo. Separa las velocidades y excluye las pausas. [Prueba en PC](fase26-bloque103-pc.md) |
 | 104 · [Estabilidad y rendimiento](design/fase26-bloque104-v1.md) | C14 supera el criterio con 32.000 agentes y alturas exactas. Un diagnóstico lento permite que otras cargas terminen. [Prueba en PC](fase26-bloque104-pc.md) |
+| 105 · [Auditoría de cierre](design/fase26-bloque105-v1.md) | 586 posturas contrastadas hasta el paso 585 con práctica en la balsa, informes cruzados y apagado de recursos. [Verificación en PC](fase26-bloque105-pc.md) |
 
 [Diseño](design/fase26-v1.md) · [Panel](design/fase26-v1-panel.md) ·
 [Enmiendas](design/fase26-v2.md) · [ADR-0009](adr/ADR-0009-tiempo-valle.md) ·
-[Informe de avance](fase26-informe.md).
+[ADR-0010](adr/ADR-0010-diagnosticos-recursos.md) · [Informe de cierre](fase26-informe.md).
+
+Quedan pendientes la comprobación con GPU y mando físicos y la autorización
+del director para publicar los cambios.
 
 ## Registro histórico de pendientes al terminar la fase 22
 

@@ -50,6 +50,7 @@ class InformeManual:
         self.referencia_marca = None
         self.con_referencia = self.reanudaciones = self.completadas = 0
         self.oculta = self.progreso_visible = self.por_ver = False
+        self.avance_por_dibujar = self.ciclo_abierto = False
         self.inicio_inactivo = False
         self.congelada = None
         self.fallo = False
@@ -76,6 +77,9 @@ class InformeManual:
 
     def antes(self, sesion, estado, mando=None):
         """Se observa la intención antes de que el juego pueda consumirla."""
+        if self.ciclo_abierto:
+            self.fallo = True
+        self.ciclo_abierto = True
         self.registrar_ventana(sesion, estado)
         self.ciclos += 1
         self.anterior = sesion.partida
@@ -101,10 +105,7 @@ class InformeManual:
                 reiniciar = reiniciar or mando.flancos[GamepadButton.Y]
                 marcar = marcar or mando.flancos[GamepadButton.LEFT_BUMPER]
                 volver = volver or mando.flancos[GamepadButton.RIGHT_BUMPER]
-            if mando.pausa:
-                self.start = (
-                    conectado and mando.listo and mando.flancos[GamepadButton.START] and not tecla
-                )
+                self.start = mando.flancos[GamepadButton.START] and not tecla
             if mando.desconexion:
                 # Una desconexión también suspende. Nunca acredita un cambio de ventana.
                 self.desconexiones += 1
@@ -146,6 +147,9 @@ class InformeManual:
         self.despues(sesion, nuevos == 1)
 
     def despues(self, sesion, dibujado):
+        if not self.ciclo_abierto:
+            self.fallo = True
+        self.ciclo_abierto = False
         p = sesion.partida
         distinta = p is not self.anterior
         reinicio = distinta and not self.espera_volver
@@ -194,6 +198,18 @@ class InformeManual:
         else:
             if self.borrar or sesion.marca is not self.marca_previa:
                 self.fallo = True
+            if self.congelada is None and (
+                sesion.reloj.paused != (not self.pausada if self.orden else self.pausada)
+                or (
+                    self.orden
+                    and (
+                        pasos
+                        or sesion.salto_pendiente
+                        or sesion.reloj.dropped_steps != self.descartes
+                    )
+                )
+            ):
+                self.fallo = True
             if self.pausada:
                 if pasos != int(self.espera_paso) or sesion.reloj.dropped_steps != self.descartes:
                     self.fallo = True
@@ -216,6 +232,7 @@ class InformeManual:
             self.fallo = True
 
         if self.congelada is not None:
+            self.avance_por_dibujar = False
             if (
                 reinicio
                 or sesion.salto_pendiente
@@ -224,6 +241,8 @@ class InformeManual:
             ):
                 self.fallo = True
             if sesion.reloj.paused:
+                if self.orden:
+                    self.fallo = True
                 if dibujado and not self.oculta:
                     self.pausa_visible = True
                 return
@@ -237,10 +256,15 @@ class InformeManual:
             self.congelada = None
             return
 
-        if sesion.reloj.paused:
+        if sesion.reloj.paused or distinta:
             # Una segunda pausa antes de dibujar el progreso rompe la vuelta.
-            self.por_ver = False
-        elif dibujado and p.pasos > self.inicio:
+            self.avance_por_dibujar = self.por_ver = False
+        elif pasos:
+            # La superficie puede volver en un ciclo sin paso físico. La
+            # postura que se muestra entonces sí contiene el avance anterior.
+            self.avance_por_dibujar = True
+        if dibujado and self.avance_por_dibujar:
+            self.avance_por_dibujar = False
             self.progreso_visible = True
             if self.por_ver:
                 self.completadas += 1
@@ -249,7 +273,7 @@ class InformeManual:
 
     @property
     def resultado(self):
-        if self.fallo:
+        if self.fallo or self.ciclo_abierto:
             return "fallo"
         if (
             self.congelada is None
