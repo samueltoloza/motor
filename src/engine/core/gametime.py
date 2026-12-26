@@ -74,6 +74,9 @@ class GameClock:
     #: decirlo se diagnostica como «la física va lenta», que es el sitio
     #: equivocado donde mirar.
     dropped_steps: int = 0
+    #: Cada llamada a resume descarta la fracción. Permite a una vista
+    #: detectar una pausa completa aunque no se dibujara durante ella.
+    resume_count: int = field(default=0, init=False, repr=False, compare=False)
     _acc: float = field(default=0.0, repr=False)
 
     def __post_init__(self) -> None:
@@ -168,6 +171,7 @@ class GameClock:
         """Reanuda **sin deuda**: lo que pasó durante la pausa no se recupera."""
         self.paused = False
         self._acc = 0.0
+        self.resume_count += 1
 
     def restore(self, sim_frame: int) -> None:
         """Restaura el contador de simulación de una partida cargada.

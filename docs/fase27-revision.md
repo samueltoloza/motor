@@ -232,3 +232,94 @@ Una transición lineal también pasaba los controles de extremos y centro.
 Se incorporaron los cuartos de la curva. A 0,875 m el peso debe ser
 27/32 y a 1,025 m debe ser 5/32. La prueba contrasta la dirección en
 ambos sentidos y conserva la cámara física original.
+
+## Bloque 109
+
+### Referencia negativa
+
+Sobre `87bb6db` fallaron los 14 casos iniciales sin ventana del
+[nuevo bloque](../tests/test_block109.py). Se repitieron los 48 giros
+desde el inicio de la partida. Los ocho pasos cuyo centro quedaba fuera
+durante la transición original fueron todos hacia la izquierda.
+
+| Pasos de avance | Pasos laterales afectados |
+| ---: | --- |
+| 446 | 53 |
+| 448 | 51 y 52 |
+| 450 | 49 y 50 |
+| 452 | 46, 47 y 48 |
+
+El oráculo del [panel](design/fase27-bloque109-panel.md) usó la posición
+del ojo respecto al origen del personaje y calculó el ángulo hacia la
+cabeza en YZ. El [banco](../benchmarks/phase27_framing.py) ejecutó el
+reloj real y comprobó la altura, los dos límites laterales y la profundidad
+con la matriz del personaje. El método incluye los cortes. Forzar la
+regla anterior en las mismas posturas perdió 8.093 y 8.786 centros en
+los grupos de 48 y 50 giros. La regla final no perdió ninguno.
+
+### Intentos de refutación del encuadre
+
+El revisor amplió la búsqueda a 58.813 pasos. En 31.552 con cambios de
+dirección, frenada, avance, retroceso y salto, la primera implementación
+eliminó las 4.101 pérdidas previas. Una batería adicional de 27.261 pasos
+oblicuos descubrió dos entradas de más de 30° y ocho centros aún fuera
+de pantalla. Se reprodujo la batería oblicua completa antes y después
+de la corrección.
+
+- Arranques en los pasos 442, 446, 452, 456, 460, 466, 472, 478, 484,
+  490, 496, 502 y 508. Movimiento lateral de ±1, con avance de 0, −0,015,
+  −0,05, −0,1, −0,15, −0,2, −0,25, −0,35, −0,45, −0,5, −0,6, −0,75,
+  −1, 0,08, 0,15 y 0,25. Hasta 70 pasos por rama o hasta la caída.
+- Con avance −0,75 al girar a la derecha se midieron 30,754° en
+  466 + 53 y 30,608° en 472 + 56. Para mantener el límite de tres
+  pasos se permite acercar el centro a un grado del borde inferior
+  durante el cambio brusco. Las dos entradas quedaron en 29,5°.
+- Las ocho pérdidas heredadas correspondían a brazos entre 2,506 y
+  2,675 m. El objetivo de 15° sigue activo bajo 2,5 m. La corrección
+  de borde se extiende a cualquier acortamiento. Se añadieron los dos
+  giros críticos y la salida 496 + 70 con avance −0,6 a las pruebas.
+- La comparación de los límites de proyección en esos 27.261 pasos
+  dio 767 pérdidas con la regla de distancia, ocho en la primera
+  implementación y cero en la final. Cero cambios mayores de 30° en
+  la última ejecución. La batería de 31.552 pasos corresponde a la
+  primera revisión y se informa por separado.
+
+### Marcas, pausa y reloj
+
+Se ejercitaron dos giros con y sin interpolar a 24, 30, 60, 72, 90,
+120, 144, 165 y 240 Hz sintéticos y dos escalas. En 6.648 controles
+de la primera revisión, con tres lecturas por control, se comprobaron
+360 eventos de foco, 72 marcas, 216 retornos y 72 descartes. No se
+alteró la física al leer. El error angular máximo frente a la referencia
+por paso fue 8,17 × 10⁻⁷ grados.
+
+La pausa externa reveló un caso distinto. En 444 + 50 derecha con
+un cuarto de paso restante se dibujaban 50,448419°. Si el anfitrión
+pausaba y reanudaba el reloj sin dibujar, la siguiente imagen volvía a
+51,448419°. Leer durante la pausa sí daba los 47,448419° del último paso.
+Se añadió `GameClock.resume_count` para descartar la pareja también
+cuando ambas acciones ocurren entre lecturas. Las seis variantes del
+revisor y la repetición local del caso con y sin dibujo coincidieron
+en 47,448419°. La mezcla se reanuda con un nuevo paso apto.
+
+Al guardar la marca en el paso lateral 40 del mismo giro hay que
+restaurar el historial para respetar la cota al paso siguiente. En el
+paso 50 se comprueba además la recuperación. El paso único entrega
+43,448419°. Un segundo de demora desde el paso 47 ejecuta ocho pasos,
+descarta 52 y muestra 27,448419°. Volver a una marca después de una
+caída conserva la inclinación. El reinicio manual borra la marca.
+
+### Sensibilidad de los controles
+
+Redondear el peso de mezcla al cuarto más próximo superaba las primeras
+pruebas. Se añadieron pesos de 0,10 y 0,37. En el giro 447 + 39 derecha,
+con peso de 0,10, se esperan 20,639787° frente a los 18,334649° de ese
+mutante. Es un cambio importante sin corte del barrido.
+
+Se ajustaron los oráculos de dibujo de los bloques 107 y 108. Los cinco
+casos de corte siguen cotejando las tres matrices, ahora frente a una
+sesión directa con los mismos pasos. La comprobación de ventana compara
+la misma inclinación en ambos lados de la pared. En la postura de brazo
+nulo se mantiene el límite de 60°. En la entrada más corta se calcula el
+ángulo necesario a partir del ojo y del centro de la cabeza. Se conserva
+el control negativo con la dirección física y sin el personaje.

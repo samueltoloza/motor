@@ -686,7 +686,14 @@ El valle usa `FollowCamera(min_distance=None)` y conserva un margen de
 contacto de hasta 0,15 m. La vista se inclina al acercarse a menos de
 1,10 m del foco. El centro de la cabeza quedó en pantalla en los 42
 pasos con el brazo por debajo de 0,8 m y en 24 de los 32 pasos de
-transición. La [guía de PC](fase27-bloque108-pc.md) permite repetir la prueba.
+transición.
+
+El [bloque 109](fase27-informe.md#bloque-109) mantiene el centro de la
+cabeza en pantalla en las ocho posturas restantes. En 98 giros y 529.200
+dibujos no se perdió el centro ni hubo cambios de inclinación de más
+de 30° entre pasos. En 36 de las 74 posturas cercanas del grupo original
+se recorta parte de la cabeza. La [guía de PC](fase27-bloque109-pc.md)
+explica cómo comprobar las esquinas y las marcas de práctica.
 
 ### Plataforma y contenido
 

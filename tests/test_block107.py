@@ -9,7 +9,7 @@ import pytest
 from benchmarks.phase27_view import Projection
 from games.plataformas import valle
 from games.plataformas.informe_valle import foto
-from games.plataformas.jugar_valle import DT, SesionValle, pintor_valle
+from games.plataformas.jugar_valle import DT, INCLINACION, SesionValle, pintor_valle
 from tests.test_camera_follow import _segmento_bloqueado as segment_blocked
 
 from engine.collision import CollisionMesh, ScalarCollider, SegmentSweep, TriangleGrid
@@ -61,7 +61,14 @@ def test_i5_real_wall_between_clear_frames(level, forward, right, weight):
 
     # El cierre del brazo debe entregar los tres objetos en el mismo instante.
     measured, expected = Projection(), Projection()
-    expected.draw(state.camara, (state.mundo.source_origin(1), state.pos))
+    # El bloque 109 inclina también el dibujo directo. Deben coincidir
+    # las tres matrices con la sesión que no mezcla posturas.
+    direct = SesionValle(level, manual=True)
+    advance(direct, forward)
+    advance(direct, right, right=True)
+    direct.render(expected.draw)
+    np.testing.assert_array_equal(expected.eye, state.camara.eye)
+    np.testing.assert_array_equal(expected.positions, (state.mundo.source_origin(1), state.pos))
     before = foto(session)
     for _ in range(2):
         session.render(measured.draw)
@@ -187,11 +194,16 @@ def test_i6_window_matches_current_frame_at_wall(level):
         assert renderer.ultimo_frame.draws == 16
         visible = renderer.captura.copy()
         origins = (state.mundo.source_origin(1), state.pos)
-        assert capture(state.camara, origins)
+        # Primera inclinación ordinaria de cuatro grados en este giro.
+        pitch = INCLINACION + math.radians(4)
+        current = snapshot(session)
+        current.forward = (0, -math.sin(pitch), -math.cos(pitch))
+        current.up = state.camara.up
+        assert capture(current, origins)
         np.testing.assert_array_equal(visible, renderer.captura)
         # Control negativo del bloque 106 con el ojo al otro lado de la cara.
         midpoint = blend(first, snapshot(session), 0.5)
-        midpoint.forward = state.camara.forward
+        midpoint.forward = current.forward
         midpoint.up = state.camara.up
         assert capture(midpoint, (old_origins + origins) / 2)
         assert np.count_nonzero(visible != renderer.captura) > 0

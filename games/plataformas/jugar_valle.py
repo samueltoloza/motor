@@ -31,7 +31,7 @@ from engine.collision import (
 from engine.core import FIXED_DT, GameClock
 from engine.geometry import Solid
 from games.plataformas import valle
-from games.plataformas.valley_view import CloseView, InterpolatedView
+from games.plataformas.valley_view import HEAD_HEIGHT, CloseView, InterpolatedView
 
 DT = FIXED_DT
 CAMARA_LENTA = 0.25
@@ -163,9 +163,10 @@ class Partida:
 class MarcaPractica:
     """La copia de referencia nunca se convierte en la partida activa."""
 
-    __slots__ = ("_partida", "escala")
+    __slots__ = ("_partida", "escala", "pitch_history")
     _partida: Partida
     escala: float
+    pitch_history: tuple[float, float, float]
 
     @property
     def paso(self):
@@ -210,21 +211,24 @@ class SesionValle:
         state = self.partida
         view = self.view
         if view is not None and view.ready:
-            if not self.reloj.paused:
-                view.prepare(state, self.reloj.interpolation_fraction)
-                return draw(self._framing.prepare(view), view.positions)
-            # El anfitrión también puede pausar el reloj fuera del controlador.
+            if not self.reloj.paused and self._view_resume == self.reloj.resume_count:
+                weight = self.reloj.interpolation_fraction
+                view.prepare(state, weight)
+                return draw(self._framing.prepare(view, weight), view.positions)
+            # El anfitrión puede pausar y reanudar sin un dibujo intermedio.
             view.clear()
         return draw(self._framing.prepare(state.camara), (state.mundo.source_origin(1), state.pos))
 
     def reiniciar(self, *, conservar_marca=False):
         self.reset_view_history()
+        self._framing.reset()
         if not conservar_marca:
             self.marca = None
         self.partida = p = Partida(self.nivel)
         # El primer dibujo puede llegar antes del primer paso, incluso en pausa.
         p.camara.update(p.pos, yaw=0.0, pitch=INCLINACION, dt=0.0, grid=p.consultas)
         self.reloj.resume()
+        self._view_resume = self.reloj.resume_count
         self.reloj.scale = 1.0
         self.reloj.restore(0)
         self.salto_pendiente = False
@@ -271,10 +275,11 @@ class SesionValle:
             self.reset_view_history()
             if retorno:
                 self.partida = self.marca.recuperar()
+                self._framing.reset(self.marca.pitch_history)
                 reloj.restore(self.partida.pasos)
                 reloj.scale = self.marca.escala
             else:
-                self.marca = MarcaPractica(p.copia_practica(), reloj.scale)
+                self.marca = MarcaPractica(p.copia_practica(), reloj.scale, self._framing.history)
             self.salto_pendiente = False
             reloj.pause()
             reloj.advance(0.0)
@@ -307,6 +312,7 @@ class SesionValle:
             else:
                 p.paso()
                 self.terminada = p.victoria or p.perdido or p.pasos >= 1200
+            self._framing.advance(p.camara, p.pos)
             if self.terminada or (self.manual and p.perdido):
                 # La meta puede ser el primer paso de la tanda. El resto
                 # nunca llegó a ejecutarse ni se perdió por sobrecarga.
@@ -314,6 +320,7 @@ class SesionValle:
                 reloj.restore(p.pasos)
                 return i + 1
         if view is not None and pasos:
+            self._view_resume = reloj.resume_count
             view.check_visibility(p)
         return pasos
 
@@ -334,7 +341,7 @@ def pintor_valle(nivel, *, vsync=True):
 
     personaje = Solid.merge(
         Solid.cylinder(0.35, 1.1, 12, material=valle.TEJA),
-        Solid.sphere(0.34, center=(0, 0.56, 0), material=valle.CAL),
+        Solid.sphere(0.34, center=(0, HEAD_HEIGHT, 0), material=valle.CAL),
         Solid.box((0.45, 0.52, 0.18), (0, 0.12, 0.33), material=valle.TRONCO),
     )
     return _Pintor(

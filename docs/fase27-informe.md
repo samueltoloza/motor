@@ -373,11 +373,171 @@ Se revisaron los identificadores añadidos en los siete archivos Python
 frente a `936b0d1`. Las clases, funciones y variables nuevas se nombran
 en inglés en el motor, el juego, los bancos y las pruebas.
 
+## Bloque 109
+
+**Encuadre en las esquinas, 26 de diciembre de 2026.** Sobre `87bb6db`.
+[Diseño](design/fase27-bloque109-v1.md) ·
+[Panel](design/fase27-bloque109-panel.md) ·
+[Decisión](adr/ADR-0011-interpolacion-valle.md) ·
+[Revisión y refutación](fase27-revision.md#bloque-109) ·
+[Guía del PC](fase27-bloque109-pc.md).
+
+El valle orienta la vista a partir del ángulo hacia el centro de la
+cabeza y recupera poco a poco la inclinación normal. El ojo y el brazo
+siguen donde los coloca la cámara física. Se conserva el dibujo directo
+por defecto y se aplica el mismo cambio con `--interpolar`.
+
+### I14 · Ocho posturas pendientes y batería ampliada
+
+En los 48 giros originales se corrigieron las ocho posturas y las 859
+lecturas de transición del bloque anterior. Se amplió el control a
+todas las distancias y a otros 50 giros. Cada giro consta de 54 pasos
+laterales. La auditoría utiliza 100 lecturas por pareja del 0 al 99 %
+del paso. Si se rechaza la mezcla se entrega el paso actual. Se proyecta
+el centro de la cabeza a 0,56 m de altura sobre el origen del jugador con
+la matriz del pintor. Se comprueban ambas coordenadas de la pantalla
+y la profundidad.
+
+| Grupo | Pasos | Dibujos | Centros fuera antes / ahora | Cortes de mezcla |
+| --- | ---: | ---: | ---: | ---: |
+| 48 giros desde pasos pares | 2.592 | 259.200 | 8.093 / 0 | 49 |
+| 50 giros desde pasos impares | 2.700 | 270.000 | 8.786 / 0 | 50 |
+
+En las posturas físicas de los 48 giros se pasó de 84 centros fuera
+a cero. El control independiente de 27.261 pasos con entradas oblicuas
+pasó de 767 a cero. La auditoría de la pared conservó los 22 cortes
+izquierdos y 27 derechos, sin obstrucciones del paso actual. El
+recorrido central terminó con los siete hitos en 585 pasos y las tres
+matrices coincidieron exactamente con el control anterior.
+
+**Capturas en ventana.** Se contaron los píxeles que cambiaron al
+desplazar solo al jugador fuera de la escena. D3D12 por CPU en el
+servidor, 1.280 × 720 y 16 llamadas de dibujo por imagen.
+
+| Giro | Inclinación antes / ahora | Píxeles del personaje antes / ahora |
+| --- | ---: | ---: |
+| 448 al frente y 52 a la izquierda | 18,47° / 39,78° | 2.323 / 47.060 |
+| 442 al frente y 48 a la derecha | 60,00° / 46,75° | 132.007 / 88.014 |
+
+El centro en pantalla no implica que se vea la cabeza completa. Al
+proyectar sus 266 vértices en los 2.592 pasos se pasó de 141 posturas
+con algún vértice fuera a 52. Dentro de las 74 posturas de menos de
+1,10 m, el número con recorte parcial aumentó de **20 a 36**. En esas
+74 posturas el máximo de vértices fuera en una sola imagen bajó de
+262 a 94. Se midió la proyección, sin asumir que todos los vértices
+dentro del encuadre se vean a través de la geometría del nivel.
+
+### I15 · Variación de la inclinación
+
+La [vista](../games/plataformas/valley_view.py) avanza una vez por paso.
+El cambio ordinario se limita a 4°. Una pared que acerca el ojo de
+golpe puede exigir una inclinación mayor para conservar el encuadre.
+En los 48 giros pares hubo 19 cambios superiores a 4°, uno de ellos
+sin corte del barrido. Los 13 saltos anteriores de más de 30° se
+redujeron a cero. En los 50 giros adicionales se pasó de 15 a cero.
+
+| Máximo por paso | Entrada | Salida |
+| --- | ---: | ---: |
+| Regla de distancia, grupo par | 41,67° | 41,67° |
+| Ángulo y recuperación, grupo par | 28,50° | 4,00° |
+| Ángulo y recuperación, grupo impar | 28,42° | 4,00° |
+
+Se ensayaron 100 desfases de dibujo por frecuencia sobre las posturas
+del grupo par a velocidad normal, con el calendario de cortes de cada
+pareja. La tabla da el mayor cambio entre dos imágenes consecutivas
+en grados, separado por sentido. A 24 Hz pueden caber tres pasos en
+un dibujo. Los cortes también pueden saltar de una postura mezclada
+al paso completo.
+
+| Hz | Directo al acercarse / salir | Interpolado al acercarse / salir |
+| ---: | ---: | ---: |
+| 24 | 29,50 / 12,00 | 29,50 / 10,00 |
+| 30 | 29,50 / 8,00 | 29,48 / 8,00 |
+| 60 | 28,50 / 4,00 | 28,50 / 5,07 |
+| 120 | 28,50 / 4,00 | 28,50 / 4,54 |
+| 144 | 28,50 / 4,00 | 28,50 / 4,45 |
+
+En el giro 444 + 47 derecha la vista está a 59,45°. Al liberarse el
+brazo en el paso 48 comienza la recuperación. Vuelve a 18,33° en el
+paso 58. Son once actualizaciones, 183,33 ms de juego. Los límites
+observados dependen de la geometría y la cadencia. La prioridad del
+encuadre puede superar la cota de tres pasos en otros recorridos.
+
+### I16 · Marcas, lecturas y pausas
+
+La [sesión](../games/plataformas/jugar_valle.py) conserva los tres
+últimos ángulos para limitar la entrada a 29,5° en tres pasos. Una marca
+guarda esos valores por separado de la física. La orientación de la
+mezcla usa la misma fracción que el ojo, la balsa y el personaje.
+Dibujar varias veces conserva el historial. Al pausar se muestra la
+última orientación completa. Se corrigió además la reanudación externa
+sin lecturas entre la pausa y la vuelta al juego.
+
+Las [pruebas](../tests/test_block109.py) reproducen el retorno justo
+después de una entrada y en medio de una recuperación. Se comprobaron
+las tandas de ocho pasos y los 52 pasos descartados al recibir un segundo
+de demora. A 144 Hz se mantuvieron las 84 repeticiones del dibujo
+directo y cero al interpolar en el segundo de marcha medido.
+
+### I17 · Coste de la actualización y del dibujo
+
+Windows x64 con CPython 3.14.5, GIL, extensión nativa de cámara, sin
+ventana y con temperatura sin controlar. El [banco](../benchmarks/phase27_framing.py)
+repite las mismas posiciones y longitudes, con una ronda de calentamiento
+y cinco medidas por serie. A usa la curva del bloque 108 y B actualiza
+el controlador nuevo. Ambas proyectan las tres matrices. Quedan fuera
+del tiempo la simulación común y las comprobaciones. Cada ronda incluye
+585 parejas de la ruta y 2.592 de los giros. Se alternó AB/BA por pareja
+y se invirtió el orden inicial al cambiar de ronda. Los tiempos son
+medianas de las rondas en ms. Las diferencias y razones se calculan
+por pareja antes de tomar medianas.
+
+| Serie y tramo | p50 A / B | p99 A / B | B−A | B/A por ronda |
+| --- | ---: | ---: | ---: | --- |
+| 1 · Ruta | 0,00640 / 0,00740 | 0,01470 / 0,01734 | 0,00100 | 1,1364 · 1,1967 · 1,1341 · 1,1866 · 1,1290 |
+| 1 · Giros | 0,00660 / 0,00760 | 0,01482 / 0,02109 | 0,00150 | 1,2459 · 1,2459 · 1,2500 · 1,2500 · 1,2459 |
+| 2 · Ruta | 0,00640 / 0,00750 | 0,01168 / 0,01580 | 0,00120 | 1,1429 · 1,1935 · 1,1446 · 1,1746 · 1,1613 |
+| 2 · Giros | 0,00670 / 0,00780 | 0,01665 / 0,02280 | 0,00150 | 1,2381 · 1,2581 · 1,2419 · 1,2419 · 1,2459 |
+
+El p90/p10 del suelo fue 1,034 · 1,043 · 1,033 · 1,040 · 1,035 en la
+primera serie y 1,032 · 1,027 · 1,036 · 1,061 · 1,069 en la segunda.
+El incremento mediano de **0,0015 ms en giros** quedó por debajo del
+umbral de 0,01 ms. La razón en ruta osciló entre 1,129 y 1,197. El
+perfil aparte registró 3.177 avances en 0,010 s y 3.177 preparaciones
+en 0,004 s acumulados. No hubo cambios en el código nativo.
+
+Se repitieron los bancos anteriores con cinco rondas y perfil aparte.
+
+| Medición | Incremento mediano en ms | B/A por ronda | p90/p10 del suelo |
+| --- | ---: | --- | ---: |
+| Brazo en ruta | 0,00000 | 1 · 1 · 1 · 1 · 1 | 1,030–1,072 |
+| Brazo en giros | 0,00000 | 1 · 1,0012 · 1 · 1 · 1 | 1,030–1,072 |
+| Barrido en ruta | 0,02930 | 2,3032 · 2,3052 · 2,3063 · 2,3011 · 2,3075 | 1,042–1,610 |
+| Barrido en giros | 0,03470 | 2,4366 · 2,4532 · 2,4373 · 2,4464 · 2,4527 | 1,042–1,610 |
+| Interpolación con simulación | 0,01640 | 2 · 2 · 2,0068 · 1,9865 · 2,0133 | 1,038–1,066 |
+
+En la última fila el p99 directo e interpolado fue de 0,60622 y
+0,67750 ms. La variación del suelo afecta especialmente a la serie
+del barrido. Estas mediciones de CPU no incluyen la presentación.
+
+### Integración local del bloque 109
+
+Pasaron las 279 pruebas seleccionadas sin ventana en 134,28 s. Los cinco
+casos de ventana de la fase se reservaron para el CI completo. En el
+servidor, `.\scripts\check.ps1 -Hardware` terminó con código 0. Pasaron
+Ruff, el formato de 365 archivos, el arranque del ECS y **2.563 pruebas
+en 1.415,78 s**, incluidas las 20 nuevas. Hubo una omisión y tres fallos
+esperados. La comprobación opcional sin GIL sigue pendiente por falta
+del intérprete de `.venv-t`.
+
+Se revisaron los nombres añadidos en los siete archivos Python frente
+a `87bb6db`. Las clases, funciones y variables nuevas están en inglés.
+Se mantuvieron los nombres de la interfaz existente del valle.
+
 ## Alcance pendiente
 
 El dibujo interpolado queda un paso por detrás del tiempo de juego.
 Equivale a 16,67 ms de pared a velocidad normal y 66,67 ms en cámara
-lenta. Queda revisar el encuadre al salir de las esquinas y los cambios
-de inclinación en los cortes, además de medir el control y el rendimiento
-con GPU y mando físicos.
+lenta. Queda evaluar el recorte parcial de la cabeza, la comodidad en
+los cambios bruscos de distancia y la respuesta con GPU y mando físicos.
 La entrega se conserva en local hasta nueva indicación.

@@ -879,14 +879,18 @@ mezcla.
 El [bloque 108](fase27-informe.md#bloque-108) permite acortar el brazo
 por debajo de 0,8 m. Las 30 obstrucciones físicas de los 48 giros se
 redujeron a cero. El dibujo se inclina para conservar en pantalla la
-cabeza del personaje en los 42 pasos con brazo corto. Queda evaluar
-los cambios de inclinación al entrar y salir de las esquinas, las ocho
-posturas de transición con el centro de la cabeza fuera y la
-[respuesta del control con GPU y mando en PC](fase27-bloque108-pc.md).
+cabeza del personaje en los 42 pasos con brazo corto.
+
+El [bloque 109](fase27-informe.md#bloque-109) corrige las ocho posturas
+de transición pendientes. En los 48 giros la inclinación máxima entre
+pasos bajó de 41,67° a 28,50° al acercarse y a 4° al salir. Las marcas
+conservan los tres ángulos necesarios para repetir la recuperación.
+Queda evaluar el recorte parcial de la cabeza, la comodidad del giro y
+la [respuesta del control con GPU y mando en PC](fase27-bloque109-pc.md).
 
 [Diseño](design/fase27-v1.md) · [Panel](design/fase27-v1-panel.md) ·
 [ADR-0011](adr/ADR-0011-interpolacion-valle.md) ·
-[Revisión](fase27-revision.md) · [Prueba en PC](fase27-bloque108-pc.md).
+[Revisión](fase27-revision.md) · [Prueba en PC](fase27-bloque109-pc.md).
 
 ## Registro histórico de pendientes al terminar la fase 22
 

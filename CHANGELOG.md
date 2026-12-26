@@ -31,6 +31,10 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Corregido
 
+- El [encuadre del valle](docs/fase27-bloque109-pc.md) sigue el centro de
+  la cabeza al girar y limita los cambios de inclinación. Las marcas
+  conservan el ángulo y su evolución. Reanudar el reloj sin un dibujo
+  intermedio también descarta la pareja anterior.
 - La [cámara del valle](docs/fase27-bloque108-pc.md) puede acercarse a menos
   de 0,8 m del foco para evitar paredes. El dibujo se inclina al acortarse
   el brazo. El mínimo rígido se conserva por defecto en `FollowCamera`.

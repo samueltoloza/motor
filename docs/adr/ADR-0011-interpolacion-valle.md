@@ -93,3 +93,47 @@ El campo de visión del pintor abarca otros rayos que pueden encontrar
 obstáculos. En los cortes puede cambiar la inclinación bruscamente y
 en parte de la transición el personaje aún puede salirse de pantalla.
 El [informe](../fase27-informe.md#bloque-108) cuantifica estos límites.
+
+## Enmienda del bloque 109 · Inclinación por paso y recuperación
+
+La curva del bloque 108 daba el mismo ángulo a dos posturas con la
+misma longitud, aunque la cabeza estuviera a alturas distintas en
+pantalla. Al liberar el brazo de golpe el dibujo también cambiaba de
+dirección hasta 41,67° en un paso. Se sustituye la curva por un
+[controlador de la sesión](../../games/plataformas/valley_view.py).
+
+El controlador avanza una vez por paso de simulación. En el plano YZ
+el ángulo hacia la cabeza se obtiene con las diferencias de altura y
+profundidad entre el ojo y el centro de la esfera del personaje. Por
+debajo de la mitad de la longitud nominal se intenta mantener la cabeza
+15° por debajo del centro vertical. Al alejarse se vuelve a orientar
+la vista como el brazo. La cámara física sigue mirando en su dirección
+original en todo momento.
+
+El giro ordinario se limita a 4° por paso. Con el brazo acortado se
+corrige la dirección si el centro dista más de 26° de la horizontal de
+la imagen. Se limita la entrada a 29,5° acumulados en tres pasos para
+las cadencias que agrupan actualizaciones. Se puede ceder hasta tres
+grados de margen inferior antes de dar prioridad al encuadre. La
+inclinación final se mantiene entre el ángulo normal y 60°. El
+[panel](../design/fase27-bloque109-panel.md) cuantifica el compromiso
+entre el salto angular y la parte de la cabeza que queda fuera.
+
+Cuando se permite mezclar, el ángulo usa el mismo peso que el ojo y
+los orígenes del personaje y la balsa. El rechazo del barrido presenta
+los tres orígenes y la orientación actuales. El historial de ángulos
+pertenece a la sesión. Cada marca conserva una copia inmutable de los
+tres valores para reproducir la transición. La pareja de posiciones se
+descarta al marcar y al volver. La simulación y los datos de colisión
+siguen siendo independientes del encuadre.
+
+El [reloj](../../src/engine/core/gametime.py) cuenta las llamadas a
+`resume()` que vacían el acumulador. Si el anfitrión pausa y reanuda
+entre dos lecturas, la sesión detecta el cambio y evita dibujar la
+postura anterior con peso cero. No se ha añadido un segundo avance
+del reloj ni una consulta de colisión por dibujo.
+
+Los ángulos se eligieron para el valle y su campo vertical de 60°.
+El centro proyectado puede permanecer en cuadro con parte del cuerpo
+recortada. Los [resultados](../fase27-informe.md#bloque-109) delimitan
+las maniobras y frecuencias medidas.

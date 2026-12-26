@@ -192,18 +192,24 @@ def test_i13_display_pitch_is_reversible_and_does_not_change_physics():
     camera = FollowCamera()
     camera.update((0, 0, 0), 0, INCLINACION, dt=0, grid=None)
     original = camera.forward.copy()
-    pose = SimpleNamespace(eye=camera.eye, forward=camera.forward, up=camera.up)
-    cases = ((5.0, 0), (1.1, 0), (1.025, 5 / 32), (0.95, 0.5), (0.875, 27 / 32), (0.8, 1), (0.0, 1))
-    for distance, weight in (*cases, *reversed(cases)):
-        pose.distance = distance
-        view = framing.prepare(pose)
+    pose = SimpleNamespace(
+        eye=camera.target, forward=camera.forward, up=camera.up, distance=0.0, nominal_distance=5.0
+    )
+    # El bloque 109 interpola el ángulo en el tiempo, con los dos extremos
+    # acotados incluso cuando el ojo coincide con el foco físico.
+    framing.advance(pose, (0, 0, 0))
+    weights = (0.0, 0.25, 0.37, 0.5, 0.75, 1.0)
+    for weight in (*weights, *reversed(weights)):
+        view = framing.prepare(pose, weight)
         assert view.eye is pose.eye and view.up is pose.up
-        if distance >= 1.1:
-            assert view is pose
-        else:
-            expected = (1 - weight) * INCLINACION + weight * math.pi / 3
-            np.testing.assert_allclose(view.forward, (0, -math.sin(expected), -math.cos(expected)))
+        expected = (1 - weight) * INCLINACION + weight * math.pi / 3
+        np.testing.assert_allclose(
+            view.forward, (0, -math.sin(expected), -math.cos(expected)), atol=1e-7
+        )
         np.testing.assert_array_equal(camera.forward, original)
+    for _ in range(11):
+        framing.advance(camera, (0, 0, 0))
+    assert framing.prepare(camera) is camera
 
 
 def test_i13_head_during_interpolated_exit(level):
@@ -246,8 +252,14 @@ def test_i13_window_on_shortest_arm(level):
         corrected = renderer.captura.copy()
         origins = (state.mundo.source_origin(1), state.pos)
         hidden = (origins[0], (0.0, -1000.0, 0.0))
+        # En la entrada más brusca se prioriza que el centro de la cabeza
+        # quede cuatro grados por encima del borde inferior de la imagen.
+        _, y, z = state.camara.eye.astype(float) - state.pos
+        pitch = math.atan2(y - 0.56, z) - math.radians(26)
         expected = SimpleNamespace(
-            eye=state.camara.eye, forward=(0.0, -math.sqrt(3) / 2, -0.5), up=state.camara.up
+            eye=state.camara.eye,
+            forward=(0, -math.sin(pitch), -math.cos(pitch)),
+            up=state.camara.up,
         )
         assert capture(expected, origins)
         np.testing.assert_array_equal(corrected, renderer.captura)

@@ -4,30 +4,70 @@ import math
 
 import numpy as np
 
-from engine.camera import MIN_DISTANCE
+from engine.camera import CLOSE_FRACTION
 from engine.collision import SegmentSweep
 
-FRAME_START = 1.10
+HEAD_HEIGHT = 0.56
+HEAD_OFFSET = math.radians(15.0)
+HEAD_LIMIT = math.radians(26.0)
+HEAD_EDGE = math.radians(29.0)
 CLOSE_PITCH = math.radians(60.0)
+PITCH_STEP = math.radians(4.0)
+THREE_STEP_LIMIT = math.radians(29.5)
 
 
 class CloseView:
-    """Inclinar solo el dibujo al acortarse el brazo junto a una pared."""
+    """Inclinación visual por paso de juego. El pintor solo lee su historial."""
 
-    __slots__ = ("_pitch", "eye", "forward", "up")
+    __slots__ = ("_normal", "_older", "_previous", "eye", "forward", "pitch", "up")
 
     def __init__(self, pitch):
-        self._pitch = pitch
+        self._normal = pitch
         self.forward = [0.0, 0.0, -1.0]
+        self.reset()
 
-    def prepare(self, camera):
-        distance = camera.distance
-        if distance >= FRAME_START:
+    def reset(self, history=None):
+        if history is None:
+            self._older = self._previous = self.pitch = self._normal
+        else:
+            self._older, self._previous, self.pitch = history
+
+    @property
+    def history(self):
+        """Copiar los tres ángulos por valor solo al guardar una marca."""
+        return self._older, self._previous, self.pitch
+
+    def advance(self, camera, player):
+        if camera.distance >= camera.nominal_distance:
+            if self.pitch == self._normal and self._older == self._previous == self._normal:
+                return
+            pitch = max(self._normal, self.pitch - PITCH_STEP)
+        else:
+            # El rumbo del valle es -Z. El límite vertical de la imagen
+            # depende de Y y de Z, no de la distancia oblicua al personaje.
+            _, y, z = map(float, camera.eye)
+            head = math.atan2(y - player[1] - HEAD_HEIGHT, z - player[2])
+            goal = self._normal
+            if camera.distance < camera.nominal_distance * CLOSE_FRACTION:
+                goal = min(CLOSE_PITCH, max(self._normal, head - HEAD_OFFSET))
+            pitch = min(self.pitch + PITCH_STEP, max(self.pitch - PITCH_STEP, goal))
+            # Proteger el encuadre con cualquier acortamiento del brazo.
+            pitch = min(head + HEAD_LIMIT, max(head - HEAD_LIMIT, pitch))
+            # Un dibujo a 24 Hz puede consumir tres pasos. En una entrada
+            # brusca ceder hasta tres grados de margen, reservando uno.
+            pitch = min(pitch, self._older + THREE_STEP_LIMIT)
+            pitch = max(head - HEAD_EDGE, pitch)
+            pitch = min(CLOSE_PITCH, max(self._normal, pitch))
+        self._older = self._previous
+        self._previous = self.pitch
+        self.pitch = pitch
+
+    def prepare(self, camera, weight=1.0):
+        pitch = self.pitch
+        if weight != 1.0:
+            pitch = self._previous + (pitch - self._previous) * weight
+        if pitch == self._normal:
             return camera
-        # Interpolación cúbica con pendiente nula en ambos extremos. El rumbo
-        # fijo del valle apunta hacia -Z. Nunca cambiar la dirección física.
-        t = min(1.0, (FRAME_START - distance) / (FRAME_START - MIN_DISTANCE))
-        pitch = self._pitch + (CLOSE_PITCH - self._pitch) * t * t * (3.0 - 2.0 * t)
         self.eye = camera.eye
         self.up = camera.up
         self.forward[1] = -math.sin(pitch)
@@ -90,7 +130,7 @@ class InterpolatedView:
             self.clear()
 
     def prepare(self, state, weight):
-        # El valle mantiene constantes el rumbo y la inclinación. La sesión
+        # El brazo físico mantiene su dirección. La sesión
         # ya verificó la pareja, incluso si se dibuja varias veces sin avanzar.
         self.forward = state.camara.forward
         self.up = state.camara.up
