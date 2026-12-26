@@ -290,7 +290,9 @@ def fill_follow_view_proj_batch(
     """Rellena ``base_out`` y sus copias trasladadas sin asignar matrices.
 
     Usa la extensión nativa `engine.native.camera_ext` (`METH_FASTCALL`) si está
-    compilada, o cae en aritmética escalar `math` equivalente.
+    compilada, o cae en aritmética escalar `math` equivalente. Las dos rutas
+    proyectan cada origen relativo al ojo en doble precisión y redondean
+    al escribir los buffers float32.
     """
     eye = camera.eye
     fwd = camera.forward
@@ -298,6 +300,10 @@ def fill_follow_view_proj_batch(
     ex, ey, ez = float(eye[0]), float(eye[1]), float(eye[2])
     fx, fy, fz = float(fwd[0]), float(fwd[1]), float(fwd[2])
     ux, uy, uz = float(up[0]), float(up[1]), float(up[2])
+    fov_y = float(fov_y)
+    aspect = float(aspect)
+    near = float(near)
+    far = float(far)
     if _camera_ext is not None:
         _camera_ext.fill_follow_vp_batch(
             ex,
@@ -309,10 +315,10 @@ def fill_follow_view_proj_batch(
             ux,
             uy,
             uz,
-            float(fov_y),
-            float(aspect),
-            float(near),
-            float(far),
+            fov_y,
+            aspect,
+            near,
+            far,
             base_out,
             offsets,
             translated_outs,
@@ -327,16 +333,17 @@ def fill_follow_view_proj_batch(
     norm = math.sqrt(fx * fx + fy * fy + fz * fz)
     if not norm:
         raise ValueError("look_to: dirección de vista nula")
-    inv_norm = 1.0 / norm
-    fx *= inv_norm
-    fy *= inv_norm
-    fz *= inv_norm
+    # Normalizar antes del cruce puede separar dos vectores paralelos por redondeo.
     rx = fy * uz - fz * uy
     ry = fz * ux - fx * uz
     rz = fx * uy - fy * ux
     right_norm = math.sqrt(rx * rx + ry * ry + rz * rz)
     if not right_norm:
         raise ValueError("look_to: la dirección de vista es paralela al vector 'arriba'")
+    inv_norm = 1.0 / norm
+    fx *= inv_norm
+    fy *= inv_norm
+    fz *= inv_norm
     inv_right = 1.0 / right_norm
     rx *= inv_right
     ry *= inv_right
@@ -397,7 +404,12 @@ def fill_follow_view_proj_batch(
         dst[9] = m21
         dst[10] = m22
         dst[11] = m23
-        dst[12] = ox * m00 + oy * m10 + oz * m20 + m30
-        dst[13] = ox * m01 + oy * m11 + oz * m21 + m31
-        dst[14] = ox * m02 + oy * m12 + oz * m22 + m32
-        dst[15] = ox * m03 + oy * m13 + oz * m23 + m33
+        # Un escalar de NumPy puede reducir la resta a float32 si se convierte después.
+        x = float(ox) - ex
+        y = float(oy) - ey
+        z = float(oz) - ez
+        depth = x * fx + y * fy + z * fz
+        dst[12] = (x * rx + y * ry + z * rz) * px
+        dst[13] = (x * tux + y * tuy + z * tuz) * py
+        dst[14] = -depth * pz + pw
+        dst[15] = depth

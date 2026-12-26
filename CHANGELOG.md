@@ -27,6 +27,10 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Corregido
 
+- La [cámara de seguimiento](docs/camara-precision-informe.md) conserva el
+  encuadre y la profundidad de los objetos móviles lejos del origen. La
+  extensión nativa y la ruta Python calculan las posiciones relativas en
+  doble precisión antes de escribir las matrices float32.
 - La caché de alturas conserva la precisión de la interpolación directa
   y evita recargas repetidas de celdas en los bordes.
 - La carga de recursos aísla las escrituras de diagnóstico, responde a

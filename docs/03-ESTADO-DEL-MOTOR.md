@@ -660,6 +660,13 @@ El ensayo opcional sin GIL sigue pendiente por falta del intérprete.
 | [Cierre de la fase](fase26-bloque105-pc.md) | Partida manual con teclado, mando simulado, pérdida de foco, velocidad lenta y vuelta a la marca | 586 posturas iguales a la referencia, 357 ciclos y 356 dibujos simulados hasta la meta en el paso 585 |
 | [Cierre de recursos](fase26-revision.md) | Apagado inmediato y reintento de recarga al reiniciar | Cero respuestas perdidas en 90 cierres. Una malla modificada pasó de la versión 1 a la 2 sin volver a guardar |
 
+### Cámara de seguimiento por lotes
+
+La [corrección de precisión](camara-precision-informe.md) posterior a la
+fase 26 redujo de 0,501013 a 0 píxeles la diferencia entre C y Python al
+proyectar una pieza a 10.000 unidades del origen. En el servidor coincidieron
+las 5.265 matrices del valle y los cinco pares de capturas por software.
+
 ### Plataforma y contenido
 
 | Pieza | Qué se garantiza | El número |

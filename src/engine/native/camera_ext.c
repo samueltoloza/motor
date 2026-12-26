@@ -2,6 +2,7 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include <math.h>
+#include <string.h>
 
 static int extract_f32_buf(PyObject *obj, Py_buffer *view, float **ptr_out) {
     if (PyObject_GetBuffer(obj, view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) < 0) {
@@ -16,14 +17,22 @@ static int extract_f32_buf(PyObject *obj, Py_buffer *view, float **ptr_out) {
     return 0;
 }
 
-static void write_translated(float *dst, const float *m, float x, float y, float z) {
-    dst[0] = m[0];  dst[1] = m[1];  dst[2] = m[2];  dst[3] = m[3];
-    dst[4] = m[4];  dst[5] = m[5];  dst[6] = m[6];  dst[7] = m[7];
-    dst[8] = m[8];  dst[9] = m[9];  dst[10] = m[10]; dst[11] = m[11];
-    dst[12] = x * m[0] + y * m[4] + z * m[8] + m[12];
-    dst[13] = x * m[1] + y * m[5] + z * m[9] + m[13];
-    dst[14] = x * m[2] + y * m[6] + z * m[10] + m[14];
-    dst[15] = x * m[3] + y * m[7] + z * m[11] + m[15];
+typedef struct {
+    double rx, ry, rz;
+    double ux, uy, uz;
+    double fx, fy, fz;
+    double px, py, pz, pw;
+} FollowProjection;
+
+/* La última fila proyecta el origen de la pieza relativo al ojo. Calcularla
+ * desde la matriz float32 ya redondeada pierde el desplazamiento local. */
+static void write_translation(float *dst, const FollowProjection *p,
+                              double x, double y, double z) {
+    double depth = x * p->fx + y * p->fy + z * p->fz;
+    dst[12] = (float)((x * p->rx + y * p->ry + z * p->rz) * p->px);
+    dst[13] = (float)((x * p->ux + y * p->uy + z * p->uz) * p->py);
+    dst[14] = (float)(-depth * p->pz + p->pw);
+    dst[15] = (float)depth;
 }
 
 static PyObject *py_fill_follow_vp_batch(PyObject *self, PyObject *const *args, Py_ssize_t nargs) {
@@ -61,55 +70,49 @@ static PyObject *py_fill_follow_vp_batch(PyObject *self, PyObject *const *args, 
         return NULL;
     }
 
-    float fxf = (float)fx, fyf = (float)fy, fzf = (float)fz;
-    float uxf = (float)ux, uyf = (float)uy, uzf = (float)uz;
-    float exf = (float)ex, eyf = (float)ey, ezf = (float)ez;
-
-    float fwd_norm = sqrtf(fxf * fxf + fyf * fyf + fzf * fzf);
-    if (fwd_norm == 0.0f) {
+    double fwd_norm = sqrt(fx * fx + fy * fy + fz * fz);
+    if (fwd_norm == 0.0) {
         PyErr_SetString(PyExc_ValueError, "look_to: dirección de vista nula");
         return NULL;
     }
-    float inv_fwd = 1.0f / fwd_norm;
-    fxf *= inv_fwd;
-    fyf *= inv_fwd;
-    fzf *= inv_fwd;
-
-    float rx = fyf * uzf - fzf * uyf;
-    float ry = fzf * uxf - fxf * uzf;
-    float rz = fxf * uyf - fyf * uxf;
-    float right_norm = sqrtf(rx * rx + ry * ry + rz * rz);
-    if (right_norm == 0.0f) {
+    /* Normalizar antes del cruce puede separar dos vectores paralelos por redondeo. */
+    double rx = fy * uz - fz * uy;
+    double ry = fz * ux - fx * uz;
+    double rz = fx * uy - fy * ux;
+    double right_norm = sqrt(rx * rx + ry * ry + rz * rz);
+    if (right_norm == 0.0) {
         PyErr_SetString(
             PyExc_ValueError,
             "look_to: la dirección de vista es paralela al vector 'arriba'"
         );
         return NULL;
     }
-    float inv_right = 1.0f / right_norm;
+    double inv_fwd = 1.0 / fwd_norm;
+    fx *= inv_fwd;
+    fy *= inv_fwd;
+    fz *= inv_fwd;
+    double inv_right = 1.0 / right_norm;
     rx *= inv_right;
     ry *= inv_right;
     rz *= inv_right;
 
-    float tux = ry * fzf - rz * fyf;
-    float tuy = rz * fxf - rx * fzf;
-    float tuz = rx * fyf - ry * fxf;
+    double tux = ry * fz - rz * fy;
+    double tuy = rz * fx - rx * fz;
+    double tuz = rx * fy - ry * fx;
+    double py = 1.0 / tan(fov_y * 0.5);
+    double px = py / aspect;
+    double pz = far_z / (near_z - far_z);
+    double pw = near_z * far_z / (near_z - far_z);
+    const FollowProjection projection = {
+        rx, ry, rz, tux, tuy, tuz, fx, fy, fz, px, py, pz, pw
+    };
 
-    float f = 1.0f / tanf((float)(fov_y * 0.5));
-    float px = f / (float)aspect;
-    float py = f;
-    float pz = (float)(far_z / (near_z - far_z));
-    float pw = (float)((near_z * far_z) / (near_z - far_z));
-
-    float tx = -(rx * exf + ry * eyf + rz * ezf);
-    float ty = -(tux * exf + tuy * eyf + tuz * ezf);
-    float tz = fxf * exf + fyf * eyf + fzf * ezf;
-
-    float m[16];
-    m[0] = rx * px;  m[1] = tux * py; m[2] = -fxf * pz;     m[3] = fxf;
-    m[4] = ry * px;  m[5] = tuy * py; m[6] = -fyf * pz;     m[7] = fyf;
-    m[8] = rz * px;  m[9] = tuz * py; m[10] = -fzf * pz;    m[11] = fzf;
-    m[12] = tx * px; m[13] = ty * py; m[14] = tz * pz + pw; m[15] = -tz;
+    float m[16] = {
+        (float)(rx * px), (float)(tux * py), (float)(-fx * pz), (float)fx,
+        (float)(ry * px), (float)(tuy * py), (float)(-fy * pz), (float)fy,
+        (float)(rz * px), (float)(tuz * py), (float)(-fz * pz), (float)fz
+    };
+    write_translation(m, &projection, -ex, -ey, -ez);
 
     Py_buffer base_view;
     float *base_ptr = NULL;
@@ -167,7 +170,8 @@ static PyObject *py_fill_follow_vp_batch(PyObject *self, PyObject *const *args, 
             Py_DECREF(outs);
             return NULL;
         }
-        write_translated(dst_ptr, m, (float)ox, (float)oy, (float)oz);
+        memcpy(dst_ptr, m, 12 * sizeof(float));
+        write_translation(dst_ptr, &projection, ox - ex, oy - ey, oz - ez);
         PyBuffer_Release(&dst_view);
     }
 

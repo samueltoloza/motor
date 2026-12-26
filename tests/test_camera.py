@@ -135,13 +135,93 @@ class TestProyeccion:
 
 
 class _CamaraPrueba:
-    def __init__(self, eye, forward, up=(0.0, 1.0, 0.0)) -> None:
-        self.eye = np.array(eye, dtype=np.float32)
-        self.forward = np.array(forward, dtype=np.float32)
-        self.up = np.array(up, dtype=np.float32)
+    def __init__(self, eye, forward, up=(0.0, 1.0, 0.0), *, dtype=np.float32) -> None:
+        self.eye = np.array(eye, dtype=dtype)
+        self.forward = np.array(forward, dtype=dtype)
+        self.up = np.array(up, dtype=dtype)
+
+
+def _referencia_local(cam, origen, aspecto, fov, cerca, lejos):
+    """Compone vista y proyección en float64 con el ojo en el marco de la pieza."""
+    avance = cam.forward.astype(np.float64)
+    avance /= np.linalg.norm(avance)
+    derecha = np.cross(avance, cam.up)
+    derecha /= np.linalg.norm(derecha)
+    vista = np.eye(4)
+    vista[:3, :3] = np.column_stack((derecha, np.cross(derecha, avance), -avance))
+    vista[3, :3] = (np.asarray(origen, dtype=np.float64) - cam.eye) @ vista[:3, :3]
+    f = 1 / math.tan(float(fov) / 2)
+    cerca, lejos = float(cerca), float(lejos)
+    proyeccion = np.diag([f / float(aspecto), f, lejos / (cerca - lejos), 0.0])
+    proyeccion[2, 3] = -1.0
+    proyeccion[3, 2] = cerca * proyeccion[2, 2]
+    return (vista @ proyeccion).astype(np.float32).ravel()
 
 
 class TestFillFollowViewProjBatch:
+    @pytest.fixture(params=["python", "nativo"])
+    def calcular(self, request, monkeypatch):
+        if request.param == "python":
+            monkeypatch.setattr(cam_mod, "_camera_ext", None)
+        elif cam_mod._camera_ext is None:
+            pytest.skip("extensión nativa camera_ext no compilada")
+        return fill_follow_view_proj_batch
+
+    def test_centro_optico_lejos_del_origen(self, calcular) -> None:
+        direccion = np.array([2.0, -1.0, -3.0])
+        salida = np.empty((3, 16), dtype=np.float32)
+        base, a, b = map(memoryview, salida)
+        for s in (1e4, 1e6, 1e7):
+            for y in (5.0, 10.0):
+                cam = _CamaraPrueba((s, y, s), direccion / np.linalg.norm(direccion))
+                origen = (s + 2, y - 1, s - 3)
+                calcular(cam, 16 / 9, base, (origen, np.array(origen, np.float32)), (a, b))
+                np.testing.assert_array_equal(a, b)
+                assert abs(1920 * a[12] / a[15]) < 0.0005
+                assert abs(1080 * a[13] / a[15]) < 0.0005
+                assert a[15] == pytest.approx(np.linalg.norm(direccion), abs=1e-6)
+
+    def test_rechaza_vectores_oblicuos_paralelos(self, calcular) -> None:
+        base = np.empty(16, dtype=np.float32)
+        direccion = np.array([1.0, 3.0, 5.0])
+        for factor in (1, -1, 2):
+            cam = _CamaraPrueba((0, 0, 0), direccion, factor * direccion)
+            with pytest.raises(ValueError, match="paralela"):
+                calcular(cam, 16 / 9, base)
+
+    def test_base_con_ojo_casi_sobre_el_eje_optico(self, calcular) -> None:
+        direccion = np.array([2.0, -1.0, -3.0])
+        base, copia = np.empty((2, 16), dtype=np.float32)
+        for s in (1e4, 1e6, 1e7):
+            # A 2·10⁷, float32 ya perdería la unidad lateral antes de llamar al motor.
+            cam = _CamaraPrueba(-s * direccion + (1, 0, 0), direccion, dtype=np.float64)
+            calcular(cam, 16 / 9, base, ((0, 0, 0),), (copia,))
+            assert base[12] == pytest.approx(-3 * math.sqrt(3) * 9 / (16 * math.sqrt(13)), abs=1e-6)
+            np.testing.assert_array_equal(base, copia)
+
+    def test_trasladar_el_mundo_preserva_las_matrices_moviles(self, calcular) -> None:
+        aspecto, fov, cerca, lejos = map(np.float32, (21 / 9, 1.15, 0.25, 1000))
+        salida = np.empty((4, 16), dtype=np.float32)
+        vistas = tuple(map(memoryview, salida))
+        for s in (0.0, 1e4, 1e6, 1e7, 2**40):
+            ojo = np.array([s + 0.25, -s + 0.125, s + 0.375])
+            cam = _CamaraPrueba(ojo, (2.125, -1.25, -3), (0.1, 1, 0.25), dtype=np.float64)
+            origenes = (
+                ojo + cam.forward,
+                ojo + np.array([-0.5, 2, -7.25]),
+                np.array([s, -s, s], np.float32),
+            )
+            calcular(
+                cam, aspecto, vistas[0], origenes, vistas[1:], fov_y=fov, near=cerca, far=lejos
+            )
+            for i, origen in enumerate(((0, 0, 0), *origenes)):
+                ref = _referencia_local(cam, origen, aspecto, fov, cerca, lejos)
+                np.testing.assert_allclose(salida[i], ref, rtol=1e-6, atol=1e-6)
+            if s == 0:
+                locales = salida[1:].copy()
+            else:
+                np.testing.assert_array_equal(salida[1:], locales)
+
     @pytest.mark.parametrize("usar_nativo", [False, True])
     def test_paridad_con_follow_view_proj_y_traslaciones(self, monkeypatch, usar_nativo) -> None:
         if usar_nativo and cam_mod._camera_ext is None:
