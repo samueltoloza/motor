@@ -855,6 +855,7 @@ siendo `python -m games.plataformas.jugar_valle --manual`.
 | 101 · [Cámara lenta y paso suelto](design/fase26-bloque101-v1.md) | B alterna entre velocidad normal y ¼. X avanza un paso en pausa voluntaria. Se conserva la trayectoria física. [Prueba en PC](fase26-bloque101-pc.md) |
 | 102 · [Marca de práctica](design/fase26-bloque102-v1.md) | C o LB marca y Z o RB vuelve en pausa. Desde la balsa, la cámara y el personaje repiten la trayectoria hasta la meta. [Prueba en PC](fase26-bloque102-pc.md) |
 | 103 · [Cadencia de dibujo](design/fase26-bloque103-v1.md) | `--cadencia` mide intervalos completados y distingue cero, uno o varios pasos por intervalo. Separa las velocidades y excluye las pausas. [Prueba en PC](fase26-bloque103-pc.md) |
+| 104 · [Estabilidad y rendimiento](design/fase26-bloque104-v1.md) | C14 supera el criterio con 32.000 agentes y alturas exactas. Un diagnóstico lento permite que otras cargas terminen. [Prueba en PC](fase26-bloque104-pc.md) |
 
 [Diseño](design/fase26-v1.md) · [Panel](design/fase26-v1-panel.md) ·
 [Enmiendas](design/fase26-v2.md) · [ADR-0009](adr/ADR-0009-tiempo-valle.md) ·
@@ -1036,9 +1037,11 @@ No es deuda: es capacidad, y la elección es del director.
    están declaradas; renombrarlas es trabajo mecánico que no cabía en la Fase 18
    sin convertirla en otra cosa.
 
-8. **La deuda de la Fase 12**: subsistema 44 con C12 y C13, C4 y C14. La Fase 17 lo
-   retiró con número —física llana en **10,3388 ms** contra los 3,0 del §4, y
-   `HeightCache` con 0 llamantes—, así que abrirlo exige antes atacar **por qué la
+8. **La deuda de la Fase 12** sigue abierta para el subsistema 44 con C12
+   y C13 y para C4. C14 superó las ocho mediciones del servidor en el
+   [bloque 104](fase26-informe.md). La fase 17 aplazó el subsistema 44
+   al medir la física llana en **10,3388 ms** frente a los 3,0 del §4 y
+   verificar que nadie llamaba a `HeightCache`. Abrirlo exige antes aclarar **por qué la
    física llana cuesta 10,34 ms** cuando la Fase 11 la dejó en 1,27 con kernel
    nativo.
 9. **El atacante on-path y la cookie sin estado.** Lo primero exige cifrar el

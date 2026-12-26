@@ -1,8 +1,8 @@
 # Fase 26 · Tiempo y controles del Valle del Arco
 
 **En curso.** Bloques 96–98 sobre `0318146`, 99 sobre `32f7a3d`,
-100 sobre `6d67e7c`, 101 sobre `ee89d92`, 102 sobre `b432dfb` y 103 sobre
-`4aae64a`. La prioridad elegida
+100 sobre `6d67e7c`, 101 sobre `ee89d92`, 102 sobre `b432dfb`, 103 sobre
+`4aae64a` y 104 sobre `373d769`. La prioridad elegida
 para la apertura es que la velocidad del juego dependa del tiempo transcurrido.
 Sigue pendiente la [medición en frío del PC](fase25-prueba-pc.md) de la fase 25.
 
@@ -31,7 +31,8 @@ python -m benchmarks.fase26_control --headless --mando --perfil
 python -m benchmarks.fase26_tiempo --headless --perfil
 python -m benchmarks.fase26_marca --headless --perfil
 python -m benchmarks.fase26_cadencia --headless --perfil
-python -m pytest tests/test_bloque103.py tests/test_bloque102.py tests/test_bloque101.py tests/test_bloque100.py tests/test_bloque99.py tests/test_jugabilidad.py tests/test_input.py tests/test_fase26.py tests/test_slice.py::TestSeparacionMotorJuego --hardware
+python -m benchmarks.fase26_estabilidad --headless --perfil
+python -m pytest tests/test_bloque104.py tests/test_terrain.py tests/test_assets.py tests/test_puertas_absolutas.py tests/test_layering.py tests/test_bloque103.py tests/test_bloque102.py tests/test_bloque101.py tests/test_bloque100.py tests/test_bloque99.py tests/test_jugabilidad.py tests/test_input.py tests/test_fase26.py tests/test_slice.py::TestSeparacionMotorJuego --hardware
 ```
 
 En manual, mantén W para avanzar. Con el personaje apoyado, pulsa y suelta
@@ -536,6 +537,134 @@ coste de terreno y una carga concurrente de archivos. Ambos pasaron en la
 tercera ejecución sin cambios en el código o los umbrales. Quedan
 [documentadas las repeticiones y su dispersión](fase26-revision.md).
 Las causas de la variación y de la espera de carga siguen sin aislar.
+
+## 104 · Estabilidad y rendimiento
+
+[Diseño](design/fase26-bloque104-v1.md) · [Panel](design/fase26-bloque104-panel.md) ·
+[Revisión](fase26-revision.md) · [ADR-0010](adr/ADR-0010-diagnosticos-recursos.md) ·
+[Guía del PC](fase26-bloque104-pc.md).
+
+**T26. Terreno.** La caché transforma cada eje una vez en doble precisión.
+Compara la celda ya recortada y convierte a precisión simple sólo la
+fracción local. Reutiliza el espacio entre ejes, conserva las esquinas
+hasta cambiar de celda y escribe la bilineal en el destino en cada paso.
+Coincidieron todas las alturas verificadas con el muestreo directo. Para
+32.000 agentes, los datos de los arrays persistentes pasan de 2.176.000
+a 2.368.000 bytes en 15 búferes, **192.000 bytes adicionales**.
+
+Medidas en serie en el servidor con CPython 3.14.5, sin ventana y sin
+control térmico. El suelo es la mediana del trabajo fijo intercalado.
+Su dispersión se expresa como p90/p10. Se ejecutó el criterio original
+con `--runxfail` en ocho procesos antes de retirar la marca de fallo
+esperado de C14. Cada ejecución usa el p50 global de 300 pasos en cinco
+bloques de 60, con 32.000 agentes a 1,5 m/s y mediana de 1.013 recargas
+por paso. Las dos últimas columnas corresponden a la otra prueba, con
+posiciones fijas y 20 pares de muestreo completo y caché.
+
+| Serie | Suelo (ms) | Dispersión | p50 (ms) | p99 (ms) | p50/suelo | Mediana todos/caché | Mín.–máx. |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,5465 | 1,081 | 0,9736 | 2,3910 | 0,3823 | 7,75 | 6,43–10,01 |
+| 2 | 2,6264 | 1,055 | 1,0101 | 1,1548 | 0,3846 | 5,43 | 4,51–6,63 |
+| 3 | 2,5334 | 1,352 | 1,0131 | 1,8946 | 0,3999 | 6,83 | 5,34–8,81 |
+| 4 | 2,5647 | 1,056 | 1,0029 | 1,1580 | 0,3911 | 5,62 | 4,58–9,01 |
+| 5 | 2,5468 | 1,063 | 0,9852 | 1,4272 | 0,3869 | 5,47 | 4,13–8,77 |
+| 6 | 2,5335 | 1,068 | 0,9612 | 1,1989 | 0,3794 | 5,86 | 4,80–7,57 |
+| 7 | 2,4850 | 1,061 | 0,9738 | 1,4289 | 0,3919 | 5,74 | 4,29–7,27 |
+| 8 | 2,5291 | 1,035 | 0,9756 | 1,0918 | 0,3857 | 5,22 | 2,32–7,38 |
+
+Las ocho series quedaron entre el 75 % y el 79 % del límite de **0,506**
+suelos. La mediana pareada superó **2** en todas. La dispersión de la
+tercera serie superó 1,30. Se mantiene como diagnóstico según el criterio
+original. Queda pendiente repetir la medición en el PC del usuario.
+
+**T27. Recursos.** El bucle de E/S publica cada resultado antes de enviar
+la excepción al escritor de diagnósticos. Al retener el registro de un
+archivo dañado, el GLB sano pasó de seguir pendiente tras 200 sondeos
+a estar listo en dos. Se verificaron ambos órdenes de petición, el
+cierre, el reinicio y la recarga tras reparar el archivo. Si se satura
+la cola de registro, el contador `diagnostics_dropped` permite detectar
+pérdidas de diagnósticos. Los siete resultados de la ráfaga de prueba
+se entregaron incluso con tres descartes de registro. Una escritura
+externa bloqueada puede mantener vivo al escritor auxiliar tras el plazo
+de cierre. Las pruebas reproducen un mecanismo suficiente para la espera
+del bloque 103. La causa concreta de aquel incidente sigue sin confirmar.
+
+**T28. Comparación con la caché del bloque 103.** Se cargó el módulo de
+`373d769` y la versión actual en el mismo proceso. Tras una ronda de
+calentamiento se midieron cinco series de 300 pasos. Se alternó el orden
+por paso y ronda sobre la misma escena móvil. Las comprobaciones y el
+muestreo del suelo cada 60 pasos se hicieron fuera del intervalo medido.
+En cada par de columnas figuran primero la versión anterior y después
+la actual. La razón se calcula para cada pareja antes de resumirla.
+
+| Ronda | p50 (ms) | p99 (ms) | Razón p50 [p10–p90] | Suelo (ms) | Dispersión | p50/suelo |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,8402 / 1,1314 | 4,6731 / 5,6162 | 1,6045 [1,3767–1,9603] | 2,6258 | 1,2885 | 0,7008 / 0,4309 |
+| 2 | 1,6704 / 1,0259 | 3,2789 / 2,4664 | 1,6492 [1,4741–1,8396] | 2,4555 | 1,1394 | 0,6803 / 0,4178 |
+| 3 | 1,6591 / 1,0326 | 3,0475 / 1,6036 | 1,6301 [1,4573–1,8202] | 2,5656 | 1,1672 | 0,6467 / 0,4025 |
+| 4 | 1,6050 / 1,0067 | 2,9944 / 1,7084 | 1,6198 [1,4752–1,8375] | 2,5626 | 1,6712 | 0,6263 / 0,3929 |
+| 5 | 1,6261 / 1,0280 | 2,5932 / 1,6095 | 1,6084 [1,4645–1,7948] | 2,5097 | 1,2056 | 0,6480 / 0,4096 |
+
+La mediana de p50 bajó de **1,6591 a 1,0326 ms**, un 37,8 %. La mediana
+de p99 pasó de 3,0475 a 1,7084 ms, aunque la primera ronda empeoró en
+p99. Coincidieron los recuentos de recargas. La mayor diferencia de
+altura entre versiones en esta escena fue de 1,522 mm.
+
+**Muestreo directo frente a caché actual.** El banco reproducible
+`benchmarks.fase26_estabilidad` usa el mismo protocolo con controles de
+movimiento, reloj, recargas y alturas. Ambos métodos reciben las mismas
+posiciones móviles de sólo lectura. Mediana de 1.013 cruces por paso.
+
+| Ronda | p50 directa/caché (ms) | p99 directa/caché (ms) | Razón p50 [p10–p90] | Suelo (ms) | Dispersión | p50 caché/suelo |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3,8905 / 1,1185 | 6,2889 / 2,9732 | 3,388 [2,687–4,279] | 2,4890 | 1,095 | 0,4494 |
+| 2 | 4,0312 / 1,1731 | 6,0987 / 2,1958 | 3,373 [2,775–4,142] | 2,5491 | 1,078 | 0,4602 |
+| 3 | 3,7973 / 1,1319 | 5,8103 / 2,0442 | 3,214 [2,680–4,046] | 2,5166 | 1,095 | 0,4498 |
+| 4 | 3,9896 / 1,1751 | 6,0058 / 1,7997 | 3,220 [2,762–4,143] | 2,5717 | 1,201 | 0,4570 |
+| 5 | 4,0278 / 1,1744 | 13,5652 / 4,0944 | 3,319 [2,603–4,349] | 2,5501 | 2,925 | 0,4605 |
+
+Medianas de p99 de 6,0987 y 2,1958 ms. La quinta ronda tuvo picos en
+ambos métodos y una dispersión del suelo de 2,925. En el perfil separado
+hubo 301 llamadas por método, 1,039 s acumulados en `sample` y 0,389 s
+en `update`. De estos últimos, 0,176 s correspondieron a las 602
+transformaciones de eje.
+
+**T29. Cadencia del valle.** Se repitió el protocolo de T25 sin cambios
+en la escena, las entradas o la física. Una ronda de calentamiento y cinco
+medidas de 1.170 ciclos por variante, con orden alternado y sin ventana.
+
+| Ronda | p99 manual (ms) | p99 con observación (ms) | Con/sin observación | Con observación/suelo |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0,7850 | 0,9340 | 1,1898 | 0,3485 |
+| 2 | 0,9514 | 0,8805 | 0,9255 | 0,3494 |
+| 3 | 0,8233 | 0,8316 | 1,0100 | 0,3165 |
+| 4 | 1,0672 | 0,8785 | 0,8232 | 0,3440 |
+| 5 | 1,2380 | 1,2067 | 0,9748 | 0,4684 |
+
+Medianas de p99 de 0,9514 y 0,8805 ms. Suelo mediano de 2,5972 ms,
+dispersión de 1,103. La razón varía a ambos lados de 1, sin evidencia
+de una mejora sistemática por observar la cadencia. El perfil separado
+acumuló 0,015 s en las 1.170 llamadas a `registrar`.
+
+## Integración del bloque 104
+
+La selección de terreno, recursos, arquitectura, entrada y fase 26
+aprobó **467 pruebas en 173,34 s** con `--hardware` en el servidor.
+El 25 de diciembre de 2026, `.\scripts\check.ps1 -Hardware` terminó
+con código 0. Pasaron Ruff, el formato de los 354 ficheros y la prueba
+de arranque del ECS. **2.429 pruebas aprobadas en 1.269,69 s**, una
+omitida y tres fallos esperados de clústeres y red. Cero fallos
+inesperados. El entorno `.venv-t` carece del intérprete necesario para
+el ensayo opcional sin GIL.
+
+En la ejecución completa, C10 y C14 pasaron juntos. Con 10.000 agentes
+durante 120 pasos, la desviación máxima frente a la rampa fue de
+0,000105 cm y frente a la bilineal directa de 0,000000 cm. En C14 se
+midieron 1,0348 ms de p50 y 4,5273 ms de p99. El p50 equivalió a 0,3458
+suelos y la mediana de los 20 cocientes con posiciones fijas fue 4,01
+(rango 0,97–5,60). La dispersión de 2,277 del suelo de 2,9923 ms y ese
+rango amplio aconsejan usar las ocho series aisladas para estimar el
+margen. Se mantienen los dos umbrales originales.
 
 ## Deuda y alcance
 

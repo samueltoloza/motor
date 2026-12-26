@@ -5,9 +5,11 @@ propio smoke destapó: cada uno documenta la alternativa que no funcionaba.
 """
 
 import json
+import logging
 import struct
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -376,6 +378,60 @@ class TestAssetServer:
             assert roto.state is AssetState.FAILED
             assert "glb" in roto.error
         finally:
+            server.stop()
+
+    @pytest.mark.parametrize("primero_sano", [True, False])
+    def test_t27_un_diagnostico_lento_no_retiene_la_malla_sana(
+        self, proyecto: Path, monkeypatch, primero_sano
+    ) -> None:
+        from engine.assets import iothread
+        from engine.assets import server as carga
+
+        (proyecto / "assets" / "bueno.glb").write_bytes(make_glb(2))
+        (proyecto / "assets" / "roto.glb").write_bytes(b"basura")
+        escribiendo = threading.Event()
+        leida = threading.Event()
+        liberar = threading.Event()
+        trazas = []
+
+        class RegistroLento(logging.Handler):
+            def emit(self, record):
+                trazas.append(record.exc_info)
+                escribiendo.set()
+                liberar.wait(5)
+
+        logger = logging.Logger("prueba", logging.ERROR)
+        logger.addHandler(RegistroLento())
+        monkeypatch.setattr(iothread, "_log", logger)
+        leer = carga.read_mesh
+
+        def esperar_diagnostico(*args, **kwargs):
+            malla = leer(*args, **kwargs)
+            assert escribiendo.wait(3)
+            leida.set()
+            return malla
+
+        monkeypatch.setattr(carga, "read_mesh", esperar_diagnostico)
+        server = AssetServer(proyecto)
+        server.start()
+        try:
+            orden = ("bueno", "roto") if primero_sano else ("roto", "bueno")
+            handles = {k: server.load(f"assets/{k}.glb") for k in orden}
+            server.poll(budget_ms=10)
+            assert escribiendo.wait(3) and leida.wait(3)
+            bueno, roto = handles["bueno"], handles["roto"]
+            for _ in range(200):
+                server.poll(budget_ms=10)
+                if bueno.ready and roto.state is AssetState.FAILED:
+                    break
+                time.sleep(0.005)
+            assert bueno.ready and bueno.snapshot()[0].triangle_count == 4
+            assert roto.state is AssetState.FAILED and "glb" in roto.error
+            assert server.stats().diagnostics_dropped == 0
+            assert len(trazas) == 1
+            assert trazas[0][0] is AssetError and trazas[0][2] is not None
+        finally:
+            liberar.set()
             server.stop()
 
     def test_hot_reload_de_asset(self, proyecto: Path) -> None:

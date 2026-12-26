@@ -34,7 +34,7 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | Paquete | Ficheros | Líneas | Qué es |
 |---|---|---|---|
 | `engine.render` | 23 | 8.985 | Features, pases, PBR, sombras y cascadas, post, raymarcher, partículas, skinning, transform, terreno, **nivel por submalla** |
-| `engine.assets` | 12 | 4.700 | Identidad, cocinado, glTF **con grafo de nodos y materiales**, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
+| `engine.assets` | 12 | 4.785 | Identidad, cocinado, glTF **con grafo de nodos y materiales**, texturas, esqueletos, heightmaps, servidor, recarga en caliente |
 | `engine.net` | 10 | 3.896 | Identidad de red, protocolo, transporte, interés, formato de cable, delta, servidor y cliente |
 | `engine.rhi` | 4 | 3.001 | Abstracción de WebGPU. **El único módulo que importa wgpu** |
 | `engine.collision` | 7 | 4.222 | Malla de triángulos, rejilla SAT 2D, consultas, rayos, cápsula y reglas por superficie |
@@ -50,7 +50,7 @@ pareados con su control nulo** y las **medianas con su dispersión**.
 | `engine.runtime` | 2 | 801 | El bucle de frame y la raíz de composición |
 | `engine.core` | 8 | 793 | Config, relojes, log, política de GC |
 | `engine.native` | 4 | 747 | Frontera ctypes y envoltorios del Nivel C |
-| `engine.terrain` | 3 | 618 | Heightmap, muestreo bilineal, gradiente, malla por chunks |
+| `engine.terrain` | 3 | 553 | Heightmap, muestreo bilineal, gradiente, malla por chunks |
 | `engine.picking` | 2 | 549 | Pase de identificadores y consulta asíncrona |
 | `engine.text` | 2 | 509 | Atlas de glifos |
 | `engine.jobs` | 3 | 480 | Scheduler declarativo, ejecutores |
@@ -66,14 +66,14 @@ y `engine.camera`. Ni la Fase 21 ni la 22 añadieron paquete: creció `assets`,
 
 | | |
 |---|---|
-| **Motor** (`src/engine`, Python) | **43.050 líneas** · 136 ficheros |
+| **Motor** (`src/engine`, Python) | **43.070 líneas** · 136 ficheros |
 | **Nivel C** (`src/engine/native/*.c`) | **713 líneas** |
-| **Tests** | **51.379 líneas** · 118 ficheros |
-| **Bancos** (`benchmarks/`) | **17.071 líneas** · 65 ficheros Python |
+| **Tests** | **51.687 líneas** · 119 ficheros |
+| **Bancos** (`benchmarks/`) | **17.176 líneas** · 66 ficheros Python |
 | **Juegos** (`games/`) | **7.358 líneas** · 25 ficheros |
 
-En Python hay **68.450 líneas de pruebas y bancos frente a 50.408 de motor y
-juegos** (35,8 % más). Se cuentan todos los `.py` de esos cuatro directorios.
+En Python hay **68.863 líneas de pruebas y bancos frente a 50.428 de motor y
+juegos** (36,6 % más). Se cuentan todos los `.py` de esos cuatro directorios.
 
 La Fase 14 lo enseñó en un cociente extremo: 294 líneas de producción contra
 2.870 de instrumento, **9,8×**. Y aquí hay que declarar la unidad, porque la
@@ -639,8 +639,9 @@ sirve: a M=1 el impuesto de crear arrays de un elemento domina el trabajo real.
 
 ### Tiempo y controles del valle ([Fase 26](fase26-informe.md))
 
-El CI local con hardware en servidor aprobó 2.395 pruebas, con una omitida,
-cuatro fallos esperados y cero fallos inesperados. El smoke del ECS pasó.
+El CI local con hardware en servidor aprobó 2.429 pruebas, con una omitida,
+tres fallos esperados y cero fallos inesperados. Pasó el arranque del ECS.
+El ensayo opcional sin GIL sigue pendiente por falta del intérprete.
 
 | Pieza | Prueba | Resultado |
 | --- | --- | --- |
@@ -654,6 +655,8 @@ cuatro fallos esperados y cero fallos inesperados. El smoke del ECS pasó.
 | [Cámara lenta y paso suelto](fase26-bloque101-pc.md) | Ruta con salto en el paso 13 y comparación de imágenes | 586 pasos físicos idénticos. X cambia la imagen y queda detenida hasta la orden siguiente |
 | [Marca de práctica](fase26-bloque102-pc.md) | Volver en vuelo, en hielo, en barro y en la balsa | Misma trayectoria hasta la meta. Dos vueltas al inicio del salto y dos avances sueltos reprodujeron las imágenes originales |
 | [Cadencia de dibujo](fase26-bloque103-pc.md) | Un segundo simulado a 144 Hz con dibujo inicial | 84 intervalos sin paso y 60 de un paso a velocidad normal. En cámara lenta fueron 129 y 15 |
+| [C14 de terreno](fase26-bloque104-pc.md) | 32.000 agentes, 300 pasos y ocho ejecuciones | 0,3794–0,3999 suelos frente a 0,506. Coincidencia exacta con la bilineal directa |
+| [Diagnósticos de carga](adr/ADR-0010-diagnosticos-recursos.md) | Un GLB sano y otro dañado con el registro del error detenido | Malla sana disponible en dos sondeos en ambos órdenes |
 
 ### Plataforma y contenido
 
@@ -679,11 +682,10 @@ cuatro fallos esperados y cero fallos inesperados. El smoke del ECS pasó.
 | Criterio | Medido | Umbral | Por qué |
 |---|---|---|---|
 | **F12-C4** — el coste crece con las luces visibles | **2,11–2,24×** | 1,3× | El pase de escena **no crece** con las luces declaradas; el compute de reparto sí, porque recorre las 256 para decidir cuáles tocan cada clúster |
-| **F12-C14** — el muestreo de altura cabe | **0,6046–0,7290 suelos** | 0,5060 suelos | La caché correcta interpola cada frame. **La puerta se convirtió a cociente en la Fase 21** y el `xfail` pasó a `strict=True` — ver abajo |
 | **F13-C4** — la red es una fracción de la simulación | **15,17–24,92×** | 0,35× | Un `encode` de Python **por cliente**, 50 llamadas por tick |
 | **F14-N2** — el lote baja el coste de serializar | **0,67–0,85×** | 0,25× | El coste es por **par cliente-entidad**, no por cliente: agrupar llamadas compra 1,2–1,5×. El lote **no se entregó** |
 
-**Los cuatro son `xfail`, y desde la Fase 16 el de C4 es `strict=True`.** Con
+**Los tres son `xfail`, y desde la Fase 16 el de C4 es `strict=True`.** Con
 `strict=False`, el día que alguien lo arregle la batería sigue verde y la razón
 escrita se queda como verdad — que es exactamente lo que pasó durante **cuatro
 fases** con la ruta de `HeightMap` por `AssetServer`. La holgura lo permite: 62 %.
@@ -697,7 +699,13 @@ por tabla densa, mide **0,8482×** contra 0,60. No describe una promesa incumpli
 del motor sino el **criterio de alcance** que decidió no abrir la escalada a Nivel
 C, y por eso vive en el banco y en el informe, no en la batería.
 
-#### El caso de C14, que es una lección sobre las puertas y no sobre el terreno
+#### C14 de terreno superado en el bloque 104
+
+La [fase 26](fase26-informe.md) redujo el cálculo por eje a una sola
+transformación y dejó el redondeo para la fracción local. En el servidor
+las ocho ejecuciones de C14 quedaron entre 0,3794 y 0,3999 suelos frente
+al límite original de 0,506. Se retiró la marca de fallo esperado.
+Los datos siguientes describen la implementación y el equipo anteriores.
 
 Durante seis fases `C14` comparó **milisegundos contra 0,5 sin denominador**. El
 CI del cierre de la Fase 21 pasó de 4 xfailed a **3 xfailed + 1 xpassed** sin que
@@ -863,7 +871,7 @@ exactamente lo que esta lista existe para impedir.
 | 6 | **Sin jerarquía de prefabs, sin morph targets**, y `CUBICSPLINE` se rechaza en vez de aproximarse | Fase 11 |
 | 7 | ~~El ejecutor paralelo con `phases` sin medir~~ | **cerrado en la Fase 18 por MEDICIÓN, no por implementación**: el ejecutor con `phases` da el mismo resultado **bit a bit** que el secuencial en las tres configuraciones, con control de discriminación (el filtro sí cambia el resultado). Y el mecanismo lo explica: el filtro se aplica dentro de `Schedule.run` y por entrada, sin recalcular etapas, y un sistema `Structural` queda aislado en etapa de un miembro, que se ejecuta en línea. **Lo que se publica en su lugar**: 0 sistemas de producto declaran `PRESENTATION` y 0 usan `ThreadPoolExecutor` fuera de los reexports, o sea que las dos construcciones son latentes |
 | 8 | **El subsistema 44 (física con altura) no se hizo**, y con él C12 y C13 sin ejecutar. Arrastra el 31 % del kernel C y 138 tests que codifican la premisa del plano | Fase 12 |
-| 9 | **C10 y C14 no se cumplen a la vez con esta arquitectura**: la caché barata da 19,9992 cm de error, la correcta no cabe en el presupuesto | Fase 12 |
+| 9 | ~~C10 y C14 no se cumplen a la vez con la caché original~~ | Fase 12. Resuelta en el [bloque 104](fase26-informe.md) con alturas exactas y ocho ejecuciones dentro del presupuesto |
 | 10 | ~~Los 17 hallazgos de revisión de la Fase 12 sin expediente~~ | **cerrado en la Fase 16** (P9): `docs/fase12-revision.md`, rehecho sobre el código de hoy. Las 16 correcciones están vivas, comprobadas por ejecución; 4 de ellas se reintrodujeron en esta fase porque el expediente las había dejado huérfanas |
 | 11 | **La predicción y el streaming de zona salieron de la fase**: la simulación depende del orden de fila (45,47 m permutando filas) y un proceso no puede hostear dos `World` (10,85 m) | Fase 13 |
 | 12 | **`Client._apply` no es atómico**. Ya no lo promete el docstring, pero el mundo local puede quedar a medias | **arreglada a medias, y se dice cuál**: si `_write` del juego lanza, el cliente **deshace las altas y las adopciones de ese paquete** —medido: de 60 entidades y 60 `NetId` huérfanos a cero— y lo cuenta en `rolled_back`. **Lo que no se deshace**: las bajas ya aplicadas, porque no se resucita una entidad que el juego borró, y las columnas escritas sobre entidades preexistentes. Eso lo barre la foto completa siguiente. **Sigue sin ser atomicidad y sigue sin llamarse así** |
@@ -917,7 +925,7 @@ exactamente lo que esta lista existe para impedir.
 | 60 | **El slice no corre sobre el bucle de `Engine`**: `correr()` conduce el suyo | Fase 21 |
 | 61 | **`read_texture_region` y `_read_backbuffer`, alineación.** Defecto anterior a la Fase 21, confirmado por su revisión y no tocado | Fase 21 |
 | 62 | **El guardián de puertas por absoluto tiene su alcance declarado**: cierra el punto ciego de `TestN1` sobre `tests/` —cero puertas, sin excepciones— pero solo mira `assert` con comparación. Una puerta con `pytest.approx` o dentro de un helper que lanza es invisible, un umbral que sea una **llamada** lo descarta por no-constante, y no ve tiempos leídos de un JSON | Fase 21 |
-| 63 | **`C14` no se puede arbitrar en esta máquina.** Salió `XPASS(strict)` una vez bajo la carga del CI completo; **cinco corridas aisladas después dan ROJO las cinco** —119 %, 126 %, 116 %, 109 %, 127 % del umbral— con la dispersión de la máquina entre **2,06 y 3,04** contra la frontera de 1,30. La distancia al umbral (9–27 %) cabe dentro de la dispersión: el instrumento no resuelve la pregunta. El `strict=True` hizo su trabajo — avisar en vez de pasar en silencio | Fase 22 |
+| 63 | **Pendiente repetir C14 en el portátil de referencia.** En la fase 22 hubo un `XPASS(strict)` en el CI y cinco fallos aislados con 119 %, 126 %, 116 %, 109 % y 127 % del umbral. La dispersión entre 2,06 y 3,04 superó la referencia de 1,30. Las ocho ejecuciones de la nueva caché del bloque 104 corresponden al servidor. | Fase 22. [Procedimiento de repetición](fase26-bloque104-pc.md) |
 | 64 | **El desempate por distancia de `closest_contact` puede ser código muerto.** Entró para arreglar 72 discrepancias de apoyo y era cierto entonces; el arreglo posterior de `_pick_support` absorbió su trabajo. Medido: **0 diferencias en 16.813 contactos de 100.800 posiciones**, batería completa sin fallos, 484 cuerpos idénticos. **No se retira**: «no encontré un caso» no es «no existe ninguno», y el coste está cronometrado en ×1,00 | Fase 22 |
 | 65 | **Los 23 cuerpos de `U3` entre 2,5e-05 y 5,0e-05 m** de divergencia entre los dos caminos. Es ruido de `float32` acumulado y está dentro del régimen que la tolerancia declara, pero conviene que se sepa que existen: el peor de 2.025 es exactamente el listón | Fase 22 |
 | 66 | **Cerrada en F25.** En `test_backbuffer.py::TestC21` (×2) el canal verde de 0,5 lineal da 187,516 sRGB. Se admiten sólo 187 o 188 con los otros bytes exactos | Fase 24 |

@@ -246,6 +246,7 @@ class AssetStats:
     poll_ms: float = 0.0
     reloads: int = 0
     bytes_loaded: int = 0
+    diagnostics_dropped: int = 0
 
 
 class AssetServer:
@@ -743,6 +744,7 @@ class AssetServer:
             poll_ms=self.last_poll_ms,
             reloads=self._reloads,
             bytes_loaded=self._bytes_loaded,
+            diagnostics_dropped=io.diagnostics_dropped,
         )
 
     def wait_until_ready(self, handle: Handle, timeout: float = 10.0) -> bool:

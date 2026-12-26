@@ -305,3 +305,88 @@ directamente el mismo caso 20 veces en serie, cada vez con una carpeta
 temporal limpia. Las 20 ejecuciones pasaron en un rango de 33,91 a
 64,61 ms por caso, con una mediana de 41,95 ms. El incidente no se
 reprodujo y su causa queda abierta.
+
+## Bloque 104 · Estabilidad y rendimiento
+
+Se usaron los casos del [panel](design/fase26-bloque104-panel.md) y
+reproductores independientes, sin ventana en el servidor, con CPython
+3.14.5 y sin control térmico. Las pausas provocadas con señales sirven
+para establecer un orden entre los eventos. Las duraciones de esas
+pruebas dependen también del planificador.
+
+### T26 · Celdas, fracciones y controles de exactitud
+
+- El redondeo prematuro de coordenadas cambió 31.830 y 31.829 alturas
+  en las dos primeras posturas de C14. En una pendiente de 500 m en la
+  última celda, origen (17, −20) y posición local 1.023,99997, el error
+  fue de −15,533 mm con téxel de 0,1 y +14,984 mm con 1 y 0,7. Tras la
+  corrección fue cero. La operación de división conserva las mismas
+  fronteras que el muestreo directo, incluso cuando el inverso redondea.
+  Seis agentes fijos en los bordes de una rejilla de 4 × 4 produjeron
+  6, 0 y 0 recargas frente a 6, 3 y 3 antes del cambio.
+- Dos series independientes con semillas 104 y 105 verificaron 97.536
+  alturas por serie en 96 combinaciones. Se contrastaron con el muestreo
+  directo y un cálculo escalar de celdas con `math.floor` e interpolación
+  en precisión simple. Rejillas de 2 × 2 a 91 × 113, téxeles de 1, 0,1,
+  0,7 y 2,75, orígenes hasta (200.000, −1.000.000), dos precisiones de
+  entrada y ocho posturas con reposo, reordenamiento e invalidación.
+  Cero diferencias de altura o recargas en las dos series, con 40.909 y
+  41.009 recargas. Se conservaron las entradas y los 15 búferes.
+- En dos repeticiones el control antiguo aceptó poner a cero las 32.000
+  alturas del paso 45, con error máximo de 29,482 m. También aceptó
+  declarar 32.000 recargas donde hubo 978. La prueba modificada rechazó
+  ambos defectos en las dos repeticiones. Ahora comprueba la primera
+  postura, las 90 sucesivas y la invalidación, fuera del cronómetro.
+- La primera optimización dio 0,4655, 0,4617 y **0,5172** suelos. El
+  tercer valor excedió el límite de 0,506. Compartir el espacio de
+  cálculo entre ejes y recortar sólo cuando el rango sale de la rejilla
+  permitió superar ocho veces el criterio original. El [informe](fase26-informe.md)
+  conserva los resultados de cada proceso y el coste en memoria.
+
+### T27 · Carga, registro de errores y cierre
+
+- Al retener la escritura del error en un manejador de registro, la
+  lectura del GLB sano terminó pero su estado siguió en `LOADING`.
+  Ocurrió en cuatro de cuatro casos del panel y dos de dos del contraste
+  independiente, con 200 sondeos y esperas de 5 ms. El contraste tardó
+  1.127,889–1.147,246 ms, frente a dos sondeos y 5,434–5,685 ms con el
+  manejador libre. Los dos órdenes de envío quedaron cubiertos.
+- Con el [escritor separado](adr/ADR-0010-diagnosticos-recursos.md), el
+  sano alcanzó `READY` y el dañado `FAILED` en dos sondeos en ocho de
+  ocho casos con el manejador retenido, 5,325–5,651 ms. Los controles
+  libres tardaron 5,497–6,080 ms. Dos repeticiones adicionales con
+  retención tardaron 5,672 y 5,583 ms. Al sustituir el GLB dañado por uno
+  correcto durante la retención, se recuperó el mismo identificador en
+  dos de dos casos, versión 1, seis triángulos y error vacío.
+- Con la escritura retenida 250 ms y plazo de cierre de 25 ms, el cierre
+  pasó de 251,20–263,48 a 25,586–31,665 ms en las cuatro repeticiones
+  corregidas. El plazo limita la espera solicitada y admite demoras de
+  planificación. El escritor salió tras liberar el manejador. En otra
+  prueba, con capacidad de dos, seis errores y una carga sana, se
+  recuperaron los siete resultados. Hubo un diagnóstico en escritura,
+  dos pendientes y tres descartes contabilizados.
+- Un manejador que lanzaba al recibir el aviso de arranque dejó vivo
+  el hilo de E/S. La ejecución informó de 145 aprobadas y un fallo en
+  73,52 s. Se tuvo que terminar ese proceso de pytest después del
+  resumen. Se retiraron los avisos síncronos de arranque y parada y se
+  comprobó la salida del hilo. Por separado, una excepción cuyo
+  `__str__` lanzaba dejó una carga sin resultado pese a contar un fallo
+  en dos de dos intentos. Al convertir el mensaje en el trabajador y
+  conservar el tipo si falla la conversión, llegaron los dos resultados
+  en ambas repeticiones. Pasaron 64 pruebas específicas en 4,03 s.
+
+El bloqueo inducido basta para reproducir el síntoma del bloque 103.
+Faltan trazas de aquella ejecución para atribuírselo. El mecanismo tampoco
+explica por sí solo la variación del coste del terreno.
+
+### T28 · Intentos de falsear el banco
+
+Con 128 agentes y 60 pasos, la primera versión aceptó dos veces cada
+alteración ensayada. Se anularon las alturas de la primera postura,
+se sobrescribió la coordenada X con 800, se detuvo el movimiento o se
+fijó el reloj. Hubo 237 cruces en el control, 261 al alterar X y cero
+sin movimiento. Las cuatro alteraciones se rechazaron dos veces al
+verificar la primera postura, pasar vistas de sólo lectura, exigir
+direcciones unitarias y comprobar que los intervalos son positivos y
+finitos. El banco compara todas las alturas y calcula los cruces a partir
+de las posiciones, sin consultar las celdas guardadas en la caché.

@@ -55,6 +55,79 @@ class IoStats:
     rejected: int = 0
     queue_depth: int = 0
     inflight: int = 0
+    diagnostics_dropped: int = 0
+
+
+def _load(request: Request):
+    """Hasta convertir una excepción a texto puede bloquear o lanzar otra."""
+    try:
+        return request.work(), None, ""
+    except asyncio.CancelledError:
+        raise
+    except BaseException as exc:
+        name = type(exc).__name__
+        try:
+            message = f"{name}: {exc}"
+        except BaseException:
+            message = f"{name}: mensaje no disponible"
+        return None, exc, message
+
+
+class _ErrorLog:
+    """Los manejadores de log del anfitrión pueden tardar o lanzar excepciones.
+
+    Sólo se crea un escritor al primer error. El límite acota también las
+    trazas y los objetos que retienen. Nunca se descarta el Result de carga.
+    """
+
+    __slots__ = ("_capacity", "_failed", "_lost", "_queue", "_thread")
+
+    def __init__(self, capacity: int) -> None:
+        self._capacity = max(1, min(capacity, 32))
+        self._failed = self._lost = 0
+        self._thread: threading.Thread | None = None
+        self._queue: queue.Queue
+
+    @property
+    def active(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def dropped(self) -> int:
+        return self._lost + self._failed
+
+    def submit(self, key: str, error: BaseException) -> None:
+        if not self.active:
+            self._queue = queue.Queue(maxsize=self._capacity)
+            # Sólo este escritor auxiliar puede sobrevivir al plazo de cierre.
+            # No cocina archivos ni publica recursos.
+            self._thread = threading.Thread(target=self._write, name="motor-io-log", daemon=True)
+            self._thread.start()
+        try:
+            self._queue.put_nowait((key, error))
+        except queue.Full, queue.ShutDown:
+            # Tras un cierre agotado no abrir otro escritor sobre un manejador
+            # aún retenido. El siguiente error tras su salida lo reactivará.
+            self._lost += 1
+
+    def _write(self) -> None:
+        while True:
+            try:
+                key, error = self._queue.get()
+            except queue.ShutDown:
+                return
+            try:
+                _log.error("fallo cargando %s", key, exc_info=error)
+            except Exception:
+                self._failed += 1
+            finally:
+                # Soltar la traza antes de esperar el próximo mensaje.
+                del error
+
+    def close(self, timeout: float) -> None:
+        if self._thread is not None:
+            self._queue.shutdown()
+            self._thread.join(timeout)
 
 
 class IOThread:
@@ -67,6 +140,7 @@ class IOThread:
     __slots__ = (
         "_cancelled",
         "_completed",
+        "_diagnostics",
         "_failed",
         "_inflight",
         "_loop",
@@ -82,6 +156,7 @@ class IOThread:
     )
 
     def __init__(self, max_queue: int = 256) -> None:
+        self._diagnostics = _ErrorLog(max_queue)
         self._requests: queue.PriorityQueue[Request] = queue.PriorityQueue()
         self._results: queue.SimpleQueue[Result] = queue.SimpleQueue()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -102,6 +177,8 @@ class IOThread:
     def start(self) -> None:
         if self._running:
             return
+        if self._thread is not None and self._thread.is_alive():
+            raise RuntimeError("el IOThread anterior aún no terminó")
         # Limpiar el Event es obligatorio para poder reiniciar: si queda
         # activo de un ciclo anterior, wait() vuelve al instante con _loop
         # todavía a None, y el stop() siguiente no encuentra loop que parar —
@@ -114,37 +191,40 @@ class IOThread:
         if not self._started.wait(timeout=5.0):
             self._running = False
             raise RuntimeError("el IOThread no arrancó en 5 s")
-        _log.info("IOThread arrancado")
 
     def _run(self) -> None:
-        self._loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self._loop)
+        self._loop = loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
         self._started.set()
         try:
-            self._loop.run_forever()
+            loop.run_forever()
         finally:
-            pending = asyncio.all_tasks(self._loop)
+            pending = asyncio.all_tasks(loop)
             for task in pending:
                 task.cancel()
             if pending:
-                self._loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-            self._loop.close()
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.close()
+            self._diagnostics.close(0)
 
     def stop(self, timeout: float = 5.0) -> None:
         """Apagado ordenado: cancela lo pendiente y espera al hilo."""
         if not self._running:
             return
         self._running = False
+        deadline = time.monotonic() + timeout
         loop = self._loop
         if loop is not None:
             loop.call_soon_threadsafe(loop.stop)
         if self._thread is not None:
             self._thread.join(timeout=timeout)
             if self._thread.is_alive():
-                _log.warning("el IOThread no paró en %.1fs", timeout)
+                if not self._diagnostics.active:
+                    _log.warning("el IOThread no paró en %.1fs", timeout)
+                return
         self._thread = None
         self._loop = None
-        _log.info("IOThread detenido")
+        self._diagnostics.close(max(0.0, deadline - time.monotonic()))
 
     @property
     def running(self) -> bool:
@@ -189,20 +269,22 @@ class IOThread:
         """Cada tarea captura lo SUYO: un fallo no cancela a sus hermanas."""
         started = time.perf_counter()
         try:
-            value = await asyncio.to_thread(request.work)
+            value, error, message = await asyncio.to_thread(_load, request)
         except asyncio.CancelledError:
             self._cancelled += 1
             self._inflight -= 1
             self._results.put(Result(key=request.key, cancelled=True))
             raise
         except BaseException as exc:
+            # El propio ejecutor puede rechazar el trabajo al cerrarse.
+            error, message = exc, type(exc).__name__
+        self._inflight -= 1
+        if error is not None:
             self._failed += 1
-            self._inflight -= 1
-            self._results.put(Result(key=request.key, error=f"{type(exc).__name__}: {exc}"))
-            _log.exception("fallo cargando %s", request.key)
+            self._results.put(Result(key=request.key, error=message))
+            self._diagnostics.submit(request.key, error)
             return
         self._completed += 1
-        self._inflight -= 1
         self._results.put(
             Result(key=request.key, value=value, seconds=time.perf_counter() - started)
         )
@@ -231,4 +313,5 @@ class IOThread:
             rejected=self._rejected,
             queue_depth=self._requests.qsize(),
             inflight=self._inflight,
+            diagnostics_dropped=self._diagnostics.dropped,
         )

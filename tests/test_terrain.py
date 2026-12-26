@@ -240,7 +240,7 @@ class TestC14:
     #:
     #: El criterio dice 0,5 ms, y durante seis fases la puerta comparó
     #: milisegundos contra ese 0,5 **sin denominador**. En esta máquina eso mide
-    #: la máquina: el 2026-08-25 el `xfail` de abajo salió **XPASS** en el CI sin
+    #: la máquina: el 2026-08-25 el antiguo `xfail` salió **XPASS** en el CI sin
     #: que nadie tocara el terreno, sencillamente porque la pasada iba rápida —el
     #: suelo fijo salió 0,7208 ms contra una referencia de 0,9882 en esa misma
     #: sesión—. Un criterio que cambia de color con la velocidad de la máquina no
@@ -277,25 +277,9 @@ class TestC14:
         vel /= np.linalg.norm(vel, axis=1, keepdims=True)
         return hm, pos, vel
 
-    @pytest.mark.xfail(
-        reason="C14 NO se supera con la caché exacta. Medido en OCHO corridas, "
-        "con el suelo de la máquina oscilando de 0,6897 a 1,0337 ms (×1,50): el "
-        "p50 global se quedó entre 0,6046 y 0,7290 suelos contra un umbral de "
-        "0,5060 — entre el 119 % y el 144 %, ROJO las ocho veces. Los mismos "
-        "datos en milisegundos oscilan de 0,4411 a 0,7536 (×1,71) y la puerta "
-        "vieja habría dado XPASS en TRES de las ocho. El defecto es "
-        "arquitectónico; lo que flapeaba era el instrumento. El diseño fijó "
-        "0,5 ms suponiendo que "
-        "bastaba con cachear la ALTURA, pero esa caché da 20 cm de error —el "
-        "doble que el sabotaje que C10 descalifica—, así que la implementación "
-        "correcta evalúa la bilineal cada frame y cuesta más. C10 y C14 no se "
-        "cumplen a la vez con esta arquitectura; la disyuntiva está en el informe "
-        "de fase. **`strict=True`**: con denominador el cociente ya no depende de "
-        "lo rápida que vaya la pasada, así que si esto pasa alguna vez es una "
-        "noticia sobre el motor y el CI tiene que decirlo. Con `strict=False` no "
-        "lo dijo: salió XPASS en silencio el 2026-08-25.",
-        strict=True,
-    )
+    # Bloque 104. Ocho ejecuciones del criterio original por debajo de
+    # 0,506 suelos al reutilizar la transformación de coordenadas. Desde
+    # aquí cualquier regresión vuelve a fallar sin expectativa de fallo.
     def test_la_cadencia_hace_que_quepa(self, capsys) -> None:
         hm, pos, vel = self._escena()
         cache = HeightCache(hm, self.AGENTES)
@@ -429,33 +413,24 @@ class TestC14:
         cache = HeightCache(hm, self.AGENTES)
         p = pos.copy()
         cache.update(p[:, 0], p[:, 1])
-        for _ in range(90):
+        np.testing.assert_array_equal(cache.heights, hm.sample(p[:, 0], p[:, 1]))
+        assert cache.resampled == self.AGENTES
+        celdas = np.floor(p / TEXEL)
+        for paso in range(1, 91):
             p += vel * self.VELOCIDAD / 60.0
             cache.update(p[:, 0], p[:, 1])
-        # **La caché coincide con el muestreo directo en TODO momento**, no solo
-        # justo después de cruzar. Esa es la propiedad que la hace utilizable: lo
-        # que se cachea es el téxel, y la bilineal se evalúa cada frame.
-        #
-        # La versión anterior de este control comparaba contra un rango
-        # («las alturas están en [0, 30]»), y la revisión adversarial demostró
-        # que no medía nada: un mutante que detectara el cruce **cada 4 téxeles**
-        # —error cuatro veces mayor, 80 cm— pasaba el banco entero sin un fallo.
-        directa = hm.sample(p[:, 0], p[:, 1])
-        peor = float(np.abs(cache.heights - directa).max())
-        # 5 mm y no 0,1: las esquinas se guardan en **float32** y `sample`
-        # interpola en float64, así que sobre alturas de decenas de metros el
-        # epsilon del formato ya vale ~1,3 mm. Sigue siendo el 0,5 % del
-        # centímetro que C10 exige.
-        assert peor < 5e-3, f"la caché diverge del muestreo directo en {peor:.6f} m"
-        assert cache.resampled > 0, "la caché no re-muestreó nada: no está haciendo su trabajo"
-        # Y que tras invalidar coincide **exactamente** con el muestreo directo:
-        # ahí sí se compara el mismo punto contra el mismo punto.
+            # La escena está en el interior. Contar los cruces de forma
+            # independiente y comprobar también los pasos intermedios.
+            nuevas = np.floor(p / TEXEL)
+            cruces = np.count_nonzero(np.any(nuevas != celdas, axis=1))
+            assert cache.resampled == cruces, paso
+            directa = hm.sample(p[:, 0], p[:, 1])
+            np.testing.assert_array_equal(cache.heights, directa, err_msg=f"paso {paso}")
+            celdas = nuevas
+        assert cache.resampled > 0
         cache.invalidate()
         cache.update(p[:, 0], p[:, 1])
-        # `atol` explícito: la caché interpola en float32 y `sample` en float64,
-        # así que la tolerancia por defecto de `allclose` (rtol 1e-5) es más fina
-        # que el propio formato sobre alturas de decenas de metros.
-        assert np.allclose(cache.heights, hm.sample(p[:, 0], p[:, 1]), atol=5e-3)
+        np.testing.assert_array_equal(cache.heights, directa)
 
     def test_invalidate_fuerza_el_remuestreo(self) -> None:
         """Si el terreno cambia bajo la caché, los agentes se quedarían con la

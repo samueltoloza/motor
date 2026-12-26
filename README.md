@@ -36,6 +36,8 @@ Para jugar con mando, añade `--mando` al comando manual. Deja los controles en 
 | Comparar velocidad normal, cámara lenta y paso suelto | `python -m benchmarks.fase26_tiempo --headless --perfil` |
 | Medir la creación y recuperación de una marca sobre la balsa | `python -m benchmarks.fase26_marca --headless --perfil` |
 | Medir el coste del informe de cadencia sin dibujar | `python -m benchmarks.fase26_cadencia --headless --perfil` |
+| [Comprobar el terreno y la carga de recursos](docs/fase26-bloque104-pc.md) | `python -m pytest tests/test_bloque104.py tests/test_assets.py::TestAssetServer tests/test_terrain.py` |
+| Comparar la caché de alturas y el cálculo directo con 32.000 agentes | `python -m benchmarks.fase26_estabilidad --headless --perfil` |
 | Regenerar el GLB versionado y su vista de inspección | `python -m games.plataformas.valle --png valle.png` |
 | Probar una recocción sin reemplazar el GLB del juego | `python -m games.plataformas.valle --salida copia.glb` |
 | Medir la simulación y perfilar la ruta | `python -m benchmarks.fase25_valle --headless --perfil` |

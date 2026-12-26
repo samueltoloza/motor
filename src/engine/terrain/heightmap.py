@@ -186,6 +186,27 @@ def ramp(rows: int, cols: int, *, slope: float, texel_size: float = 1.0) -> Heig
     return HeightMap(np.tile(x, (rows, 1)), texel_size=texel_size)
 
 
+def _cache_axis(values, origin, texel_size, size, coords, cells, fractions):
+    """Una transformación en doble precisión y una sola conversión al final."""
+    np.copyto(coords, np.asarray(values, dtype=np.float64))
+    if origin != 0.0:
+        np.subtract(coords, origin, out=coords)
+    if texel_size != 1.0:
+        # Dividir como HeightMap._cell. Multiplicar por el inverso redondeado
+        # puede elegir el otro lado de una frontera exacta.
+        np.divide(coords, texel_size, out=coords)
+    if coords.min(initial=0.0) < 0.0 or coords.max(initial=0.0) >= size - 1:
+        # El último vértice usa la última celda con fracción uno.
+        np.clip(coords, 0, size - 1, out=coords)
+        np.floor(coords, out=cells)
+        np.minimum(cells, size - 2, out=cells)
+    else:
+        np.floor(coords, out=cells)
+    # Redondear antes de restar perdió 15,53 mm en la prueba de borde.
+    np.subtract(coords, cells, out=coords)
+    np.copyto(fractions, coords)
+
+
 class HeightCache:
     """Altura por agente, con el **téxel** cacheado y la bilineal cada frame.
 
@@ -219,13 +240,15 @@ class HeightCache:
 
     __slots__ = (
         "_bottom",
+        "_cell_x",
+        "_cell_z",
+        "_changed",
+        "_coords",
         "_corners",
-        "_fx",
-        "_fz",
         "_ix",
         "_iz",
         "_map",
-        "_top",
+        "_moved_z",
         "_tx",
         "_tz",
         "heights",
@@ -234,57 +257,22 @@ class HeightCache:
 
     def __init__(self, heightmap: HeightMap, count: int) -> None:
         self._map = heightmap
-        # float32 tambien en la salida: es lo que la bilineal produce, y
-        # subirlo a float64 costaria otra copia de 32.000 por frame para
-        # ganar precision que el heightmap —que es float32— no tiene.
-        self.heights = np.zeros(int(count), dtype=np.float32)
-        # **En float y en dos arrays sueltos**, no en un `(n, 2)` de enteros. La
-        # detección recorre a TODOS los agentes cada frame, así que es ella la
-        # que decide si la caché sirve, y perfilada por partes sobre 32.000:
-        #
-        # | operación | p50 |
-        # |---|---|
-        # | `floor` en float, dos arrays | **0,031 ms** |
-        # | comparar dos arrays float | **0,046 ms** |
-        # | `clip` + `astype(intp)` | 0,637 ms |
-        # | `any(axis=1)` sobre `(n, 2)` | 0,412 ms |
-        #
-        # La primera versión de esta caché hacía las cuatro cosas y costaba
-        # **3,70 ms** — o sea que no ahorraba nada: detectar quién cruzó salía
-        # tan caro como muestrear a todos.
-        #
-        # `NaN` y no `-1` como valor inicial: el téxel −1 es alcanzable con
-        # coordenadas negativas, y entonces esos agentes no se muestrearían
-        # nunca. `NaN != NaN` es verdad, así que el primer `update` los toma a
-        # todos sin ningún caso especial.
-        self._ix = np.full(int(count), np.nan, dtype=np.float64)
-        self._iz = np.full(int(count), np.nan, dtype=np.float64)
-        # Buffers de trabajo: la detección corre cada frame sobre todos los
-        # agentes, y reservar dos arrays de 32.000 por frame es basura para el
-        # GC en el peor sitio posible — dentro del bucle de simulación, que es
-        # justo donde la Constitución prohíbe generarla.
-        self._fx = np.empty(int(count), dtype=np.float64)
-        self._fz = np.empty(int(count), dtype=np.float64)
-        # En float32 como las esquinas: si fueran float64, cada frame haría
-        # una copia entera de 32.000 al convertirlas para interpolar.
-        self._tx = np.empty(int(count), dtype=np.float32)
-        self._tz = np.empty(int(count), dtype=np.float32)
-        # Las CUATRO alturas del téxel en que está cada agente. Es lo que se
-        # cachea, y de ahí sale la altura exacta cada frame.
-        # **Cuatro arrays 1D y no uno `(4, n)`.** Indexar una fila de un
-        # bidimensional con un vector de índices no escribe contiguo, y medido
-        # sobre 32.000 agentes eso costaba **0,42 ms de más por frame** — más
-        # que todo el resto del `update` junto.
-        #
-        # float32: la mitad de ancho de banda que float64, y con alturas de
-        # decenas de metros resuelve 2 µm, cuatro órdenes por debajo del
-        # centímetro que pide C10.
-        self._corners = [np.zeros(int(count), dtype=np.float32) for _ in range(4)]
-        # Dos buffers más para la interpolación, por la misma razón que los
-        # otros: reservar arrays de 32.000 por frame es basura para el GC dentro
-        # del bucle de simulación.
-        self._top = np.empty(int(count), dtype=np.float32)
-        self._bottom = np.empty(int(count), dtype=np.float32)
+        n = int(count)
+        self.heights = np.zeros(n, dtype=np.float32)
+        # NaN fuerza la primera carga incluso fuera del mapa. Las dos parejas
+        # de índices se intercambian después de traer las esquinas modificadas.
+        self._ix = np.full(n, np.nan)
+        self._iz = np.full(n, np.nan)
+        self._cell_x = np.empty(n)
+        self._cell_z = np.empty(n)
+        self._coords = np.empty(n)
+        self._changed = np.empty(n, dtype=np.bool_)
+        self._moved_z = np.empty(n, dtype=np.bool_)
+        self._tx = np.empty(n, dtype=np.float32)
+        self._tz = np.empty(n, dtype=np.float32)
+        # Cuatro vectores contiguos para interpolar sin leer el mapa de nuevo.
+        self._corners = [np.zeros(n, dtype=np.float32) for _ in range(4)]
+        self._bottom = np.empty(n, dtype=np.float32)
         self.resampled = 0
 
     @property
@@ -292,88 +280,36 @@ class HeightCache:
         return int(self.heights.shape[0])
 
     def update(self, x, z) -> np.ndarray:
-        """Devuelve la altura de cada agente, muestreando solo a los que cruzaron.
+        """Interpola cada paso y sólo recarga las esquinas al cambiar de celda.
 
-        `resampled` queda con cuántos se muestrearon de verdad este frame: es el
-        dato que C14 exige declarar, y sin él la cadencia sería una afirmación
-        en vez de una medida.
+        `resampled` cuenta celdas recargadas por agente, incluido el primer
+        muestreo tras invalidar. La salida se reutiliza en la llamada siguiente.
         """
-        x = np.asarray(x, dtype=np.float64)
-        z = np.asarray(z, dtype=np.float64)
         m = self._map
-        inv = 1.0 / m.texel_size
-        # Sin `clip` y sin convertir a entero: aquí solo hace falta saber **si**
-        # cambió de casilla, no cuál es. El recorte al borde lo hace `sample`
-        # sobre el subconjunto que cruzó, que es cuarenta veces más pequeño.
-        # Todo `out=` para no reservar nada por frame.
-        fx, fz = self._fx, self._fz
-        np.subtract(x, m.origin[0], out=fx)
-        np.multiply(fx, inv, out=fx)
-        np.floor(fx, out=fx)
-        np.subtract(z, m.origin[1], out=fz)
-        np.multiply(fz, inv, out=fz)
-        np.floor(fz, out=fz)
-        # **Índices enteros y no máscara booleana.** Perfilado sobre 32.000 con
-        # 1.013 cruces: indexar por máscara cuesta entre 6 y 9 veces más que por
-        # índice en cada una de las cuatro operaciones, y `flatnonzero` sale más
-        # barato que el propio `mask.sum()` al que sustituye.
-        # Combinar las dos en una sola clave `cz·2²⁰ + cx` —para hacer una
-        # comparación en vez de dos y un `or`— se probó y **empeoró**: 1,62 ms
-        # contra 0,41. Queda escrito para que no se vuelva a intentar.
-        idx = np.flatnonzero((fx != self._ix) | (fz != self._iz))
-        self.resampled = int(idx.size)
-        if self.resampled:
-            # Al cruzar se traen las CUATRO esquinas del téxel nuevo. Ese es el
-            # trabajo caro —cuatro accesos aleatorios a un array de 4 MiB, todos
-            # fallo de caché— y es el que la cadencia evita hacer cada frame.
-            # El téxel sale de `fx`/`fz`, que ya llevan el `floor`: volver a
-            # llamar a `_cell` repetiría la resta y la división que acaban de
-            # hacerse. Solo falta recortarlo al borde y pasarlo a entero, y eso
-            # va sobre el subconjunto que cruzó — cuarenta veces más pequeño.
-            cx = np.clip(fx[idx], 0, m.cols - 2).astype(np.intp)
-            cz = np.clip(fz[idx], 0, m.rows - 2).astype(np.intp)
-            # **El téxel que se guarda es el RECORTADO**, no el crudo. La
-            # fracción se calcula restándoselo a la coordenada, así que si aquí
-            # quedara el crudo, un agente fuera del mapa interpolaría con
-            # fracción 0 sobre las esquinas del borde — devolvería la altura del
-            # téxel anterior al último en vez de la del borde. Medido: 6,0 donde
-            # `sample` da 6,2.
-            flat = m.heights.reshape(-1)
-            base = cz * m.cols + cx
-            c0, c1, c2, c3 = self._corners
-            c0[idx] = flat[base]
-            c1[idx] = flat[base + 1]
-            c2[idx] = flat[base + m.cols]
-            c3[idx] = flat[base + m.cols + 1]
-            self._ix[idx] = cx
-            self._iz[idx] = cz
-        # **La bilineal se hace CADA frame, y por eso la altura es exacta.** La
-        # versión anterior guardaba la altura del punto donde el agente cruzó y
-        # la devolvía hasta el cruce siguiente: eso daba un error de
-        # `téxel × pendiente` —**20 cm medidos** con téxel de 1 m y pendiente del
-        # 20 %—, o sea 20 veces el umbral de C10 y **el doble que el vecino más
-        # cercano**, que es el sabotaje que el propio criterio descalifica.
-        #
-        # Interpolar aquí no cuesta lo que costaba muestrear: los cuatro valores
-        # ya están en arrays contiguos por agente, así que esto es aritmética
-        # secuencial y no un gather.
-        # `fx` y `fz` ya traen el `floor`, así que la fracción sale de restarlo
-        # a la coordenada en téxeles — sin volver a dividir.
-        np.subtract(x, m.origin[0], out=self._tx)
-        np.multiply(self._tx, inv, out=self._tx)
-        # Se resta `_ix` (el téxel RECORTADO) y no `fx`: para un agente dentro
-        # del mapa son el mismo número, pero para uno fuera `fx` se dispara y la
-        # fracción saldría enorme, se recortaría a 1 y devolvería el borde
-        # equivocado. Medido antes del arreglo: 6,0 donde `sample` da 6,2.
-        np.subtract(self._tx, self._ix, out=self._tx)
-        np.clip(self._tx, 0.0, 1.0, out=self._tx)
-        np.subtract(z, m.origin[1], out=self._tz)
-        np.multiply(self._tz, inv, out=self._tz)
-        np.subtract(self._tz, self._iz, out=self._tz)
-        np.clip(self._tz, 0.0, 1.0, out=self._tz)
+        cx, cz = self._cell_x, self._cell_z
         tx, tz = self._tx, self._tz
+        _cache_axis(x, m.origin[0], m.texel_size, m.cols, self._coords, cx, tx)
+        _cache_axis(z, m.origin[1], m.texel_size, m.rows, self._coords, cz, tz)
+        # Comparar las celdas ya recortadas evita recargar en los bordes.
+        changed = self._changed
+        np.not_equal(cx, self._ix, out=changed)
+        np.not_equal(cz, self._iz, out=self._moved_z)
+        np.logical_or(changed, self._moved_z, out=changed)
+        idx = np.flatnonzero(changed)
+        self.resampled = int(idx.size)
         h00, h10, h01, h11 = self._corners
-        top, bottom = self._top, self._bottom
+        if self.resampled:
+            flat = m.heights.reshape(-1)
+            base = cz[idx].astype(np.intp) * m.cols + cx[idx].astype(np.intp)
+            h00[idx] = flat[base]
+            h10[idx] = flat[base + 1]
+            base += m.cols
+            h01[idx] = flat[base]
+            h11[idx] = flat[base + 1]
+        self._cell_x, self._ix = self._ix, cx
+        self._cell_z, self._iz = self._iz, cz
+
+        top, bottom = self.heights, self._bottom
         np.subtract(h10, h00, out=top)
         np.multiply(top, tx, out=top)
         np.add(top, h00, out=top)
@@ -383,7 +319,6 @@ class HeightCache:
         np.subtract(bottom, top, out=bottom)
         np.multiply(bottom, tz, out=bottom)
         np.add(top, bottom, out=top)
-        self.heights[:] = top
         return self.heights
 
     def invalidate(self) -> None:
