@@ -675,6 +675,13 @@ a velocidad normal. En cámara lenta pasaron de 129 a cero. Se mantienen
 los 585 pasos físicos hasta la llegada. El coste adicional mediano del
 dibujo sin rasterización fue 0,0146 ms por ciclo en el servidor.
 
+El [bloque 107](fase27-informe.md#bloque-107) descarta la mezcla ante
+una posible oclusión. Entre 2.592 parejas de posturas se detectaron los
+42 cruces con extremos despejados. El recorrido automático de 585 pasos
+conservó todas las parejas aptas. En 30 pasos de los giros la cámara
+física ya estaba detrás de la pared al alcanzar su distancia mínima.
+La [guía de PC](fase27-bloque107-pc.md) permite repetir la prueba.
+
 ### Plataforma y contenido
 
 | Pieza | Qué se garantiza | El número |

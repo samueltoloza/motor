@@ -32,3 +32,34 @@ juego, hasta 16,67 ms a velocidad normal o 66,67 ms a un cuarto. Se
 mantiene la presentación directa por defecto. El segmento entre dos
 ojos válidos podría atravesar geometría. Se mantiene abierta la evaluación
 de oclusiones y del control en PC antes de cambiar el valor por defecto.
+
+## Enmienda del bloque 107 · Protección de la línea de visión
+
+El [panel](../design/fase27-bloque107-panel.md) encontró dos pasos
+despejados cuya mezcla atravesaba la sala derecha solo entre las
+centésimas 95 y 96 de la rejilla de prueba. Examinar instantes fijos
+puede omitir todo el cruce.
+
+Se usa el segmento de S8 entre `target` y `eye` de la cámara física.
+Con un peso temporal t y una posición u sobre el segmento, los pesos de
+los cuatro extremos son (1−t)(1−u), (1−t)u, t(1−u) y tu. Son no
+negativos y suman uno. Por ello, si la envolvente convexa de los cuatro
+puntos está libre, todos los segmentos interpolados también lo están.
+
+Se consulta una vez al cerrar la última pareja física apta de la tanda.
+La rejilla y las cajas acotan los triángulos candidatos. Se buscan ejes
+separadores entre cada triángulo y la envolvente, incluidos ejes en el
+plano para puntos coplanares. El margen de contacto es 10⁻⁶ m. No se
+invierten matrices ni se exige que la envolvente tenga volumen positivo.
+
+Si se detecta contacto se descarta el par completo. El pintor recibe el
+último paso físico de los tres objetos hasta que vuelva a existir una
+pareja segura. Así se evita repetir consultas en cada dibujo. El coste
+es una posible discontinuidad de un paso y un rechazo conservador si la
+envolvente abarca más espacio que el barrido real.
+
+El [barrido](../../src/engine/collision/sweep.py) se limita a la malla
+estática de seguimiento. Se mantiene el mínimo del brazo físico. Un
+extremo ya obstruido puede seguir tapado. La decisión tampoco garantiza
+la visibilidad del cuerpo completo, del plano cercano ni de geometría
+exclusivamente visual.

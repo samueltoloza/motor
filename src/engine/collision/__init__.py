@@ -55,6 +55,7 @@ from engine.collision.resolve import (
     rho,
     substeps_for,
 )
+from engine.collision.sweep import SegmentSweep
 
 __all__ = [
     "BODY_HEIGHT",
@@ -76,6 +77,7 @@ __all__ = [
     "InconsistentClassification",
     "ScalarCollider",
     "ScalarDynamicWorld",
+    "SegmentSweep",
     "SupportContact",
     "SurfaceClass",
     "SurfacePhysics",

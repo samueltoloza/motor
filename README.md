@@ -2,9 +2,9 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 27 · Movimiento visual del Valle del Arco · en curso.** El bloque 106 permite suavizar el dibujo entre los 60 pasos físicos por segundo de juego. [Pruebas y resultados](docs/fase27-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
+**Fase 27 · Movimiento visual del Valle del Arco · en curso.** El juego puede suavizar el dibujo entre los 60 pasos físicos por segundo. El bloque 107 protege la línea de visión al pasar junto a paredes. [Pruebas y resultados](docs/fase27-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
 
-La [guía del bloque 106](docs/fase27-bloque106-pc.md) explica cómo comparar las dos formas de dibujo en el PC. El ZIP de la [fase 26](docs/fase26-bloque105-pc.md) corresponde a la versión anterior.
+La [guía del bloque 107](docs/fase27-bloque107-pc.md) explica cómo comparar las dos formas de dibujo en el PC y reproducir los giros junto a las paredes.
 
 ### Jugar y comprobar el valle
 
@@ -16,7 +16,7 @@ Con las dependencias instaladas, desde la raíz en PowerShell:
 
 Cruza el puente, pasa bajo el arco y sube a la balsa dorada. Deja que te transporte y alcanza la línea dorada del patio. WASD mueve al personaje, espacio salta, P pausa o reanuda, R reinicia y Escape sale. La placa roja quita vida y la amarilla impulsa. El hielo prolonga el deslizamiento y el barro reduce la velocidad.
 
-Añade `--interpolar` para suavizar el movimiento de la cámara, el personaje y la balsa. El dibujo queda un paso por detrás del tiempo de juego. La pausa y la inspección con X muestran la postura física exacta. Sin la opción se dibuja el último paso ejecutado.
+Añade `--interpolar` para suavizar el movimiento de la cámara, el personaje y la balsa. El dibujo queda un paso por detrás del tiempo de juego. Si la línea de visión puede cruzar una pared durante la mezcla, los tres pasan a la postura física actual. La pausa y la inspección con X también muestran la postura exacta. Sin la opción se dibuja el último paso ejecutado.
 
 Al cambiar de aplicación o minimizar la ventana, la partida manual se pausa. Cuando vuelvas, espera a ver el valle y pulsa P para seguir. Suelta y vuelve a pulsar las direcciones que mantenías al reanudar.
 
@@ -28,7 +28,8 @@ Para jugar con mando, añade `--mando` al comando manual. Deja los controles en 
 
 | Tarea | Comando con el entorno activado |
 | --- | --- |
-| Probar la interpolación sin ventana | `python -m pytest tests/test_phase27.py -ra` |
+| Probar la interpolación sin ventana | `python -m pytest tests/test_phase27.py tests/test_block107.py -ra` |
+| Comprobar las oclusiones en 48 giros | `python -m benchmarks.phase27_occlusion --headless --auditar` |
 | Medir el coste de interpolar y calcular las matrices | `python -m benchmarks.phase27_view --headless --perfil` |
 | Verificar la fase 26 sin GPU | `python -m scripts.verificar_fase26 --headless` |
 | Verificar las ventanas y recoger la cadencia en el PC | `python -m scripts.verificar_fase26 --ventana` |

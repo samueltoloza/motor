@@ -315,6 +315,8 @@ class SesionValle:
                 self.reset_view_history()
                 reloj.restore(p.pasos)
                 return i + 1
+        if view is not None and pasos:
+            view.check_visibility(p)
         return pasos
 
 

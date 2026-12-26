@@ -871,9 +871,12 @@ físicos. Con `--interpolar` el personaje, la balsa y la cámara se muestran
 en el mismo instante. La pausa, la marca, los reinicios y la llegada
 muestran el estado físico exacto.
 
-Se mantiene el dibujo directo por defecto. El siguiente trabajo propuesto
-es verificar las oclusiones de cámara entre dos pasos y evaluar el retraso
-del control en el PC. La apertura queda en local.
+El [bloque 107](design/fase27-bloque107-v1.md) comprueba la línea de
+visión entre posturas y conserva el dibujo directo por defecto. En los
+48 giros de la auditoría se evitaron los 42 cruces introducidos por la
+mezcla. Se propone revisar el mínimo de 0,8 m del brazo de la cámara
+física, que deja obstruido el paso actual en 30 casos. Sigue pendiente
+la [evaluación con GPU y mando en PC](fase27-bloque107-pc.md).
 
 [Diseño](design/fase27-v1.md) · [Panel](design/fase27-v1-panel.md) ·
 [ADR-0011](adr/ADR-0011-interpolacion-valle.md) ·

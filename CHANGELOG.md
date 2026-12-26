@@ -31,6 +31,10 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Corregido
 
+- La [interpolación del valle](docs/fase27-bloque107-pc.md) comprueba el
+  recorrido de la línea de visión y descarta la mezcla cuando podría
+  atravesar una cara de la malla estática.
+
 - La [cámara de seguimiento](docs/camara-precision-informe.md) conserva el
   encuadre y la profundidad de los objetos móviles lejos del origen. La
   extensión nativa y la ruta Python calculan las posiciones relativas en
