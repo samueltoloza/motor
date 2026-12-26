@@ -2,9 +2,9 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 27 · Movimiento visual del Valle del Arco · en curso.** El juego puede suavizar el dibujo entre los 60 pasos físicos por segundo. El bloque 107 protege la línea de visión al pasar junto a paredes. [Pruebas y resultados](docs/fase27-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
+**Fase 27 · Movimiento visual del Valle del Arco · en curso.** El juego puede suavizar el dibujo entre los 60 pasos físicos por segundo. En el bloque 108 la cámara se acerca al encontrar una pared y orienta la vista hacia el personaje. [Pruebas y resultados](docs/fase27-informe.md#bloque-108) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
 
-La [guía del bloque 107](docs/fase27-bloque107-pc.md) explica cómo comparar las dos formas de dibujo en el PC y reproducir los giros junto a las paredes.
+La [guía del bloque 108](docs/fase27-bloque108-pc.md) explica cómo reproducir los giros junto a las paredes y comparar el encuadre en el PC.
 
 ### Jugar y comprobar el valle
 

@@ -224,8 +224,13 @@ def raycast(
     max_distance: float,
     *,
     stats: dict | None = None,
+    precise: bool = False,
 ):
     """Primer impacto de cada rayo contra la malla. `(t, index)`, `inf` si no hay.
+
+    Con `precise=True` se calcula la intersección en doble precisión y se
+    admite el mismo redondeo en las aristas que en el colisionador escalar.
+    El resultado del lote conserva el formato de precisión simple.
 
     Möller–Trumbore **sin descarte de caras traseras**: un rayo de cámara que
     arranca dentro de una columna tiene que chocar con su cara interior, y
@@ -241,8 +246,9 @@ def raycast(
     falta disparar armas o trazar visibilidad a distancia habrá que escribirlo;
     para acortar un brazo de cámara, escribirlo hoy sería optimizar sin banco.
     """
-    origins = np.ascontiguousarray(origins, dtype=np.float32)
-    directions = np.ascontiguousarray(directions, dtype=np.float32)
+    dtype = np.float64 if precise else np.float32
+    origins = np.ascontiguousarray(origins, dtype=dtype)
+    directions = np.ascontiguousarray(directions, dtype=dtype)
     n = len(origins)
     mesh = grid.mesh
 
@@ -259,7 +265,7 @@ def raycast(
             f"Un NaN aquí no se queda en su rayo: contamina la recolección de todo el lote"
         )
 
-    ends = origins + directions * np.float32(max_distance)
+    ends = origins + directions * dtype(max_distance)
     center_x = (origins[:, 0] + ends[:, 0]) * 0.5
     center_z = (origins[:, 2] + ends[:, 2]) * 0.5
     half = np.maximum(np.abs(ends[:, 0] - origins[:, 0]), np.abs(ends[:, 2] - origins[:, 2])) * 0.5
@@ -272,21 +278,30 @@ def raycast(
     if len(tri) == 0:
         return out_t, out_i
 
-    e1 = mesh.v1[tri] - mesh.v0[tri]
-    e2 = mesh.v2[tri] - mesh.v0[tri]
+    vertices = mesh.v0[tri].astype(dtype, copy=False)
+    e1 = mesh.v1[tri] - vertices
+    e2 = mesh.v2[tri] - vertices
     d = directions[pairs]
     pv = np.cross(d, e2)
     det = np.einsum("ij,ij->i", e1, pv)
     parallel = np.abs(det) < 1e-9
     inv = np.where(parallel, 0.0, 1.0 / np.where(parallel, 1.0, det))
 
-    tv = origins[pairs] - mesh.v0[tri]
+    tv = origins[pairs] - vertices
     u = np.einsum("ij,ij->i", tv, pv) * inv
     qv = np.cross(tv, e1)
     v = np.einsum("ij,ij->i", d, qv) * inv
     t = np.einsum("ij,ij->i", e2, qv) * inv
 
-    hit = ~parallel & (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0) & (t >= 0.0) & (t <= max_distance)
+    margin = 1e-12 if precise else 0.0
+    hit = (
+        ~parallel
+        & (u >= -margin)
+        & (v >= -margin)
+        & (u + v <= 1.0 + margin)
+        & (t >= 0.0)
+        & (t <= max_distance)
+    )
     if not np.any(hit):
         return out_t, out_i
     return _reduce_extreme(n, pairs[hit], tri[hit], t[hit].astype(np.float32), want_max=False)

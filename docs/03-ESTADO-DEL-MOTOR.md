@@ -680,7 +680,13 @@ una posible oclusión. Entre 2.592 parejas de posturas se detectaron los
 42 cruces con extremos despejados. El recorrido automático de 585 pasos
 conservó todas las parejas aptas. En 30 pasos de los giros la cámara
 física ya estaba detrás de la pared al alcanzar su distancia mínima.
-La [guía de PC](fase27-bloque107-pc.md) permite repetir la prueba.
+
+El [bloque 108](fase27-informe.md#bloque-108) resuelve esos 30 casos.
+El valle usa `FollowCamera(min_distance=None)` y conserva un margen de
+contacto de hasta 0,15 m. La vista se inclina al acercarse a menos de
+1,10 m del foco. El centro de la cabeza quedó en pantalla en los 42
+pasos con el brazo por debajo de 0,8 m y en 24 de los 32 pasos de
+transición. La [guía de PC](fase27-bloque108-pc.md) permite repetir la prueba.
 
 ### Plataforma y contenido
 

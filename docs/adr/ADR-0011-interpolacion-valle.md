@@ -63,3 +63,33 @@ estática de seguimiento. Se mantiene el mínimo del brazo físico. Un
 extremo ya obstruido puede seguir tapado. La decisión tampoco garantiza
 la visibilidad del cuerpo completo, del plano cercano ni de geometría
 exclusivamente visual.
+
+## Enmienda del bloque 108 · Distancia y encuadre junto a una pared
+
+En el valle se permite `FollowCamera(min_distance=None)`. Se resta al
+primer impacto el menor de dos valores, el margen de contacto y la mitad
+de la distancia disponible. Reducir el mínimo a otra constante volvería
+a fallar ante una pared más próxima. El mínimo numérico conserva su
+comportamiento para los demás usuarios. Cuando el foco está en una cara,
+la longitud puede ser cero. La vista usa `forward` incluso en ese caso.
+La variante nueva con `TriangleGrid` solicita `raycast(precise=True)` para
+evitar omisiones sobre la arista compartida entre dos caras. El valle
+emplea la misma consulta escalar que antes.
+
+Se mantiene el movimiento del foco y la dirección física. El pintor
+recibe una dirección de dibujo que depende de la longitud instantánea.
+Con el rumbo y la inclinación del brazo fijos, la longitud de la mezcla
+es la mezcla de las longitudes. Por eso el [adaptador de vista](../../games/plataformas/valley_view.py)
+puede usar la misma fracción que los tres orígenes. A partir de 1,10 m
+se conserva la orientación normal. Al acercarse hasta 0,8 m la inclinación
+aumenta hasta 60° con peso cúbico de pendiente nula en ambos extremos.
+Un brazo más corto mantiene los 60°. La pausa, las marcas y el modo
+directo usan la longitud del último paso físico.
+
+La [enmienda del diseño](../design/fase27-bloque108-encuadre.md)
+responde a una pérdida de píxeles comprobada al acortar el brazo.
+Se conserva la protección del segmento foco–ojo en la malla estática.
+El campo de visión del pintor abarca otros rayos que pueden encontrar
+obstáculos. En los cortes puede cambiar la inclinación bruscamente y
+en parte de la transición el personaje aún puede salirse de pantalla.
+El [informe](../fase27-informe.md#bloque-108) cuantifica estos límites.

@@ -31,6 +31,9 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Corregido
 
+- La [cámara del valle](docs/fase27-bloque108-pc.md) puede acercarse a menos
+  de 0,8 m del foco para evitar paredes. El dibujo se inclina al acortarse
+  el brazo. El mínimo rígido se conserva por defecto en `FollowCamera`.
 - La [interpolación del valle](docs/fase27-bloque107-pc.md) comprueba el
   recorrido de la línea de visión y descarta la mezcla cuando podría
   atravesar una cara de la malla estática.

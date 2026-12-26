@@ -12,6 +12,8 @@ from games.plataformas import valle
 from games.plataformas.jugar_valle import DT, SesionValle
 from games.plataformas.valley_view import InterpolatedView
 
+from engine.camera import MIN_DISTANCE
+
 # Pasos hacia delante y pasos laterales en los que se cruza la pared derecha.
 TURNS = ((450, 40, 48), (454, 40, 48), (458, 41, 49), (460, 42, 50), (462, 42, 50))
 
@@ -32,6 +34,8 @@ def audit_turns(level):
     weights = np.linspace(0, 1, 1001)[:, None]
     for side in (-1, 1):
         crossings = missed_quarters = inherited = blocked_current = rejected = 0
+        short = 0
+        minimum = float("inf")
         for forward in range(422, 469, 2):
             session = SesionValle(level, manual=True, interpolate=True)
             for _ in range(forward):
@@ -41,6 +45,8 @@ def audit_turns(level):
             previous = np.array([camera.target, camera.eye], dtype=float)
             for _ in range(54):
                 session.avanzar(DT, side, 0)
+                short += camera.distance < MIN_DISTANCE
+                minimum = min(minimum, camera.distance)
                 current = np.array([camera.target, camera.eye], dtype=float)
                 hits = wall_hits(previous, current, weights, side)
                 if hits[0] or hits[-1]:
@@ -57,8 +63,11 @@ def audit_turns(level):
         print(
             f"Lado {side} · 1296 parejas, {rejected} cortes, {crossings} cruces nuevos, "
             f"{missed_quarters} ausentes en cuartos, {inherited} con extremo bloqueado, "
-            f"{blocked_current} con el paso actual bloqueado"
+            f"{blocked_current} con el paso actual bloqueado, "
+            f"{short} brazos bajo {MIN_DISTANCE} m, mínimo {minimum:.6f} m"
         )
+        if inherited or blocked_current:
+            raise RuntimeError(f"la cámara física atraviesa la pared en el lado {side}")
 
 
 def measure_pair(level, round_index, sample):

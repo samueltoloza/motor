@@ -233,10 +233,151 @@ Se revisaron los nombres añadidos frente a `c89afcb` en los seis
 archivos Python del bloque. Las clases, funciones y variables nuevas
 están en inglés. Se conservaron los nombres de las interfaces existentes.
 
+## Bloque 108
+
+**Distancia de cámara y encuadre de cerca, 26 de diciembre de 2026.**
+Sobre `936b0d1`. [Diseño](design/fase27-bloque108-v1.md) ·
+[Panel](design/fase27-bloque108-panel.md) ·
+[Enmienda de encuadre](design/fase27-bloque108-encuadre.md) ·
+[Decisión](adr/ADR-0011-interpolacion-valle.md) ·
+[Revisión](fase27-revision.md#bloque-108) ·
+[Pruebas en PC](fase27-bloque108-pc.md).
+
+### I9 · Cámara física frente a la pared
+
+El valle pide `FollowCamera(distance=5.0, min_distance=None)` en los dos
+modos de dibujo. El ojo se retira del impacto 0,15 m o la mitad del
+espacio disponible, lo que sea menor. Al desaparecer la pared se recupera
+el brazo nominal. La amortiguación del foco se mantiene. El valor
+predeterminado del motor sigue siendo un mínimo rígido de 0,8 m.
+
+Se repitieron los 48 giros originales. En cada lado se empieza tras
+422 a 468 pasos al frente, de dos en dos, y se dan 54 pasos laterales.
+Se comprobó el primer impacto y el segmento contra la malla completa en
+doble precisión. Las dos sesiones conservaron el mismo estado físico.
+La [auditoría del plano](../benchmarks/phase27_occlusion.py) comprobó
+los extremos y 999 fracciones interiores por pareja.
+
+| Lado | Pares | Paso actual obstruido antes / ahora | Cortes antes / ahora | Brazo < 2,5 m | Brazo < 0,8 m | Mínimo |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Izquierdo | 1.296 | 0 / 0 | 22 / 22 | 94 | 4 | 0,668240 m |
+| Derecho | 1.296 | 30 / 0 | 53 / 27 | 109 | 38 | 0,341483 m |
+
+Se resolvieron los **30 cruces físicos**. En doce pasos adicionales se
+acortó el brazo para respetar el margen. De las 33 parejas que tenían
+algún extremo obstruido, 26 admiten ahora la mezcla y siete siguen
+necesitando el corte entre pasos. Junto con las 42 del bloque anterior
+suman 49. Probar solo los cuartos habría omitido nueve. Ninguna de las
+2.543 parejas aceptadas presentó obstrucción en el oráculo de toda la
+malla al 25 %, 50 % o 75 %. Se conservan los siete hitos en 585 pasos.
+
+### I10 · Casos de contacto y compatibilidad
+
+El [seguimiento](../src/engine/camera/follow.py) aplica la misma regla a
+los dos colisionadores y conserva la orientación aunque una cara pase
+por el foco. La [consulta por lotes](../src/engine/collision/queries.py)
+permite calcular el impacto en doble con `precise=True`. La opción
+evita perder la diagonal que comparten dos caras. El valle usa de
+forma habitual el colisionador escalar.
+
+Se compararon 18.000 resultados de la consulta predeterminada y 3.750
+actualizaciones de cámara con mínimos numéricos frente a `936b0d1`.
+Se conservaron los resultados exactos. Las [pruebas del bloque](../tests/test_block108.py)
+cubren también los márgenes configurables, la recuperación en espacio
+libre, el contacto nulo, los contadores y la repetición desde una marca.
+Un paso con tres dibujos usó un solo rayo.
+
+### I13 · Qué se ve cuando se acorta el brazo
+
+En el paso 490 del giro 442 + 48 derecha, acortar el brazo sin inclinar
+la vista dejó al personaje fuera del dibujo. Para medirlo se compararon
+capturas de 1.280 × 720 con el personaje en su sitio y desplazado fuera
+de la escena. Se contaron píxeles que cambiaban en algún canal. En el
+servidor D3D12 por CPU se obtuvieron 5.220 con el mínimo anterior,
+cero al acortar solamente y **132.007 con el ajuste de inclinación**.
+Cada captura tuvo 16 llamadas de dibujo. La imagen final coincidió con
+la referencia independiente a 60°.
+
+El [adaptador de dibujo](../games/plataformas/valley_view.py) usa la
+longitud del brazo en el instante presentado. Comienza a inclinar por
+debajo de 1,10 m y llega a 60° al alcanzar 0,8 m. El ojo, el foco y la
+dirección de seguimiento quedan intactos. Las 42 posturas físicas por
+debajo de 0,8 m y las 4.203 lecturas de ese intervalo mantuvieron el
+centro de la cabeza dentro de pantalla. La proyección del centro no
+garantiza que se vea todo el cuerpo.
+
+En la transición de 0,8 a 1,10 m el centro quedó fuera de pantalla en
+**8 de 32 posturas** y en 859 de 3.442 lecturas. La vista sin inclinación
+también lo dejaba fuera en esas lecturas. La variación angular máxima
+sin corte fue 10,80° por paso y al cortar llegó a 41,67°.
+
+### I11 · Coste en CPU
+
+Windows x64, CPython 3.14.5 con GIL, cámara nativa disponible y temperatura
+sin controlar. Se midió sin ventana. El [banco de seguimiento](../benchmarks/phase27_arm.py)
+conserva las posiciones y los estados iniciales del recorrido y de seis
+giros. Cada ronda repite 585 actualizaciones de ruta y 324 de giro por
+variante. A emplea el mínimo rígido y B la regla nueva. Se alternó AB/BA
+por muestra y se invirtió el orden inicial por ronda. Se excluyeron la
+preparación de datos y la simulación común. Cada serie tiene una ronda
+de calentamiento y cinco medidas. Los tiempos son medianas de las
+rondas en ms. Las diferencias y cocientes se calculan por pareja.
+
+| Serie y tramo | p50 A / B | p99 A / B | Mediana B−A | B/A en las cinco rondas |
+| --- | ---: | ---: | ---: | --- |
+| 1 · Ruta | 0,04400 / 0,04400 | 0,12978 / 0,14899 | 0,00000 | 1,0018 · 1 · 1 · 1 · 0,9977 |
+| 1 · Giros | 0,07850 / 0,07965 | 0,20111 / 0,21982 | 0,00000 | 1,0021 · 1 · 1 · 1 · 0,9962 |
+| 2 · Ruta | 0,04830 / 0,04820 | 0,12751 / 0,11692 | 0,00000 | 0,9980 · 0,9982 · 1,0016 · 1 · 1 |
+| 2 · Giros | 0,08415 / 0,08375 | 0,20660 / 0,20511 | 0,00010 | 1,0012 · 1,0019 · 1,0007 · 1,0012 · 0,9971 |
+| Final · Ruta | 0,04710 / 0,04710 | 0,12157 / 0,12113 | 0,00000 | 1 · 1 · 1 · 1 · 1,0021 |
+| Final · Giros | 0,08295 / 0,08375 | 0,20195 / 0,19945 | 0,00000 | 1 · 1 · 0,9987 · 1 · 1,0019 |
+
+Se repitió la primera serie por la dispersión del suelo. Los cocientes
+p90/p10 fueron 1,553 · 1,103 · 1,051 · 1,121 · 2,019 en la primera,
+1,080 · 1,066 · 1,099 · 1,064 · 1,064 en la segunda y
+1,822 · 1,166 · 1,069 · 1,088 · 1,059 en la final tras la revisión.
+La mediana del incremento quedó por debajo de 0,01 ms. El perfil aparte
+registró 1.818 actualizaciones en 0,191 s, con 1.818 rayos en 0,110 s
+incluidos. No se modificó código nativo.
+
+En una medición adicional se proyectaron las tres matrices de los 909
+pasos con y sin el adaptador de encuadre. El incremento mediano fue
+**0,0006 ms por dibujo** en ruta y giros. El p50 pasó de 0,0072 a
+0,0078 ms en ambos. Los p99 fueron 0,01831 / 0,01783 en la ruta y
+0,01648 / 0,01980 en giros. B/A de ruta fue 1,08333 · 1,08219 · 1,08333 ·
+1,08333 · 1,08333 y de giros 1,08929 · 1,09010 · 1,08929 · 1,08929 ·
+1,08929. Dispersión del suelo entre 1,022 y 1,400. El perfil acumuló
+0,001 s en las 909 preparaciones del encuadre.
+
+Se repitieron los dos bancos anteriores con calentamiento y cinco rondas.
+En el del bloque 107 el coste del barrido fue 0,02805 ms por pareja en
+ruta y 0,03415 ms en giros. Los cocientes fueron 2,3341 · 2,3173 · 2,3430 ·
+2,3237 · 2,3205 y 2,4822 · 2,5035 · 2,4818 · 2,4844 · 2,4953. El suelo
+varió entre 1,051 y 1,646. El del bloque 106, incluida la simulación,
+midió 0,01640 ms adicionales por ciclo al interpolar, p99 de 0,70301 /
+0,92629 ms y cocientes 1,9460 · 1,9395 · 1,9494 · 1,9389 · 1,9544.
+El suelo varió entre 1,038 y 1,474. Se conservaron las 84 repeticiones
+directas y cero interpoladas a 144 Hz. Estos tiempos no miden la GPU.
+
+### I12 · Integración local del bloque 108
+
+Las pruebas seleccionadas sin GPU dieron 276 aciertos y cuatro casos de
+ventana reservados para la ejecución completa. En el servidor,
+`.\scripts\check.ps1 -Hardware` terminó con código 0. Pasaron Ruff,
+el formato de 363 archivos, el arranque del ECS y **2.543 pruebas en
+1.388,49 s**, incluidas las 21 nuevas. Hubo una omisión y tres fallos
+esperados. La comprobación opcional sin GIL sigue pendiente por falta
+del intérprete de `.venv-t`.
+
+Se revisaron los identificadores añadidos en los siete archivos Python
+frente a `936b0d1`. Las clases, funciones y variables nuevas se nombran
+en inglés en el motor, el juego, los bancos y las pruebas.
+
 ## Alcance pendiente
 
 El dibujo interpolado queda un paso por detrás del tiempo de juego.
 Equivale a 16,67 ms de pared a velocidad normal y 66,67 ms en cámara
-lenta. Queda pendiente revisar el mínimo del brazo físico y evaluar
-el control y el rendimiento con GPU y mando físicos.
+lenta. Queda revisar el encuadre al salir de las esquinas y los cambios
+de inclinación en los cortes, además de medir el control y el rendimiento
+con GPU y mando físicos.
 La entrega se conserva en local hasta nueva indicación.

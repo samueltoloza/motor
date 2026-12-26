@@ -31,6 +31,7 @@ from engine.collision import (
 from engine.core import FIXED_DT, GameClock
 from engine.geometry import Solid
 from games.plataformas import valle
+from games.plataformas.valley_view import CloseView, InterpolatedView
 
 DT = FIXED_DT
 CAMARA_LENTA = 0.25
@@ -67,7 +68,7 @@ class Partida:
         self.mundo.add(self.movil, balsa.source, rigid(None, self.origen))
         self.pos = (0.0, BODY_HEIGHT / 2, 21.0)
         self.vel = (0.0, 0.0, 0.0)
-        self.camara = FollowCamera(distance=5.0)
+        self.camara = FollowCamera(distance=5.0, min_distance=None)
         self.camara.reset(self.pos)
         self.pasos = self.hitos = 0
         self.metros = self.transporte = 0.0
@@ -195,11 +196,8 @@ class SesionValle:
         self.nivel = nivel
         self.manual = manual
         self.reloj = GameClock()
-        self.view = None
-        if interpolate:
-            from games.plataformas.valley_view import InterpolatedView
-
-            self.view = InterpolatedView()
+        self._framing = CloseView(INCLINACION)
+        self.view = InterpolatedView() if interpolate else None
         self.reiniciar()
 
     def reset_view_history(self):
@@ -214,10 +212,10 @@ class SesionValle:
         if view is not None and view.ready:
             if not self.reloj.paused:
                 view.prepare(state, self.reloj.interpolation_fraction)
-                return draw(view, view.positions)
+                return draw(self._framing.prepare(view), view.positions)
             # El anfitrión también puede pausar el reloj fuera del controlador.
             view.clear()
-        return draw(state.camara, (state.mundo.source_origin(1), state.pos))
+        return draw(self._framing.prepare(state.camara), (state.mundo.source_origin(1), state.pos))
 
     def reiniciar(self, *, conservar_marca=False):
         self.reset_view_history()

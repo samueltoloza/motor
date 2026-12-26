@@ -62,8 +62,8 @@ DEFAULT_FOCUS_HEIGHT = 1.6
 #: ~0,3 s el jugador siente que arrastra la vista.
 DEFAULT_TAU = 0.12
 
-#: Lo más cerca que el brazo puede quedarse del objetivo. Sin cota, una pared
-#: pegada al cuerpo mete la cámara dentro de él.
+#: Mínimo rígido por defecto. Evita acercar el ojo al cuerpo, pero puede
+#: dejarlo detrás de una pared que esté aún más cerca del foco.
 MIN_DISTANCE = 0.8
 
 #: Cuánto se retira el ojo del punto de impacto. Sin margen, el ojo queda
@@ -82,6 +82,12 @@ class FollowCamera:
     posición del ojo: suavizar el ojo directamente acopla la amortiguación al
     acortado, y entonces una pared que aparece un frame deja la cámara volviendo
     despacio desde donde la empujó.
+
+    Un `min_distance` numérico tiene prioridad sobre la pared. Con
+    `min_distance=None` manda el primer impacto. El ojo se retira del impacto
+    hasta `skin`, con un tope de la mitad del espacio disponible. Si la cara
+    pasa por el foco, el brazo puede medir cero. Usar `forward` para la vista
+    incluso cuando el ojo coincide con el foco.
     """
 
     __slots__ = (
@@ -109,10 +115,15 @@ class FollowCamera:
         distance: float = DEFAULT_DISTANCE,
         focus_height: float = DEFAULT_FOCUS_HEIGHT,
         tau: float = DEFAULT_TAU,
-        min_distance: float = MIN_DISTANCE,
+        min_distance: float | None = MIN_DISTANCE,
         skin: float = CONTACT_SKIN,
     ) -> None:
-        if not (distance > min_distance > 0.0):
+        if min_distance is None:
+            if not 0.0 < distance < math.inf:
+                raise ValueError("distance debe ser positiva y finita sin mínimo rígido")
+            if not 0.0 < skin < math.inf:
+                raise ValueError("skin debe ser positivo y finito sin mínimo rígido")
+        elif not (distance > min_distance > 0.0):
             raise ValueError(
                 f"distance={distance} y min_distance={min_distance}: el brazo tiene que "
                 "poder acortarse y su cota tiene que ser positiva, o una pared pegada al "
@@ -122,7 +133,7 @@ class FollowCamera:
         self._angles = None
         self._focus_height = float(focus_height)
         self._tau = float(tau)
-        self._min_distance = float(min_distance)
+        self._min_distance = None if min_distance is None else float(min_distance)
         self._skin = float(skin)
         self._focus: np.ndarray | None = None
         self._shortened = float(distance)
@@ -237,20 +248,25 @@ class FollowCamera:
             self._angles = (yaw, pitch)
         offset = self._offset
 
-        length = self._distance
+        hit = math.inf
         if isinstance(grid, ScalarCollider):
             hit = grid.ray_distance(self._focus, offset, self._distance)
-            if math.isfinite(hit):
-                length = max(self._min_distance, hit - self._skin)
         elif grid is not None:
             t, _ = raycast(
                 grid,
-                self._focus[None, :].astype(np.float32),
-                offset[None, :].astype(np.float32),
+                self._focus[None, :],
+                offset[None, :],
                 self._distance,
+                precise=self._min_distance is None,
             )
-            if np.isfinite(t[0]):
-                length = max(self._min_distance, float(t[0]) - self._skin)
+            hit = float(t[0])
+
+        length = self._distance
+        if math.isfinite(hit):
+            if self._min_distance is None:
+                length = hit - min(self._skin, hit * 0.5)
+            else:
+                length = max(self._min_distance, hit - self._skin)
 
         self._shortened = length
         self._frames += 1

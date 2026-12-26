@@ -139,3 +139,96 @@ la importación del juego y de sus pruebas. La comprobación de la frontera
 pasó sin modificar su regla. En la repetición de `TestSeparacionMotorJuego`
 y del bloque 107 pasaron 34 casos. La prueba de ventana se ejecuta con
 `-Hardware` en la validación completa.
+
+## Bloque 108
+
+### Reproducción de la pared
+
+Los seis controles de giro de [I9](../tests/test_block108.py) fallaron
+antes del cambio. Al repetirlos tras acortar el brazo se corrigió un
+error de transcripción de la referencia. El registro de `936b0d1`
+da ocho cruces en el giro 444 a la derecha (pasos laterales 40–47) y
+otros ocho en el 446 (39–46). Los giros 442 y 448 dan siete cada uno.
+Las maniobras 450 derecha y 444 izquierda comprueban margen de contacto
+sin oclusión previa.
+
+En 2.592 parejas se compararon la partida directa y la interpolada.
+El primer impacto por fuerza bruta sobre todos los triángulos dio un
+error máximo de longitud de 4,45 × 10⁻¹⁵ m. La lectura de cada corte
+entregó el ojo, la balsa y el personaje del último paso. Se contrastaron
+los otros 2.543 pares en tres fracciones contra toda la malla. El plano
+de la pared se verificó además a intervalos de 0,001. Cero omisiones.
+
+Un revisor cambió los arranques a los 25 pasos impares de 421 a 469 en
+ambas direcciones. La repetición independiente conservó el mismo recuento
+y añadió un contraste del punto medio con toda la malla.
+
+| Lado | Pares | Cruces físicos antes / después | Cortes | Brazos < 0,8 m | Mínimo |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Izquierdo | 1.350 | 2 / 0 | 26 | 7 | 0,586835 m |
+| Derecho | 1.350 | 25 / 0 | 24 | 32 | 0,336714 m |
+
+El mínimo de los giros originales corresponde solo a esa muestra.
+Los 50 cortes adicionales coincidieron con el oráculo del plano.
+El control con 24, 30, 60, 72, 90, 120, 144, 165 y 240 Hz sintéticos
+y velocidades normal y de un cuarto ejerció marcas, retornos y descartes.
+En 2.192 posturas de la primera revisión, 889 mezcladas, no hubo cambios
+de simulación entre modos, matrices no finitas ni cruces de S8.
+
+### Rayo sobre la diagonal
+
+La revisión de la primera implementación encontró una omisión anterior
+al bloque en la consulta vectorizada. En el caso de la prueba
+`test_i10_ray_on_shared_edge` el colisionador escalar devolvía un brazo
+de 0,093608353 m y la rejilla lo dejaba en 5 m. El primer impacto se
+perdía por dos redondeos de signo contrario en una diagonal. La rejilla
+con la opción de precisión dio 0,093608350 m. Un rayo a 10⁻⁵ m por fuera
+del borde siguió libre.
+
+- El revisor obtuvo 240 omisiones entre 4.000 rayos dirigidos a la
+  diagonal de dos cuadrados a 0,15 y 0,49 m. La repetición con otras
+  direcciones y semilla 108 obtuvo 189 y 101. Ambas series dieron cero
+  omisiones con el cálculo en doble. La diferencia máxima con el escalar
+  en la repetición fue 2,98 × 10⁻⁸ m.
+- Se probaron 400 triángulos oblicuos, con las dos orientaciones, ambos
+  caminos y márgenes variables. Ninguno de los 1.600 casos cruzó la
+  cara. El error máximo del ojo en la rejilla fue 7,72 × 10⁻⁸ m.
+- En la malla real se probaron tres series de 3.000 rayos de 5 m con
+  semillas 108, 109 y 110. El contraste independiente de otras 9.000
+  consultas con el escalar también coincidió. Para la ruta de serie se
+  compararon distancia, índice y número de candidatos en las entradas
+  de precisión simple y doble. Los 18.000 resultados fueron idénticos
+  a `936b0d1`. Se compararon además 3.750 actualizaciones con cinco
+  mínimos y cinco márgenes, con las dos consultas y sin geometría.
+
+### Controles negativos y encuadre
+
+Forzar el mínimo de 0,8 m hizo fallar las pruebas de los giros y el
+[banco](../benchmarks/phase27_arm.py), que observó cero brazos cortos
+en lugar de 42. Aplicar siempre 0,15 m de margen sí pasaba los primeros
+controles. Se añadió la pareja de impactos a 0,4 y 2,75 m con margen de
+0,25 m. Debe dar longitudes de 0,2 y 2,5 m, con un solo paso cercano.
+
+La primera versión despejó el segmento, pero al contrastar las capturas
+con el jugador y sin él **perdió píxeles del personaje en 20 de las
+30 posturas** antes obstruidas. Ni el plano de la pared ni los vértices
+proyectados bastaban para deducir qué se dibujaba. La repetición del paso
+490 en ventana tras la [enmienda](design/fase27-bloque108-encuadre.md)
+dio 132.007 píxeles del personaje. En el paso 200 de la ruta libre el
+control dio 10.544. El contraste en ventana de la inclinación final se
+hizo en el caso más corto del conjunto inicial. Para la batería completa
+se verificó el centro de la cabeza por proyección.
+
+Con la inclinación de cerca se comprobaron 100 pesos por pareja, del 0
+al 99 %. En cada corte se usó el paso actual. Repetir el dibujo no
+mutó la partida. En las 7.645 lecturas de menos de 1,10 m, el centro
+entró en pantalla en 6.786. Quedó fuera en 859 lecturas de los giros
+izquierdos 446, 448, 450 y 452. El control con la dirección original lo
+dejaba fuera en las 7.645. No hubo pérdidas nuevas. Por debajo de 0,8 m
+el recuento de centros fuera fue cero. Se midieron 13 cambios de más
+de 30° en los 2.592 intervalos, todos en cortes de la mezcla.
+
+Una transición lineal también pasaba los controles de extremos y centro.
+Se incorporaron los cuartos de la curva. A 0,875 m el peso debe ser
+27/32 y a 1,025 m debe ser 5/32. La prueba contrasta la dirección en
+ambos sentidos y conserva la cámara física original.
