@@ -882,6 +882,22 @@ pendientes la evaluación humana con GPU y mando y la publicación.
 [Revisión](fase27-revision.md) · [Informe](fase27-informe.md) ·
 [Prueba en PC](fase27-pc.md).
 
+## Fase 28 — Ventana adaptable del Valle del Arco · cierre local
+
+El jugador puede elegir el tamaño inicial, cambiarlo durante una partida
+y recuperar el encuadre al restaurar la ventana. La profundidad y las
+tres matrices siguen los píxeles físicos sin modificar el paso de juego.
+Se corrigieron las lecturas del borde derecho de texturas y superficie
+y se añadió el registro de tamaños a los informes de cadencia.
+
+Los 98 giros se comprueban en seis formatos, junto con los siete hitos
+en 585 pasos y el regreso al tamaño inicial con la misma imagen. Quedan
+pendientes la experiencia con GPU y mando físicos y la publicación.
+
+[Diseño](design/fase28-v1.md) · [Panel](design/fase28-panel.md) ·
+[ADR-0012](adr/ADR-0012-ventana-valle.md) · [Revisión](fase28-revision.md) ·
+[Informe](fase28-informe.md) · [Prueba en PC](fase28-pc.md).
+
 ## Registro histórico de pendientes al terminar la fase 22
 
 Tres bloques: lo que deja la Fase 21, lo que dejó la Fase 20 —con **tres entradas

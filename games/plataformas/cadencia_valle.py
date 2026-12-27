@@ -69,12 +69,23 @@ class InformeCadencia:
         self.referencia_ns = self.ultimo_ns = self.ultimo_paso_dibujado = None
         self.paso_previo = 0
         self.escala_esperada = None
+        self.first_size = self.last_size = None
+        self.size_changes = 0
         self.fallo = False
 
     def registrar(self, sesion, pintor, pasos, escala_previa, sustituida, oculta=False):
         nuevos = pintor.frames_dibujados - self.dibujos
         fin = self.reloj_ns() if nuevos == 1 else None
         if nuevos == 1:
+            # Solo cuentan las dimensiones de imágenes terminadas. Un
+            # tamaño transitorio durante el sondeo puede no llegar a verse.
+            surface = getattr(pintor, "surface", None)
+            if surface is not None and surface.size != self.last_size:
+                if self.first_size is None:
+                    self.first_size = surface.size
+                else:
+                    self.size_changes += 1
+                self.last_size = surface.size
             try:
                 fin = operator.index(fin)
             except TypeError:
@@ -181,6 +192,10 @@ class InformeCadencia:
             "resultado": "fallo" if self.fallo else "medido" if hay_intervalos else "sin_datos",
             "salida": salida,
             "modo": "manual" if sesion.manual else "automatico",
+            "interpolado": sesion.view is not None,
+            "tamano_inicial_px": self.first_size,
+            "tamano_final_px": self.last_size,
+            "cambios_de_tamano": self.size_changes,
             "adaptador": adaptador.name,
             "tipo": adaptador.adapter_type,
             "backend": adaptador.backend,

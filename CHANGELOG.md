@@ -11,6 +11,11 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Añadido
 
+- [Ventana adaptable del valle](docs/fase28-informe.md). La opción
+  `--resolucion ANCHOxALTO` elige el tamaño inicial. La vista se amplía
+  en el eje disponible al cambiar de formato. La cadencia registra los
+  tamaños inicial y final y el número de cambios entre imágenes.
+
 - [Interpolación del valle](docs/fase27-informe.md) con `--interpolar` en
   la partida manual y el recorrido con ventana. El reloj expone la fracción
   de paso para el dibujo y la simulación sigue avanzando a 60 Hz.
@@ -30,6 +35,11 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 - `LICENSE` (MIT) y `py.typed` (PEP 561).
 
 ### Corregido
+
+- La RHI lee el rectángulo exacto incluso en el borde derecho de
+  texturas y superficies de ancho impar. Valida la región, evita
+  reconfigurar la superficie durante un dibujo y cuenta los bytes
+  devueltos por las capturas.
 
 - El [encuadre del valle](docs/fase27-pc.md) anticipa las paredes y
   protege la silueta de la cabeza en giros y saltos. Las marcas conservan

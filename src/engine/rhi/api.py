@@ -362,6 +362,8 @@ class Frame(ABC):
         """Pide la imagen final del frame (subsistema 29). RGBA, sRGB, `bytes`.
 
         El resultado aparece en `backbuffer_pixels` **después** de `finish()`.
+        Cero en ancho o alto pide el eje completo. Las coordenadas y
+        dimensiones deben ser enteras y no negativas.
         Se pide antes y se lee después porque la copia solo es válida entre el
         submit y el present: antes devuelve ceros en silencio y después
         **panica en Rust y mata el intérprete**. Que la ventana la elija la RHI
@@ -526,9 +528,9 @@ class GraphicsContext(ABC):
         una región de 1×1. Leer 3,7 MB para averiguar un identificador de 4 B es
         el patrón que hace inviable el picking dentro del frame loop.
 
-        **La anchura se redondea hacia arriba a múltiplo de 64 px** en formatos
-        de 4 B/píxel: `copy_texture_to_buffer` exige `bytes_per_row` múltiplo de
-        256, y sin el redondeo solo 64 de 4.096 anchuras son válidas (1,5625 %).
+        El resultado contiene filas compactas en el formato original,
+        incluso en el borde derecho. El transporte alinea internamente
+        las filas sin alterar el origen ni la anchura solicitada.
         """
 
     @abstractmethod
@@ -544,7 +546,7 @@ class GraphicsContext(ABC):
 
     @abstractmethod
     def resize(self, width: int, height: int) -> None:
-        """Notifica un cambio de tamaño del framebuffer."""
+        """Notifica el tamaño físico entre frames. Un eje a cero suspende el dibujo."""
 
     @abstractmethod
     def render_clear(self, color: ClearColor) -> None:

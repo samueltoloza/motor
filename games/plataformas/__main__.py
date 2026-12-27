@@ -260,14 +260,16 @@ class _Pintor:
     vista de `follow_view_proj`, que es el 73.
     """
 
-    def __init__(self, malla, gltf: dict, binario, materiales, *, extras=(), vsync=True) -> None:
+    def __init__(
+        self, malla, gltf: dict, binario, materiales, *, extras=(), vsync=True, size=None
+    ) -> None:
         # Si falla la creación de una tubería, la ventana y las piezas ya
         # abiertas deben liberarse aunque el juego nunca reciba el pintor.
         with ExitStack() as recursos:
-            self.montar(recursos, malla, gltf, binario, materiales, extras, vsync)
+            self.montar(recursos, malla, gltf, binario, materiales, extras, vsync, size)
             self._recursos = recursos.pop_all()
 
-    def montar(self, recursos, malla, gltf, binario, materiales, extras, vsync):
+    def montar(self, recursos, malla, gltf, binario, materiales, extras, vsync, size=None):
         #: La malla que le dieron. Se guarda para que `R5` pueda comprobar que
         #: es **el mismo objeto** que usa la colision, y no una copia igual.
         self.malla = malla
@@ -279,14 +281,16 @@ class _Pintor:
             load_gltf_textures,
             register_gltf_materials,
         )
-        from engine.rhi import TextureFormat, TextureUsage, create_graphics_context
+        from engine.rhi import create_graphics_context
+        from games.plataformas.viewport import DEFAULT_SIZE, LevelSurface
 
+        width, height = DEFAULT_SIZE if size is None else size
         self.ventana = Window(
             WindowConfig(
                 title="Motor - Valle del Arco" if extras else "Motor - plataformas",
-                width=1280,
-                height=720,
-                resizable=not extras,
+                width=width,
+                height=height,
+                resizable=True,
                 vsync=vsync,
             )
         )
@@ -313,15 +317,9 @@ class _Pintor:
             pieza.build(None, RenderDestination.of_color(self.gfx.surface_format))
             self.moviles.append(pieza)
         self.captura = None
-        ancho, alto = self.ventana.framebuffer_size
-        self._depth = self.gfx.create_texture(
-            width=ancho,
-            height=alto,
-            format=TextureFormat.DEPTH32_FLOAT,
-            usage=TextureUsage.RENDER_TARGET,
-            label="slice-depth",
-        )
-        self._tam = (ancho, alto)
+        self.surface = LevelSurface(self.gfx, adaptive=bool(extras))
+        recursos.callback(self.surface.close)
+        self.surface.sync(self.ventana.framebuffer_size)
         self.frames_dibujados = 0
         self.ultimo_frame = None
         self._traslacion = np.eye(4, dtype=np.float32)
@@ -336,17 +334,20 @@ class _Pintor:
         from engine.rhi import ColorAttachment, DepthAttachment
 
         self.ultimo_frame = None
+        self.captura = None
         if sondear:
             self.ventana.poll_events()
         if self.ventana.should_close:
             return False
-        ancho, alto = self._tam
+        if not self.surface.sync(self.ventana.framebuffer_size):
+            return True
         fill_follow_view_proj_batch(
             camara,
-            ancho / alto,
+            self.surface.aspect,
             self._vp_base_view,
             posiciones,
             self._vp_moviles_views,
+            fov_y=self.surface.fov_y,
         )
         self.feature.set_camera(self._vp_base)
         for pieza, vp_movil in zip(self.moviles, self._vp_moviles, strict=True):
@@ -370,7 +371,7 @@ class _Pintor:
                 # swapchain y `finish()` no presenta.
                 ColorAttachment(target=frame.backbuffer, clear_value=(0.05, 0.07, 0.1, 1.0)),
             ),
-            depth=DepthAttachment(texture=self._depth),
+            depth=DepthAttachment(texture=self.surface.depth),
             label="slice-nivel",
         )
         self.feature.render(rp)
@@ -378,11 +379,12 @@ class _Pintor:
             pieza.render(rp)
         rp.end()
         if capturar:
-            frame.request_backbuffer_read(width=ancho, height=alto)
+            width, height = self.surface.size
+            frame.request_backbuffer_read(width=width, height=height)
         self.ultimo_frame = frame.finish()
         if capturar:
             self.captura = np.frombuffer(frame.backbuffer_pixels, dtype=np.uint8).reshape(
-                alto, ancho, 4
+                height, width, 4
             )
         self.frames_dibujados += 1
         return True

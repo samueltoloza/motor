@@ -7,6 +7,7 @@ C marca la postura actual y Z vuelve a ella. En mando se usan LB y RB.
 --manual --informe comprueba el regreso al juego tras cambiar de ventana.
 --cadencia mide los intervalos entre dibujos terminados en el juego.
 --interpolar suaviza el movimiento entre pasos en --ventana y --manual.
+--resolucion ANCHOxALTO elige el tamaño inicial de la ventana.
 --manual --mando habilita la palanca izquierda, la cruceta y los botones A, Start e Y.
 """
 
@@ -345,7 +346,7 @@ def recorrido(nivel, *, observar=None, limite=1200):
     return partida
 
 
-def pintor_valle(nivel, *, vsync=True):
+def pintor_valle(nivel, *, vsync=True, size=None):
     from games.plataformas.__main__ import _Pintor
 
     personaje = Solid.merge(
@@ -360,6 +361,7 @@ def pintor_valle(nivel, *, vsync=True):
         nivel.materials,
         extras=(nivel.movers[0].visual, personaje.to_mesh_asset()),
         vsync=vsync,
+        size=size,
     )
 
 
@@ -383,7 +385,7 @@ def titulo_valle(sesion, control, mando):
     return titulo
 
 
-def jugar(nivel, manual, *, informe=None, mando=None, cadencia=None, interpolate=False):
+def jugar(nivel, manual, *, informe=None, mando=None, cadencia=None, interpolate=False, size=None):
     from engine.platform import Input, Key
     from games.plataformas.control_valle import PRIORITARIAS, ControlManual
 
@@ -391,7 +393,7 @@ def jugar(nivel, manual, *, informe=None, mando=None, cadencia=None, interpolate
     control = ControlManual(sesion, mando=mando) if manual else None
     salida = "cierre"
     with ExitStack() as recursos:
-        pintor = pintor_valle(nivel)
+        pintor = pintor_valle(nivel) if size is None else pintor_valle(nivel, size=size)
         recursos.callback(pintor.cerrar)
         draw = partial(pintor.frame, sondear=False)
         if informe is not None or cadencia is not None:
@@ -485,6 +487,21 @@ def jugar(nivel, manual, *, informe=None, mando=None, cadencia=None, interpolate
     return sesion.partida
 
 
+def parse_resolution(value):
+    """Validar el tamaño de apertura antes de crear la ventana y el dispositivo."""
+    width, _, height = value.lower().partition("x")
+    if not (value.isascii() and width.isdecimal() and height.isdecimal()):
+        raise argparse.ArgumentTypeError("se espera ANCHOxALTO, por ejemplo 1366x768")
+    width, height = width.lstrip("0") or "0", height.lstrip("0") or "0"
+    if (
+        len(width) > 4
+        or len(height) > 4
+        or not (1 <= int(width) <= 8192 and 1 <= int(height) <= 8192)
+    ):
+        raise argparse.ArgumentTypeError("cada dimensión inicial debe estar entre 1 y 8192")
+    return int(width), int(height)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Valle del Arco",
@@ -493,6 +510,13 @@ def main():
     )
     parser.add_argument("--ventana", action="store_true")
     parser.add_argument("--manual", action="store_true")
+    parser.add_argument(
+        "--resolucion",
+        dest="size",
+        type=parse_resolution,
+        metavar="ANCHOxALTO",
+        help="tamaño inicial de la ventana (por defecto 1280x720)",
+    )
     parser.add_argument(
         "--mando", action="store_true", help="usar también el primer mando en modo manual"
     )
@@ -509,6 +533,8 @@ def main():
         help="suavizar el dibujo con un paso de retraso",
     )
     args = parser.parse_args()
+    if args.size is not None and not (args.ventana or args.manual):
+        parser.error("--resolucion requiere --ventana o --manual")
     if args.interpolate and not (args.ventana or args.manual):
         parser.error("--interpolar requiere --ventana o --manual")
     cadencia = None
@@ -542,6 +568,7 @@ def main():
             mando=mando,
             cadencia=cadencia,
             interpolate=args.interpolate,
+            size=args.size,
         )
         if args.ventana or args.manual
         else recorrido(nivel)

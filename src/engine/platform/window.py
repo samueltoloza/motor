@@ -5,6 +5,7 @@ ventana. Sin contexto OpenGL (``CLIENT_API = NO_API``): la presentación es
 asunto de la RHI, no de la ventana.
 """
 
+import operator
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,6 +16,19 @@ from engine.core.log import get_logger
 
 _log = get_logger("platform.window")
 _window_count = 0
+
+
+def _window_dimension(value: int) -> int:
+    """GLFW recibe enteros con signo de 32 bits."""
+    if isinstance(value, bool):
+        raise ValueError("las dimensiones de la ventana deben ser enteras")
+    try:
+        size = operator.index(value)
+    except TypeError as exc:
+        raise ValueError("las dimensiones de la ventana deben ser enteras") from exc
+    if not 1 <= size <= 0x7FFFFFFF:
+        raise ValueError("las dimensiones de la ventana deben ser positivas y caber en int32")
+    return size
 
 
 @dataclass(slots=True, frozen=True)
@@ -28,8 +42,8 @@ class WindowConfig:
     vsync: bool = True
 
     def __post_init__(self) -> None:
-        if self.width <= 0 or self.height <= 0:
-            raise ValueError("las dimensiones de la ventana deben ser positivas")
+        _window_dimension(self.width)
+        _window_dimension(self.height)
 
 
 class Window:
@@ -101,6 +115,12 @@ class Window:
     def set_title(self, title: str) -> None:
         """Actualiza el título en el hilo que gestiona la ventana."""
         glfw.set_window_title(self._handle, title)
+
+    def set_size(self, width: int, height: int) -> None:
+        """Pedir un tamaño de ventana. El callback informa los píxeles reales."""
+        if self._handle is None:
+            raise RuntimeError("la ventana ya está cerrada")
+        glfw.set_window_size(self._handle, _window_dimension(width), _window_dimension(height))
 
     def poll_events(self) -> None:
         """Bombea la cola de eventos del SO. Llamar una vez por frame."""

@@ -5,6 +5,7 @@ import math
 import numpy as np
 
 from engine.collision import SegmentSweep
+from games.plataformas.viewport import HALF_WIDTH as BASE_HALF_WIDTH
 
 HEAD_HEIGHT = 0.56
 HEAD_RADIUS = 0.34
@@ -18,7 +19,7 @@ CLOSE_PITCH = math.radians(62.0)
 PITCH_STEP = math.radians(4.0)
 THREE_STEP_LIMIT = math.radians(29.5)
 SIDE_RADIUS = HEAD_RADIUS + 0.02
-HALF_WIDTH = math.atan(math.tan(math.radians(30.0)) * 16 / 9)
+HALF_WIDTH = math.atan(BASE_HALF_WIDTH)
 SIDE_SIN = math.sin(HALF_WIDTH)
 SIDE_COS = math.cos(HALF_WIDTH)
 YAW_LIMIT = math.radians(20.0)

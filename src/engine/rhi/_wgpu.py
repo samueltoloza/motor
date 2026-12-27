@@ -8,6 +8,7 @@ una llamada nativa con argumentos pre-resueltos más un contador. Toda la
 validación y traducción de descriptores ocurre en la creación de recursos.
 """
 
+import operator
 import time
 from collections import deque
 
@@ -548,6 +549,32 @@ def _destino(target) -> tuple[WgpuTexture, TextureViewDesc]:
     return target, TextureViewDesc(mip_level_count=1, array_layer_count=1)
 
 
+def _pixel_index(value):
+    if isinstance(value, bool):
+        raise RhiValidationError("se esperan píxeles enteros")
+    try:
+        return operator.index(value)
+    except TypeError as exc:
+        raise RhiValidationError("se esperan píxeles enteros") from exc
+
+
+def _read_region(x, y, width, height, limit_x, limit_y, *, surface=False):
+    """Validar antes de cruzar la frontera nativa, sin truncar coordenadas."""
+    x, y = _pixel_index(x), _pixel_index(y)
+    width, height = _pixel_index(width), _pixel_index(height)
+    if surface:
+        width = width or limit_x
+        height = height or limit_y
+    if width < 1 or height < 1:
+        raise RhiValidationError(f"región vacía: {width}×{height}")
+    if x < 0 or y < 0 or x + width > limit_x or y + height > limit_y:
+        target = "la superficie" if surface else "la textura"
+        raise RhiValidationError(
+            f"región ({x}, {y}, {width}, {height}) fuera de {target} {limit_x}×{limit_y}"
+        )
+    return x, y, width, height
+
+
 class WgpuFrame(Frame):
     __slots__ = (
         "_acquire_wait",
@@ -619,17 +646,12 @@ class WgpuFrame(Frame):
         if self._backbuffer_request is not None:
             raise RhiValidationError("ya hay una lectura de backbuffer pedida en este frame")
         ancho, alto = self._ctx.surface_size
-        w = ancho if width <= 0 else int(width)
-        h = alto if height <= 0 else int(height)
-        if x < 0 or y < 0 or w < 1 or h < 1 or x + w > ancho or y + h > alto:
-            raise RhiValidationError(
-                f"región ({x}, {y}, {w}, {h}) fuera de la superficie {ancho}×{alto}"
-            )
+        region = _read_region(x, y, width, height, ancho, alto, surface=True)
         # Adquirir la vista aquí obliga a que el frame TENGA backbuffer: pedir
         # la imagen final de un frame que no dibuja a pantalla devolvería el
         # contenido anterior del swapchain, que es plausible y falso.
         self.backbuffer  # noqa: B018 — adquisición perezosa deliberada
-        self._backbuffer_request = (int(x), int(y), w, h)
+        self._backbuffer_request = region
 
     def _check_frame_open(self) -> None:
         if self._ctx._frame is not self:
@@ -1633,113 +1655,45 @@ class WgpuGraphicsContext(GraphicsContext):
     def read_texture_region(
         self, texture: WgpuTexture, *, x: int, y: int, width: int, height: int
     ) -> memoryview:
-        """Lee una región. La anchura se redondea ARRIBA a múltiplo de 64 px.
-
-        El redondeo no es una comodidad: `copy_texture_to_buffer` exige
-        `bytes_per_row` múltiplo de 256 y en 4 B/píxel eso son 64 píxeles. Sin
-        redondear, **64 de 4.096 anchuras son válidas (1,5625 %)** y fallan las
-        habituales —800, 1366, 1370, 1440—. El llamante recorta lo que sobra.
-        """
+        """Lee exactamente el rectángulo pedido, sin relleno entre filas."""
         self._check_open()
         if texture.format.is_depth or texture.format.is_block_compressed:
             raise RhiValidationError(
                 f"read_texture_region no soporta {texture.format.name} (ver read_texture)"
             )
-        if width < 1 or height < 1:
-            raise RhiValidationError(f"región vacía: {width}×{height}")
-        if x < 0 or y < 0 or x + width > texture.width or y + height > texture.height:
-            raise RhiValidationError(
-                f"región ({x}, {y}, {width}, {height}) fuera de {texture.width}×{texture.height}"
-            )
-        bpp = texture.format.bytes_per_block
-        aligned = max(256 // bpp, 1)
-        # Se lee un bloque ALINEADO que contenga la región pedida, y después se
-        # recorta. La primera versión devolvía el bloque alineado tal cual: al
-        # pedir la columna 1279 de una textura de 1280 el origen se desplazaba a
-        # 1216 y `leido[0]` era **el píxel de otra columna**, sin aviso. El
-        # llamante pide una región y recibe esa región; el redondeo es un
-        # detalle del transporte, no del contrato.
-        x0 = (x // aligned) * aligned
-        aligned_width = ((x + width - x0 + aligned - 1) // aligned) * aligned
-        if x0 + aligned_width > texture.width:
-            # Contra el borde derecho no cabe el bloque: se retrocede lo justo.
-            x0 = max(((texture.width - aligned_width) // aligned) * aligned, 0)
-            aligned_width = min(aligned_width, texture.width - x0)
-            if (aligned_width * bpp) % 256:
-                aligned_width = min(aligned, texture.width)
-                x0 = max(texture.width - aligned_width, 0)
+        if texture._usage is not None and not (texture._usage & TextureUsage.COPY_SRC):
+            raise RhiValidationError("read_texture_region exige TextureUsage.COPY_SRC")
+        region = _read_region(x, y, width, height, texture.width, texture.height)
+        return self._read_pixels(texture.native, region, texture.format.bytes_per_block)
+
+    def _read_pixels(
+        self, source, region: tuple[int, int, int, int], pixel_bytes: int
+    ) -> memoryview:
+        x, y, width, height = region
+        # GPUQueue.read_texture alinea la copia a 256 bytes internamente y
+        # entrega las filas compactas. Extender el rectángulo para alinear
+        # sus columnas descartaría píxeles en el borde derecho.
+        stride = width * pixel_bytes
         data = self._queue.read_texture(
-            {"texture": texture.native, "origin": (x0, y, 0)},
-            {"offset": 0, "bytes_per_row": aligned_width * bpp},
-            (aligned_width, height, 1),
+            {"texture": source, "origin": (x, y, 0)},
+            {"offset": 0, "bytes_per_row": stride},
+            (width, height, 1),
         )
-        # Igual que en `read_texture`: por aquí salen bytes hacia la CPU y C15
-        # los tiene que ver. Se cuenta lo LEIDO, no lo devuelto: el recorte de
-        # abajo tira parte, pero el trafico ya se pago.
-        self.readback_bytes += len(data)
-        dx = x - x0
-        if dx == 0 and aligned_width == width:
-            return memoryview(data)
-        # Recorte sin numpy: la RHI es L0 y no depende del lenguaje de datos.
-        row_bytes = aligned_width * bpp
-        raw = bytes(data)
-        trozos = [
-            raw[f * row_bytes + dx * bpp : f * row_bytes + (dx + width) * bpp]
-            for f in range(height)
-        ]
-        return memoryview(b"".join(trozos))
+        pixels = memoryview(data).cast("B")
+        self.readback_bytes += pixels.nbytes
+        if pixels.nbytes != stride * height:
+            raise RhiValidationError("la lectura de píxeles no coincide con la región solicitada")
+        return pixels
 
-    def _read_backbuffer(self, region: tuple[int, int, int, int]):
-        """Copia la superficie a CPU y la devuelve en RGBA. Solo desde `finish`.
-
-        Devuelve `bytes` de `h × w × 4` en **RGBA**, reordenados desde el BGRA
-        de la superficie. El reordenado lo hace la RHI y no el llamante porque
-        es el tercero de los tres modos de fallo del subsistema 29: un test que
-        compare el canal 0 contra el rojo esperado ve el azul, saca un número
-        plausible y concluye lo que no es.
-
-        La codificación sRGB **no** se deshace: la superficie es sRGB y quien
-        compare contra valores lineales tiene que decidir cómo convertir, que es
-        una decisión de la comparación y no del transporte.
-        """
-        x, y, w, h = region
-        bpp = 4
-        aligned = 256 // bpp  # 64 píxeles
-        x0 = (x // aligned) * aligned
-        aligned_width = ((x + w - x0 + aligned - 1) // aligned) * aligned
-        surf_w = self._size[0]
-        if x0 + aligned_width > surf_w:
-            x0 = max(((surf_w - aligned_width) // aligned) * aligned, 0)
-            aligned_width = min(aligned_width, surf_w - x0)
-            if (aligned_width * bpp) % 256:
-                aligned_width = min(aligned, surf_w)
-                x0 = max(surf_w - aligned_width, 0)
-        texture = self._canvas.get_current_texture()
-        raw = bytes(
-            self._queue.read_texture(
-                {"texture": texture, "origin": (x0, y, 0)},
-                {"offset": 0, "bytes_per_row": aligned_width * bpp},
-                (aligned_width, h, 1),
-            )
-        )
-        dx = x - x0
-        row_bytes = aligned_width * bpp
-        out = bytearray(w * h * bpp)
-        bgra = "bgra" in str(self._format).lower()
-        for f in range(h):
-            base = f * row_bytes + dx * bpp
-            dst = f * w * bpp
-            chunk = raw[base : base + w * bpp]
-            if bgra:
-                # BGRA → RGBA. El swizzle va aquí, en L0, para que ningún
-                # llamante pueda equivocarse de canal.
-                out[dst : dst + w * bpp] = bytes(
-                    chunk[i + 2] if i % 4 == 0 else chunk[i - 2] if i % 4 == 2 else chunk[i]
-                    for i in range(w * bpp)
-                )
-            else:
-                out[dst : dst + w * bpp] = chunk
-        return bytes(out)
+    def _read_backbuffer(self, region: tuple[int, int, int, int]) -> bytes:
+        """Tras el envío y antes de presentar. Conservar la codificación sRGB."""
+        pixels = self._read_pixels(self._canvas.get_current_texture(), region, 4)
+        if "bgra" not in str(self._format).lower():
+            return bytes(pixels)
+        rgba = bytearray(pixels)
+        rgba[0::4] = pixels[2::4]
+        rgba[2::4] = pixels[0::4]
+        return bytes(rgba)
 
     @property
     def surface_size(self) -> tuple[int, int]:
@@ -1755,11 +1709,16 @@ class WgpuGraphicsContext(GraphicsContext):
 
     def resize(self, width: int, height: int) -> None:
         self._check_open()
-        # Se registra siempre (incluida la minimización a 0x0, que suspende
-        # el render); la superficie solo se reconfigura con tamaño válido.
-        self._size = (width, height)
+        if self._frame is not None:
+            raise RhiValidationError("no se puede redimensionar con un frame abierto")
+        width, height = _pixel_index(width), _pixel_index(height)
+        if not (0 <= width <= 0xFFFFFFFF and 0 <= height <= 0xFFFFFFFF):
+            raise RhiValidationError("tamaño de superficie fuera del rango de uint32")
         if width > 0 and height > 0:
             self._canvas.set_physical_size(width, height)
+        # Publicar después de aceptar el nuevo tamaño. Un eje nulo
+        # suspende los dibujos sin configurar una textura vacía.
+        self._size = (width, height)
 
     def render_clear(self, color: ClearColor) -> None:
         """Frame mínimo (v0): azúcar sobre begin_frame/finish."""

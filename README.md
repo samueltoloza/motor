@@ -2,9 +2,9 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 27 · Movimiento visual del Valle del Arco · cierre local.** La cámara anticipa las paredes y encuadra la cabeza del personaje al girar y saltar. El movimiento entre los 60 pasos de simulación por segundo se puede suavizar con `--interpolar`. [Pruebas y resultados](docs/fase27-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
+**Fase 28 · Ventana adaptable del Valle del Arco · cierre local.** Cambia el tamaño mientras juegas. El encuadre conserva la vista de 16∶9 y aprovecha el espacio adicional en pantallas estrechas o panorámicas. [Pruebas y resultados](docs/fase28-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
 
-La [guía de la fase 27](docs/fase27-pc.md) explica cómo comparar ambos modos, repetir un salto desde una marca y medir la cadencia con GPU y mando.
+La [guía para PC](docs/fase28-pc.md) explica cómo probar la ventana, comparar el movimiento con y sin interpolación y medir la cadencia con GPU y mando.
 
 ### Jugar y comprobar el valle
 
@@ -13,6 +13,8 @@ Con las dependencias instaladas, desde la raíz en PowerShell:
 ```powershell
 .venv\Scripts\python.exe -m games.plataformas.jugar_valle --manual
 ```
+
+La ventana abre a 1280 × 720. Añade `--resolucion 801x603` para elegir otro tamaño inicial en `--manual` o `--ventana`. También puedes arrastrar los bordes. Con `--cadencia` el informe guarda los tamaños inicial y final en píxeles y los cambios entre dibujos.
 
 Cruza el puente, pasa bajo el arco y sube a la balsa dorada. Deja que te transporte y alcanza la línea dorada del patio. WASD mueve al personaje, espacio salta, P pausa o reanuda, R reinicia y Escape sale. La placa roja quita vida y la amarilla impulsa. El hielo prolonga el deslizamiento y el barro reduce la velocidad.
 
@@ -28,6 +30,9 @@ Para jugar con mando, añade `--mando` al comando manual. Deja los controles en 
 
 | Tarea | Comando con el entorno activado |
 | --- | --- |
+| Verificar la fase 28 con ventana | `python -m pytest tests/test_phase28.py tests/test_phase28_readback.py --hardware -ra` |
+| Auditar el encuadre en seis formatos | `python -m benchmarks.phase28_viewport --headless --auditar --perfil` |
+| Medir cambio de tamaño, dibujo estable y captura | `python -m benchmarks.phase28_viewport --ventana --rondas 6` |
 | Probar la fase 27 sin ventana | `python -m pytest tests/test_phase27.py tests/test_block107.py tests/test_block108.py tests/test_block109.py tests/test_phase27_framing.py -ra` |
 | Verificar el encuadre completo en 98 giros | `python -m benchmarks.phase27_framing --headless --auditar` |
 | Medir el coste de anticipar paredes | `python -m benchmarks.phase27_arm --headless --aviso --perfil` |

@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-26 · **Fases 0–26 cerradas** · [Fase 27 verificada en local](fase27-informe.md). Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la [prueba del PC y del mando físico](fase27-pc.md).
+**Fecha de revisión** 2026-12-26 · **Fases 0–26 cerradas** · [Fase 27](fase27-informe.md) y [fase 28](fase28-informe.md) verificadas en local. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la [prueba de ventana y mando en PC](fase28-pc.md).
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -687,6 +687,15 @@ A 16∶9 no se recortó la esfera de la cabeza en las 5.292 posturas y
 oblicuos ni en otros 10.858 con cambios de dirección y saltos. Queda
 comprobar la comodidad, el mando y la GPU en el [PC](fase27-pc.md).
 
+### Ventana adaptable del valle ([Fase 28](fase28-informe.md))
+
+El pintor aplica el tamaño físico antes de adquirir la superficie.
+Un eje nulo suspende el dibujo. La profundidad se reutiliza al volver
+al mismo tamaño. Los seis formatos conservan el campo de la vista
+original de 16∶9. La captura devuelve RGBA compacto y su tráfico queda
+registrado junto a las lecturas de texturas. El camino normal de juego
+no necesita capturas. Ver [ADR-0012](adr/ADR-0012-ventana-valle.md).
+
 ### Plataforma y contenido
 
 | Pieza | Qué se garantiza | El número |
@@ -952,7 +961,7 @@ exactamente lo que esta lista existe para impedir.
 | 58 | **`base_vertex` no se puede acotar desde la capa RHI**: es el único de los cinco parámetros de `draw_indexed` que ni la RHI ni el driver validan —`base_vertex=4` dibuja otra banda y `1000` no dibuja nada, **las dos con éxito**—. Acotarlo necesita el stride y `WgpuPipeline` solo guarda los layouts. **Declarado en el docstring en vez de prometido** | Fase 21 |
 | 59 | ~~**El nodo dinámico se aplana como estático**~~ | **cerrada en la Fase 22 por arreglo** (subsistemas 78 y 79 + `U8`, `U9`): sale como nodo propio, con su malla en local, su transformada y sus `extras`. **Y su posición es dato vivo**: desplazarla en el `.glb` mueve observables, comprobado con `source_origin`, que el motor no publicaba |
 | 60 | **El slice no corre sobre el bucle de `Engine`**: `correr()` conduce el suyo | Fase 21 |
-| 61 | **`read_texture_region` y `_read_backbuffer`, alineación.** Defecto anterior a la Fase 21, confirmado por su revisión y no tocado | Fase 21 |
+| 61 | **Resuelta en la [fase 28](fase28-informe.md).** `read_texture_region` y `_read_backbuffer` conservan la región lógica y delegan la alineación de cada fila en la cola. | Fase 21 |
 | 62 | **El guardián de puertas por absoluto tiene su alcance declarado**: cierra el punto ciego de `TestN1` sobre `tests/` —cero puertas, sin excepciones— pero solo mira `assert` con comparación. Una puerta con `pytest.approx` o dentro de un helper que lanza es invisible, un umbral que sea una **llamada** lo descarta por no-constante, y no ve tiempos leídos de un JSON | Fase 21 |
 | 63 | **Pendiente repetir C14 en el portátil de referencia.** En la fase 22 hubo un `XPASS(strict)` en el CI y cinco fallos aislados con 119 %, 126 %, 116 %, 109 % y 127 % del umbral. La dispersión entre 2,06 y 3,04 superó la referencia de 1,30. Las ocho ejecuciones de la nueva caché del bloque 104 corresponden al servidor. | Fase 22. [Procedimiento de repetición](fase26-bloque104-pc.md) |
 | 64 | **El desempate por distancia de `closest_contact` puede ser código muerto.** Entró para arreglar 72 discrepancias de apoyo y era cierto entonces; el arreglo posterior de `_pick_support` absorbió su trabajo. Medido: **0 diferencias en 16.813 contactos de 100.800 posiciones**, batería completa sin fallos, 484 cuerpos idénticos. **No se retira**: «no encontré un caso» no es «no existe ninguno», y el coste está cronometrado en ×1,00 | Fase 22 |
