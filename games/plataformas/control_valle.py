@@ -42,12 +42,11 @@ class ControlManual:
             # Prioridad sobre P, R y el reinicio automático tras una caída.
             # También cubre una salida y vuelta dentro del mismo bombeo.
             self.espera = True
-            sesion.salto_pendiente = False
-            sesion.reset_view_history()
-            reloj.pause()
-            sesion.idle()
+            sesion.interrupt()
             return 0
         if self.espera:
+            if sesion.recorder is not None:
+                sesion.recorder.wait(pausa)
             if pausa:
                 self.espera = False
                 reloj.resume()

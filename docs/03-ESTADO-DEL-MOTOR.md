@@ -1,6 +1,10 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-27 · Fases 0–31 integradas. Último informe de [Fase 35](fase35-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+**Fecha de revisión** 2026-12-27 · Fases 0–31 integradas. Último informe de [Fase 36](fase36-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+
+### [Fase 36](fase36-informe.md) · Repetición de partidas del Valle
+
+ReplayTape conserva las órdenes de juego y permite verificar la simulación sin ventana. La prueba física del PC guarda y vuelve a ejecutar la sesión manual. La repetición cubre el caso de diagnóstico del Valle. El resto de subsistemas opcionales sigue sin una necesidad demostrada en los juegos del repositorio.
 
 ### [Fase 35](fase35-informe.md) · Distribución, escenas, red y editor
 

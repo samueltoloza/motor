@@ -36,6 +36,10 @@ estado térmico y resultado visual. Revisa que no se hayan omitido pruebas,
 que el adaptador sea físico, que haya siete hitos en 585 pasos y compara p50
 y p99 de CPU activa y espera de envío por separado en cada JSON de cadencia.
 El envío incluye trabajo del driver. No mide exclusivamente tiempo de GPU.
-El script no publica ningún dato.
+Desde F36 el verificador conserva las órdenes de juego de la prueba
+manual en `manual.rpl` y repite la simulación sin ventana. Guarda el
+resultado en `repeticion.txt`. La cinta sirve para reproducir esa partida
+en un segundo equipo con la misma versión y nivel. Consulta la
+[guía de repetición](fase36-informe.md). El script no publica ningún dato.
 
 Más detalle en [F29](fase29-pc.md), [F30](fase30-pc.md) y [F31](fase31-pc.md).

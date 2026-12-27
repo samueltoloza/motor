@@ -10,6 +10,8 @@ es `arcomotor-engine`. `motor` en PyPI pertenece a otro proyecto.
 
 ### Añadido
 
+- [Repetición de partidas del Valle](docs/fase36-informe.md). ReplayTape conserva las órdenes de juego y permite verificar la simulación sin ventana. La prueba física del PC guarda y vuelve a ejecutar la sesión manual.
+
 - [Distribución, escenas, red y editor](docs/fase35-informe.md). El paquete arcomotor-engine incorpora lectura progresiva de zonas, transporte autenticado opcional y editor de niveles con grafo de acciones.
 
 - [Iluminación de niveles, materiales e interfaz](docs/fase34-informe.md). Los niveles pueden compartir PBR, IBL y cascadas con las instancias. El motor descarta rangos fuera de cámara, comparte texturas y permite editar campos y navegar por teclado y mando.

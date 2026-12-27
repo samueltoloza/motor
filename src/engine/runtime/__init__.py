@@ -6,5 +6,6 @@ por eso vive arriba y nadie lo importa.
 """
 
 from engine.runtime.engine import Engine, EngineContext, FramePhaseStats, GcLadderConfig
+from engine.runtime.replay import ReplayTape
 
-__all__ = ["Engine", "EngineContext", "FramePhaseStats", "GcLadderConfig"]
+__all__ = ["Engine", "EngineContext", "FramePhaseStats", "GcLadderConfig", "ReplayTape"]

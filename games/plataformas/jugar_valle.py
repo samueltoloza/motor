@@ -19,6 +19,7 @@ from contextlib import ExitStack
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 from engine.camera import FollowCamera
 from engine.collision import (
@@ -34,7 +35,7 @@ from engine.core import FIXED_DT, GameClock
 from engine.geometry import Solid
 from engine.render import RenderFeature
 from engine.runtime import Engine
-from games.plataformas import valle
+from games.plataformas import replay, valle
 from games.plataformas.valley_view import (
     HEAD_HEIGHT,
     HEAD_RADIUS,
@@ -209,6 +210,7 @@ class SesionValle:
         self.manual = manual
         self.reloj = GameClock()
         self.driven = driven
+        self.recorder = None
         self.speed_change = False
         self.drop_count = 0
         self.lateral = self.forward = 0.0
@@ -249,6 +251,14 @@ class SesionValle:
         self.salto_pendiente = False
         self.terminada = False
 
+    def interrupt(self):
+        if self.recorder is not None:
+            self.recorder.interrupt()
+        self.salto_pendiente = False
+        self.reset_view_history()
+        self.reloj.pause()
+        self.idle()
+
     def idle(self):
         if not self.driven:
             self.reloj.advance(0.0)
@@ -270,6 +280,18 @@ class SesionValle:
         """Entrega un flanco al primer paso y devuelve cuántos se ejecutaron."""
         if not math.isfinite(intervalo) or intervalo < 0:
             raise ValueError("el intervalo de la sesión debe ser finito y no negativo")
+        if self.recorder is not None:
+            self.recorder.controls(
+                lateral,
+                avance,
+                salto,
+                pausa,
+                reinicio,
+                cambiar_velocidad,
+                paso_unico,
+                marcar,
+                volver,
+            )
         p = self.partida
         reloj = self.reloj
         if self.terminada:
@@ -458,6 +480,7 @@ def jugar(
     interpolate=False,
     size=None,
     render_scale=100,
+    recorder=None,
 ):
     from engine.platform import Input, Key
     from games.plataformas.control_valle import PRIORITARIAS, ControlManual
@@ -467,6 +490,7 @@ def jugar(
     if cadencia is not None:
         cadencia.render_scale = render_scale
     sesion = SesionValle(nivel, manual=manual, interpolate=interpolate, driven=True)
+    sesion.recorder = recorder
     control = ControlManual(sesion, mando=mando) if manual else None
     salida = "cierre"
     with ExitStack() as recursos:
@@ -530,6 +554,8 @@ def jugar(
         def after_frame(context, stats):
             nonlocal salida
             sesion.finish_interval()
+            if recorder is not None:
+                recorder.finish(sesion, context, stats)
             partida = sesion.partida
             pasos = stats.simulation_steps
             if (
@@ -663,7 +689,26 @@ def main():
         action="store_true",
         help="suavizar el dibujo con un paso de retraso",
     )
+    recording = parser.add_mutually_exclusive_group()
+    recording.add_argument(
+        "--grabar",
+        dest="record",
+        type=Path,
+        metavar="ARCHIVO",
+        help="guardar la partida sin reemplazar otra cinta",
+    )
+    recording.add_argument(
+        "--reproducir",
+        dest="play",
+        type=Path,
+        metavar="ARCHIVO",
+        help="repetir y verificar la simulación sin ventana",
+    )
     args = parser.parse_args()
+    if args.play and (args.manual or args.ventana):
+        parser.error("--reproducir se ejecuta sin ventana ni entrada manual")
+    if args.record and (args.record.exists() or not args.record.parent.is_dir()):
+        parser.error("elige un archivo nuevo en una carpeta existente")
     if args.render_scale is not None and not (args.ventana or args.manual):
         parser.error("--escala-render requiere --ventana o --manual")
     if args.size is not None and not (args.ventana or args.manual):
@@ -692,9 +737,24 @@ def main():
         from games.plataformas.informe_valle import InformeManual
 
         informe = InformeManual()
-    nivel = valle.cargar()
-    partida = (
-        jugar(
+    recorder = None
+    if args.record or args.play:
+        level_bytes = valle.DESTINO.read_bytes()
+        nivel = valle.cargar(level_bytes)
+        if args.record:
+            recorder = replay.ValleyRecorder(level_bytes, args.manual)
+    else:
+        nivel = valle.cargar()
+    if args.play:
+        try:
+            tape, manual = replay.load_recording(args.play, level_bytes)
+            session = SesionValle(nivel, manual=manual, driven=True)
+            partida = replay.play(session, tape)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(f"Repetición verificada en {len(tape)} ciclos")
+    elif args.ventana or args.manual:
+        partida = jugar(
             nivel,
             args.manual,
             informe=informe,
@@ -703,11 +763,21 @@ def main():
             interpolate=args.interpolate,
             size=args.size,
             render_scale=args.render_scale if args.render_scale is not None else 100,
+            recorder=recorder,
         )
-        if args.ventana or args.manual
-        else recorrido(nivel)
-    )
-    etiqueta = "Sondas de la ruta automática" if args.manual else "Hitos"
+    elif recorder is not None:
+        session = SesionValle(nivel, manual=False, driven=True)
+        session.recorder = recorder
+        partida = replay.run_route(session)
+    else:
+        partida = recorrido(nivel)
+    if recorder is not None:
+        try:
+            recorder.tape.save(args.record)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(f"Grabación de {len(recorder.tape)} ciclos en {args.record}")
+    etiqueta = "Sondas de la ruta automática" if args.manual or (args.play and manual) else "Hitos"
     print(
         f"{etiqueta} {partida.hitos}/{len(HITOS)} en {partida.pasos} pasos, "
         f"distancia {partida.metros:.3f} m, transporte {partida.transporte:.3f} m, "
@@ -717,7 +787,7 @@ def main():
         return 1
     if informe is not None:
         return {"comprobado": 0, "incompleto": 2, "fallo": 1}[informe.resultado]
-    return 0 if partida.victoria or args.manual else 1
+    return 0 if partida.victoria or args.manual or args.play else 1
 
 
 if __name__ == "__main__":

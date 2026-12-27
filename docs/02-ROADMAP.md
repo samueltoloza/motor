@@ -1249,6 +1249,8 @@ SO y primer flujo de edición reproducible.
 
 ### Fase 36 — Subsistemas avanzados (opcionales, bajo demanda de juego)
 
+**[Estado de la entrega](fase36-informe.md)** · La repetición cubre el caso de diagnóstico del Valle. El resto de subsistemas opcionales sigue sin una necesidad demostrada en los juegos del repositorio.
+
 Con la Fase 35 el núcleo del motor queda cubierto. Estos subsistemas se
 incorporan **solo cuando un juego real los necesite**, evaluando **C o Rust
 (`METH_FASTCALL`)** en los que tengan coste de CPU significativo (física,

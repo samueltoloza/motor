@@ -656,8 +656,9 @@ class Engine:
                     assets_ms=assets_ms,
                 )
                 return self._last_phase
-            if clock is not None:
-                elapsed = clock.wall_interval(self.context.wall_dt)
+            # Una reproducción sustituye el intervalo para todos los sistemas.
+            # La pausa solo suprime los pasos de simulación que le corresponden.
+            dt = elapsed = GameClock.wall_interval(self.context.wall_dt)
             if clock is not None and (stopped or clock.resume_count != resumes):
                 # Este intervalo transcurrió con el reloj anterior detenido.
                 elapsed = 0.0

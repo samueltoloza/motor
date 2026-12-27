@@ -14,4 +14,4 @@ RUN python -m pip wheel --no-deps --no-build-isolation -w /wheels . && python -m
 WORKDIR /tmp
 RUN python -I -m games.plataformas.jugar_valle
 WORKDIR /motor
-CMD ["xvfb-run","-a","python","-m","pytest","tests/test_phase35.py","tests/test_rhi_v1.py::TestRenderOffscreen","tests/test_phase34.py","--hardware","-ra","--tb=short"]
+CMD ["xvfb-run","-a","-s","-screen 0 1280x1024x24 -nolisten tcp -noreset","python","-m","pytest","tests/test_phase35.py","tests/test_phase36.py","tests/test_rhi_v1.py::TestRenderOffscreen","tests/test_phase34.py","--hardware","--capture=tee-sys","-ra","--tb=short"]

@@ -1,10 +1,11 @@
 """Ventana de escritorio sobre glfw (L0).
 
-glfw se inicializa de forma perezosa y se termina cuando muere la última
-ventana. Sin contexto OpenGL (``CLIENT_API = NO_API``): la presentación es
-asunto de la RHI, no de la ventana.
+glfw se inicializa de forma perezosa. Linux mantiene la conexión al servidor
+gráfico hasta el cierre del proceso para reabrir ventanas con la misma RHI.
+La RHI presenta sin contexto OpenGL (``CLIENT_API = NO_API``).
 """
 
+import atexit
 import operator
 import sys
 from collections.abc import Callable
@@ -16,6 +17,28 @@ from engine.core.log import get_logger
 
 _log = get_logger("platform.window")
 _window_count = 0
+_keep_display = sys.platform.startswith("linux")
+_display_ready = False
+
+
+def _open_display():
+    global _display_ready
+    if _display_ready:
+        return
+    if not glfw.init():
+        raise RuntimeError("glfw.init() falló")
+    _display_ready = True
+    if _keep_display:
+        # La instancia de wgpu sobrevive a la última ventana. Reabrir X11
+        # entre superficies puede dejar referencias del driver al display anterior.
+        atexit.register(glfw.terminate)
+
+
+def _release_display():
+    global _display_ready
+    if not _keep_display and _window_count == 0 and _display_ready:
+        glfw.terminate()
+        _display_ready = False
 
 
 def _window_dimension(value: int) -> int:
@@ -64,16 +87,14 @@ class Window:
         global _window_count
         self._config = config if config is not None else WindowConfig()
         self._on_resize = on_resize
-        if _window_count == 0 and not glfw.init():
-            raise RuntimeError("glfw.init() falló")
+        _open_display()
         glfw.window_hint(glfw.CLIENT_API, glfw.NO_API)
         glfw.window_hint(glfw.RESIZABLE, glfw.TRUE if self._config.resizable else glfw.FALSE)
         handle = glfw.create_window(
             self._config.width, self._config.height, self._config.title, None, None
         )
         if not handle:
-            if _window_count == 0:
-                glfw.terminate()
+            _release_display()
             raise RuntimeError("glfw.create_window() falló")
         self._handle = handle
         _window_count += 1
@@ -160,8 +181,7 @@ class Window:
         glfw.destroy_window(self._handle)
         self._handle = None
         _window_count -= 1
-        if _window_count == 0:
-            glfw.terminate()
+        _release_display()
 
     def __enter__(self) -> Window:
         return self

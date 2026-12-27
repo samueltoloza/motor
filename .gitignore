@@ -20,6 +20,7 @@ htmlcov/
 # Renders del demo y partidas guardadas — artefactos, no fuente
 /*.png
 *.mw
+*.rpl
 
 # Editores / SO
 .vscode/

@@ -2,7 +2,7 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 35 · Distribución, escenas, red y editor.** El paquete arcomotor-engine incorpora lectura progresiva de zonas, transporte autenticado opcional y editor de niveles con grafo de acciones. [Resultados](docs/fase35-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Pruebas en PC](docs/fase32-pc.md).
+**Fase 36 · Repetición de partidas del Valle.** ReplayTape conserva las órdenes de juego y permite verificar la simulación sin ventana. La prueba física del PC guarda y vuelve a ejecutar la sesión manual. [Resultados](docs/fase36-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Pruebas en PC](docs/fase32-pc.md).
 
 ### Instalar el paquete y abrir el editor
 
@@ -27,6 +27,15 @@ Desde la raíz del proyecto, con el entorno instalado, comprueba el paso fijo si
 ```
 
 El primer comando debe producir 600 pasos y 1.440 presentaciones lógicas. La [guía de la fase 31](docs/fase31-pc.md) explica cómo interpretar el movimiento de las dos marcas y los contadores. También puedes probar la [superficie de render](docs/fase30-pc.md) o consultar la [guía del valle](docs/fase29-pc.md) y el [formato del nivel](docs/adr/ADR-0008-niveles.md).
+
+### Repetir una partida
+
+Para guardar las órdenes de juego en una cinta local, elige un archivo nuevo y ejecuta el primer comando. El segundo verifica cada ciclo sin abrir la ventana. El [informe de repetición](docs/fase36-informe.md) describe las comprobaciones y límites.
+
+```powershell
+python -m games.plataformas.jugar_valle --manual --grabar partida.rpl
+python -m games.plataformas.jugar_valle --reproducir partida.rpl
+```
 
 ### Jugar y comprobar el valle
 

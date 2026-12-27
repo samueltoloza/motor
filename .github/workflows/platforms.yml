@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: [ubuntu-24.04, macos-26-intel, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -27,11 +27,11 @@ jobs:
         shell: bash
         run: |
           python -m pip wheel --no-deps -w wheelhouse .
-          python -m pip install wheelhouse/*.whl pytest
+          python -m pip install --prefer-binary wheelhouse/*.whl pytest
           python -I -m games.plataformas.jugar_valle
       - name: Pruebas del paquete y RHI
         shell: bash
         run: |
           prefix=()
-          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
-          "${prefix[@]}" python -m pytest tests/test_phase35.py tests/test_rhi_v1.py::TestRenderOffscreen tests/test_phase34.py --hardware --tb=short -ra
+          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a -s "-screen 0 1280x1024x24 -nolisten tcp -noreset"); fi
+          "${prefix[@]}" python -m pytest tests/test_phase35.py tests/test_phase36.py tests/test_rhi_v1.py::TestRenderOffscreen tests/test_phase34.py --hardware --capture=tee-sys --tb=short -ra

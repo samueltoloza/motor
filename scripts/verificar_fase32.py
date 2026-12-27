@@ -151,12 +151,15 @@ def main():
         "games.plataformas.jugar_valle",
         "--manual",
         "--mando",
+        "--grabar",
+        "manual.rpl",
         "--informe",
         "--cadencia",
         "--interpolar",
         "--escala-render",
         "75",
     )
+    run("repeticion", "games.plataformas.jugar_valle", "--reproducir", "manual.rpl")
     report = max((output / "build").glob("fase26-manual-*.json"))
     data = json.loads(report.read_text(encoding="utf-8"))
     if data["resultado"] != "comprobado" or not data["vueltas_con_start"]:
