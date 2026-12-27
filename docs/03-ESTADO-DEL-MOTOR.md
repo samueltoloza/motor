@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-26 · **Fases 0–26 cerradas** · [Fase 27](fase27-informe.md) y [fase 28](fase28-informe.md) verificadas en local. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la [prueba de ventana y mando en PC](fase28-pc.md).
+**Fecha de revisión** 2026-12-26 · **Fases 0–26 cerradas** · Fases [27](fase27-informe.md), [28](fase28-informe.md) y [29](fase29-informe.md) verificadas en local. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la [prueba de escalas, ventana y mando en PC](fase29-pc.md).
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -695,6 +695,18 @@ al mismo tamaño. Los seis formatos conservan el campo de la vista
 original de 16∶9. La captura devuelve RGBA compacto y su tráfico queda
 registrado junto a las lecturas de texturas. El camino normal de juego
 no necesita capturas. Ver [ADR-0012](adr/ADR-0012-ventana-valle.md).
+
+### Resolución interna del valle ([Fase 29](fase29-informe.md))
+
+La opción `--escala-render` reduce el número de píxeles de la escena
+por eje. La cámara sigue el aspecto físico. Al 100 % hay un pase y
+16 llamadas de dibujo. Entre 25 y 99 % se añaden un destino de color,
+un pase y una llamada para ampliar la imagen a la ventana. En D3D12
+por CPU, con una ventana de 801 × 603, la mediana de los cocientes
+pareados de tiempo al 50 % frente al dibujo directo fue 0,3184. El
+banco fuerza la terminación de ambas variantes con una lectura de
+cuatro bytes. El juego normal evita esa lectura.
+[ADR-0013](adr/ADR-0013-resolucion-valle.md).
 
 ### Plataforma y contenido
 

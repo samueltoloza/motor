@@ -71,6 +71,9 @@ class InformeCadencia:
         self.escala_esperada = None
         self.first_size = self.last_size = None
         self.size_changes = 0
+        self.first_render_size = self.last_render_size = None
+        self.render_changes = 0
+        self.render_scale = None
         self.fallo = False
 
     def registrar(self, sesion, pintor, pasos, escala_previa, sustituida, oculta=False):
@@ -86,6 +89,12 @@ class InformeCadencia:
                 else:
                     self.size_changes += 1
                 self.last_size = surface.size
+                if self.first_render_size is None:
+                    self.first_render_size = surface.render_size
+                    self.render_scale = surface.render_scale
+                elif self.last_render_size != surface.render_size:
+                    self.render_changes += 1
+                self.last_render_size = surface.render_size
             try:
                 fin = operator.index(fin)
             except TypeError:
@@ -196,6 +205,10 @@ class InformeCadencia:
             "tamano_inicial_px": self.first_size,
             "tamano_final_px": self.last_size,
             "cambios_de_tamano": self.size_changes,
+            "escala_render_pct": self.render_scale,
+            "escena_inicial_px": self.first_render_size,
+            "escena_final_px": self.last_render_size,
+            "cambios_de_escena_px": self.render_changes,
             "adaptador": adaptador.name,
             "tipo": adaptador.adapter_type,
             "backend": adaptador.backend,

@@ -11,6 +11,11 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Añadido
 
+- [Resolución interna del valle](docs/fase29-informe.md) elegible con
+  `--escala-render` en partida manual y recorrido con ventana. La cadencia
+  distingue las dimensiones de escena y de presentación. El nuevo banco
+  mide ambas variantes sobre la misma postura.
+
 - [Ventana adaptable del valle](docs/fase28-informe.md). La opción
   `--resolucion ANCHOxALTO` elige el tamaño inicial. La vista se amplía
   en el eje disponible al cambiar de formato. La cadencia registra los
@@ -35,6 +40,11 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 - `LICENSE` (MIT) y `py.typed` (PEP 561).
 
 ### Corregido
+
+- Un fallo al enlazar una nueva textura conserva el origen que realmente
+  dibuja `Upscale`. La RHI libera la textura si falla su primera vista y
+  reutiliza la vista completa al dibujar en una textura 2D de un solo
+  nivel y una sola capa.
 
 - La RHI lee el rectángulo exacto incluso en el borde derecho de
   texturas y superficies de ancho impar. Valida la región, evita

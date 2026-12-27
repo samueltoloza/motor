@@ -182,6 +182,10 @@ class WgpuBuffer(Buffer):
         return self._usage
 
 
+_FULL_VIEW = TextureViewDesc()
+_ATTACHMENT_VIEW = TextureViewDesc(mip_level_count=1, array_layer_count=1)
+
+
 class WgpuTexture(Texture):
     __slots__ = (
         "_destroyed",
@@ -222,10 +226,15 @@ class WgpuTexture(Texture):
         # renderizable si hay varios mips: el attachment la rechaza. Para eso
         # está `view_of(...)`, que es lo que consumen los attachments.
         self.view = native.create_view()
+        if mips == layers == 1:
+            # La vista 2D completa también es la del único subrecurso.
+            # Evitar crearla al muestrear y de nuevo dentro del primer pase.
+            self._views[_FULL_VIEW] = self.view
+            self._views[_ATTACHMENT_VIEW] = self.view
 
     def view_of(self, desc: TextureViewDesc | None = None):
         """Vista cacheada. **Crear fuera del frame**: 25,7 µs cada una."""
-        desc = desc if desc is not None else TextureViewDesc()
+        desc = desc if desc is not None else _FULL_VIEW
         if desc.base_mip_level >= self._mips:
             raise RhiValidationError(
                 f"vista con base_mip_level={desc.base_mip_level} sobre una textura "
@@ -546,7 +555,7 @@ def _destino(target) -> tuple[WgpuTexture, TextureViewDesc]:
     """
     if isinstance(target, tuple):
         return target
-    return target, TextureViewDesc(mip_level_count=1, array_layer_count=1)
+    return target, _ATTACHMENT_VIEW
 
 
 def _pixel_index(value):
@@ -1123,7 +1132,13 @@ class WgpuGraphicsContext(GraphicsContext):
             mip_level_count=mip_levels,
         )
         self._count_creation()
-        return WgpuTexture(native, width, height, format, mip_levels, array_layers, usage)
+        try:
+            return WgpuTexture(native, width, height, format, mip_levels, array_layers, usage)
+        except BaseException:
+            # La primera vista se crea en el constructor. El llamante todavía
+            # no recibió una textura que pudiera liberar si falla la vista.
+            native.destroy()
+            raise
 
     def create_sampler(self, desc: SamplerDesc | None = None) -> WgpuSampler:
         self._check_open()

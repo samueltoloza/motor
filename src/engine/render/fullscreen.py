@@ -14,6 +14,7 @@ perezosa —así que un pase offscreen antes del de escena no fuerza su
 adquisición— y hay 8 ranuras de timestamp. Verificado ejecutando el bucle real.
 """
 
+from copy import copy
 from typing import ClassVar
 
 import numpy as np
@@ -296,8 +297,21 @@ class Upscale:
                 f"rebind_source de {self._source.format} a {source.format}: el "
                 f"layout declara el tipo de muestreo y no se puede cambiar"
             )
+        # Si falla la creación del enlace, el dibujo y la fuente declarada
+        # deben seguir apuntando a la misma textura anterior.
+        self._pass.rebind(((source.texture, TextureViewDesc()), self._sampler))
         self._source = source
-        self.resync()
+
+    def with_source(self, source: OffscreenTarget) -> Upscale:
+        """Preparar otro enlace sin alterar el pase vigente durante un cambio de tamaño.
+
+        El programa, el dispositivo y el muestreador se comparten. Cada pase
+        mantiene su propia referencia al grupo de enlace y a la fuente.
+        """
+        candidate = copy(self)
+        candidate._pass = copy(self._pass)
+        candidate.rebind_source(source)
+        return candidate
 
     def draw(self, render_pass: RenderPass) -> None:
         self._pass.draw(render_pass)

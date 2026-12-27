@@ -898,6 +898,20 @@ pendientes la experiencia con GPU y mando físicos y la publicación.
 [ADR-0012](adr/ADR-0012-ventana-valle.md) · [Revisión](fase28-revision.md) ·
 [Informe](fase28-informe.md) · [Prueba en PC](fase28-pc.md).
 
+## Fase 29 — Resolución interna del Valle del Arco · cierre local
+
+El valle permite elegir la resolución de escena sin alterar la ventana,
+el encuadre ni el paso de simulación. Se mantiene el dibujo directo al
+100 % y se amplía en luz lineal para escalas de 25 a 99 %. Los ensayos
+comparan la escena con el dibujo directo a sus mismas dimensiones,
+contrastan la captura con un filtro independiente y miden la espera
+de la cola y el pase adicional. La elección de escala en GPU física
+queda para la comprobación en PC.
+
+[Diseño](design/fase29-v1.md) · [Panel](design/fase29-panel.md) ·
+[ADR-0013](adr/ADR-0013-resolucion-valle.md) · [Revisión](fase29-revision.md) ·
+[Informe](fase29-informe.md) · [Prueba en PC](fase29-pc.md).
+
 ## Registro histórico de pendientes al terminar la fase 22
 
 Tres bloques: lo que deja la Fase 21, lo que dejó la Fase 20 —con **tres entradas

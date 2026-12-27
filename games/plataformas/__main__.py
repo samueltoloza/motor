@@ -261,15 +261,28 @@ class _Pintor:
     """
 
     def __init__(
-        self, malla, gltf: dict, binario, materiales, *, extras=(), vsync=True, size=None
+        self,
+        malla,
+        gltf: dict,
+        binario,
+        materiales,
+        *,
+        extras=(),
+        vsync=True,
+        size=None,
+        render_scale=100,
     ) -> None:
         # Si falla la creación de una tubería, la ventana y las piezas ya
         # abiertas deben liberarse aunque el juego nunca reciba el pintor.
         with ExitStack() as recursos:
-            self.montar(recursos, malla, gltf, binario, materiales, extras, vsync, size)
+            self.montar(
+                recursos, malla, gltf, binario, materiales, extras, vsync, size, render_scale
+            )
             self._recursos = recursos.pop_all()
 
-    def montar(self, recursos, malla, gltf, binario, materiales, extras, vsync, size=None):
+    def montar(
+        self, recursos, malla, gltf, binario, materiales, extras, vsync, size=None, render_scale=100
+    ):
         #: La malla que le dieron. Se guarda para que `R5` pueda comprobar que
         #: es **el mismo objeto** que usa la colision, y no una copia igual.
         self.malla = malla
@@ -317,7 +330,7 @@ class _Pintor:
             pieza.build(None, RenderDestination.of_color(self.gfx.surface_format))
             self.moviles.append(pieza)
         self.captura = None
-        self.surface = LevelSurface(self.gfx, adaptive=bool(extras))
+        self.surface = LevelSurface(self.gfx, adaptive=bool(extras), render_scale=render_scale)
         recursos.callback(self.surface.close)
         self.surface.sync(self.ventana.framebuffer_size)
         self.frames_dibujados = 0
@@ -364,13 +377,10 @@ class _Pintor:
         for pieza in self.moviles:
             # Las piezas móviles comparten `self.tabla`: una sola sincronización por frame.
             pieza.extract(frame, sync_materials=False)
+        upscale = self.surface.upscale
+        target = frame.backbuffer if upscale is None else upscale.source.texture
         rp = frame.render_pass(
-            colors=(
-                # `backbuffer` es del FRAME, no del contexto: se adquiere
-                # perezosamente, así que un frame que no lo pide no toca el
-                # swapchain y `finish()` no presenta.
-                ColorAttachment(target=frame.backbuffer, clear_value=(0.05, 0.07, 0.1, 1.0)),
-            ),
+            colors=(ColorAttachment(target=target, clear_value=(0.05, 0.07, 0.1, 1.0)),),
             depth=DepthAttachment(texture=self.surface.depth),
             label="slice-nivel",
         )
@@ -378,6 +388,14 @@ class _Pintor:
         for pieza in self.moviles:
             pieza.render(rp)
         rp.end()
+        if upscale is not None:
+            # Adquirir la pantalla solo al presentar la escena ya dibujada.
+            display = frame.render_pass(
+                colors=(ColorAttachment(target=frame.backbuffer),),
+                label="valley-upscale",
+            )
+            upscale.draw(display)
+            display.end()
         if capturar:
             width, height = self.surface.size
             frame.request_backbuffer_read(width=width, height=height)

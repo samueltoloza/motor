@@ -8,6 +8,7 @@ C marca la postura actual y Z vuelve a ella. En mando se usan LB y RB.
 --cadencia mide los intervalos entre dibujos terminados en el juego.
 --interpolar suaviza el movimiento entre pasos en --ventana y --manual.
 --resolucion ANCHOxALTO elige el tamaño inicial de la ventana.
+--escala-render PORCENTAJE reduce la resolución interna sin cambiar la ventana.
 --manual --mando habilita la palanca izquierda, la cruceta y los botones A, Start e Y.
 """
 
@@ -346,8 +347,11 @@ def recorrido(nivel, *, observar=None, limite=1200):
     return partida
 
 
-def pintor_valle(nivel, *, vsync=True, size=None):
+def pintor_valle(nivel, *, vsync=True, size=None, render_scale=100):
     from games.plataformas.__main__ import _Pintor
+    from games.plataformas.viewport import validate_render_scale
+
+    validate_render_scale(render_scale)
 
     personaje = Solid.merge(
         Solid.cylinder(0.35, 1.1, 12, material=valle.TEJA),
@@ -362,6 +366,7 @@ def pintor_valle(nivel, *, vsync=True, size=None):
         extras=(nivel.movers[0].visual, personaje.to_mesh_asset()),
         vsync=vsync,
         size=size,
+        render_scale=render_scale,
     )
 
 
@@ -385,15 +390,32 @@ def titulo_valle(sesion, control, mando):
     return titulo
 
 
-def jugar(nivel, manual, *, informe=None, mando=None, cadencia=None, interpolate=False, size=None):
+def jugar(
+    nivel,
+    manual,
+    *,
+    informe=None,
+    mando=None,
+    cadencia=None,
+    interpolate=False,
+    size=None,
+    render_scale=100,
+):
     from engine.platform import Input, Key
     from games.plataformas.control_valle import PRIORITARIAS, ControlManual
+    from games.plataformas.viewport import validate_render_scale
 
+    validate_render_scale(render_scale)
+    if cadencia is not None:
+        cadencia.render_scale = render_scale
     sesion = SesionValle(nivel, manual=manual, interpolate=interpolate)
     control = ControlManual(sesion, mando=mando) if manual else None
     salida = "cierre"
     with ExitStack() as recursos:
-        pintor = pintor_valle(nivel) if size is None else pintor_valle(nivel, size=size)
+        if render_scale != 100:
+            pintor = pintor_valle(nivel, size=size, render_scale=render_scale)
+        else:
+            pintor = pintor_valle(nivel) if size is None else pintor_valle(nivel, size=size)
         recursos.callback(pintor.cerrar)
         draw = partial(pintor.frame, sondear=False)
         if informe is not None or cadencia is not None:
@@ -502,6 +524,19 @@ def parse_resolution(value):
     return int(width), int(height)
 
 
+def parse_render_scale(value):
+    from games.plataformas.viewport import validate_render_scale
+
+    if value.isascii() and value.isdecimal():
+        digits = value.lstrip("0")
+        if 1 <= len(digits) <= 3:
+            try:
+                return validate_render_scale(int(digits))
+            except ValueError as error:
+                raise argparse.ArgumentTypeError(str(error)) from error
+    raise argparse.ArgumentTypeError("se espera un porcentaje entero de 25 a 100")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Valle del Arco",
@@ -510,6 +545,13 @@ def main():
     )
     parser.add_argument("--ventana", action="store_true")
     parser.add_argument("--manual", action="store_true")
+    parser.add_argument(
+        "--escala-render",
+        dest="render_scale",
+        type=parse_render_scale,
+        metavar="PORCENTAJE",
+        help="porcentaje de cada eje de la escena, de 25 a 100 (por defecto 100)",
+    )
     parser.add_argument(
         "--resolucion",
         dest="size",
@@ -533,6 +575,8 @@ def main():
         help="suavizar el dibujo con un paso de retraso",
     )
     args = parser.parse_args()
+    if args.render_scale is not None and not (args.ventana or args.manual):
+        parser.error("--escala-render requiere --ventana o --manual")
     if args.size is not None and not (args.ventana or args.manual):
         parser.error("--resolucion requiere --ventana o --manual")
     if args.interpolate and not (args.ventana or args.manual):
@@ -569,6 +613,7 @@ def main():
             cadencia=cadencia,
             interpolate=args.interpolate,
             size=args.size,
+            render_scale=args.render_scale if args.render_scale is not None else 100,
         )
         if args.ventana or args.manual
         else recorrido(nivel)
