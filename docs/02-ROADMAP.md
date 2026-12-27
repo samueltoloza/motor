@@ -1206,6 +1206,8 @@ y *fallback* Python funcional sin toolchain.
 
 ### Fase 34 — Render unificado, materiales y UI utilizable
 
+**[Estado de la entrega](fase34-informe.md)** · Comprobaciones de píxeles y navegación simulada. La medición en PC sigue separada.
+
 **Objetivo:** cerrar los huecos visuales y de interfaz en un solo frente de L3.
 
 - **Sombreado unificado en `LevelFeature`:** recibir sombras en cascada y pasar

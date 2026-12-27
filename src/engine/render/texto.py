@@ -128,6 +128,11 @@ class TextOverlayFeature(RenderFeature):
     __slots__ = (
         "_atlas_info",
         "_bind",
+        "_cached_margin",
+        "_cached_revision",
+        "_cached_size",
+        "_cached_ui",
+        "_cached_vertices",
         "_cap",
         "_celda",
         "_cfg",
@@ -175,6 +180,10 @@ class TextOverlayFeature(RenderFeature):
         # sobre el pico por frame, y un buffer que crece con la cadena asigna.
         self._inst = np.zeros((capacidad, 8), dtype=np.float32)
         self._cfg = np.zeros(16, dtype=np.float32)
+        self._cached_ui = None
+        self._cached_revision = -1
+        self._cached_margin = self._cached_size = 0
+        self._cached_vertices = None
         self._n = 0
         self.instancias = 0
         # El motor lee `instances` (ingles), no `instancias`. Publicar solo el
@@ -273,6 +282,34 @@ class TextOverlayFeature(RenderFeature):
 
     def limpiar(self) -> None:
         self._n = 0
+
+    @property
+    def glyph_width(self):
+        return self._fuente.avance * self.px_em
+
+    def enqueue_widgets(self, ui, margin, paint):
+        """Conservar un único lote de UI. Las etiquetas dinámicas se encolan aparte."""
+        if (
+            self._cached_ui is ui
+            and self._cached_revision == ui.revision
+            and self._cached_size == self.px_em
+            and self._cached_margin == margin
+        ):
+            stop = self._n + len(self._cached_vertices)
+            if stop <= self._cap:
+                self._inst[self._n : stop] = self._cached_vertices
+                self._n = stop
+                return len(ui)
+        start = self._n
+        dropped = self.descartes
+        count = paint(ui, self, margin)
+        if self.descartes == dropped:
+            self._cached_vertices = self._inst[start : self._n].copy()
+            self._cached_size = self.px_em
+            self._cached_margin = margin
+            self._cached_revision = ui.revision
+            self._cached_ui = ui
+        return count
 
     def panel_rect(self, x: float, y: float, ancho: float, alto: float) -> None:
         """Encola un rectangulo sólido. Va ANTES que el texto que lo pisa."""

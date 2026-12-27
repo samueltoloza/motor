@@ -54,6 +54,10 @@ class Key(enum.IntEnum):
 
     SPACE = glfw.KEY_SPACE
     ESCAPE = glfw.KEY_ESCAPE
+    BACKSPACE = glfw.KEY_BACKSPACE
+    DELETE = glfw.KEY_DELETE
+    HOME = glfw.KEY_HOME
+    END = glfw.KEY_END
     ENTER = glfw.KEY_ENTER
     TAB = glfw.KEY_TAB
     LEFT = glfw.KEY_LEFT
@@ -97,6 +101,20 @@ _BUTTONS = 8
 # Un teclado humano no llega ni de lejos; lo que llega aquí es un fallo o un
 # script de automatización, y en los dos casos descartar es lo correcto.
 MAX_EVENTS_PER_FRAME = 512
+_EDIT_KEYS = frozenset(
+    (
+        Key.BACKSPACE,
+        Key.DELETE,
+        Key.HOME,
+        Key.END,
+        Key.LEFT,
+        Key.RIGHT,
+        Key.UP,
+        Key.DOWN,
+        Key.TAB,
+        Key.ENTER,
+    )
+)
 
 
 class InputState:
@@ -113,6 +131,8 @@ class InputState:
     el estado de otro, y no se paga una copia por lector.
     """
 
+    REVERSE_TAB = -(_KEYS + 1)
+
     __slots__ = (
         "_button_press",
         "_button_release",
@@ -121,6 +141,8 @@ class InputState:
         "_key_release",
         "_keys",
         "dropped_events",
+        "edit_count",
+        "edit_events",
         "focused",
         "iconified",
         "interrupted",
@@ -140,6 +162,9 @@ class InputState:
         self.mouse_delta = (0.0, 0.0)
         self.scroll = (0.0, 0.0)
         self.dropped_events = 0
+        # Valores positivos Unicode y negativos para teclas de edición.
+        self.edit_events = [0] * MAX_EVENTS_PER_FRAME
+        self.edit_count = 0
         self.focused = True
         self.iconified = False
         # Dura una lectura, incluso si la ventana ya recuperó el foco.
@@ -193,6 +218,8 @@ class Input:
         "_ceros_buttons",
         "_ceros_keys",
         "_dropped",
+        "_edit_count",
+        "_edit_events",
         "_events",
         "_focused",
         "_hooks",
@@ -214,6 +241,8 @@ class Input:
     def __init__(self, window, *, priority_keys=()) -> None:
         """Las teclas prioritarias conservan sus flancos aun con el cupo agotado."""
         self._window = window
+        self._edit_events = [0] * MAX_EVENTS_PER_FRAME
+        self._edit_count = 0
         self._priority_keys = frozenset(priority_keys)
         self.state = InputState()
         self._keys_raw = bytearray(_KEYS)
@@ -254,9 +283,26 @@ class Input:
 
     # -- callbacks: nada de asignar, nada de interpretar --------------------
 
+    def _record_edit(self, code):
+        if self._edit_count >= MAX_EVENTS_PER_FRAME:
+            self._dropped += 1
+            return
+        self._edit_events[self._edit_count] = code
+        self._edit_count += 1
+
+    def _on_char(self, _window, code):
+        if 0 < code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF:
+            self._record_edit(code)
+
     def _on_key(self, _win, key: int, _scancode: int, action: int, _mods: int) -> None:
         if key < 0 or key >= _KEYS:
             return  # GLFW_KEY_UNKNOWN es -1
+        if (
+            action == glfw.REPEAT
+            and key in _EDIT_KEYS
+            and key not in (glfw.KEY_TAB, glfw.KEY_ENTER)
+        ):
+            self._record_edit(-key)
         if action == glfw.REPEAT:
             return  # el autorrepetido no cambia el estado físico ni es flanco
         # El estado FÍSICO se escribe SIEMPRE, antes de mirar el cupo. Cuando
@@ -274,6 +320,13 @@ class Input:
             self._events += 1
         if action == glfw.PRESS:
             self._key_press_raw[key] = 1
+            if key in _EDIT_KEYS:
+                if key == glfw.KEY_TAB and (
+                    _mods & glfw.MOD_SHIFT or self._keys_raw[Key.LEFT_SHIFT]
+                ):
+                    self._record_edit(InputState.REVERSE_TAB)
+                else:
+                    self._record_edit(-key)
         else:
             self._key_release_raw[key] = 1
 
@@ -332,6 +385,7 @@ class Input:
         with ExitStack() as hooks:
             for register, callback in (
                 (glfw.set_key_callback, self._on_key),
+                (glfw.set_char_callback, self._on_char),
                 (glfw.set_mouse_button_callback, self._on_button),
                 (glfw.set_cursor_pos_callback, self._on_cursor),
                 (glfw.set_cursor_enter_callback, self._on_cursor_enter),
@@ -396,6 +450,11 @@ class Input:
         # el primer descarte. El trasvase va aquí y no un `= 0` en update():
         # los callbacks corren en poll_events(), que en Engine.step es ANTERIOR,
         # así que poner a cero a secas borraría justo lo que se acaba de contar.
+        s.edit_count = (
+            self._edit_count if s.focused and not s.interrupted and not s.iconified else 0
+        )
+        s.edit_events, self._edit_events = self._edit_events, s.edit_events
+        self._edit_count = 0
         s.dropped_events = self._dropped
         self._dropped = 0
         self._events = 0

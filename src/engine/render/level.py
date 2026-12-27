@@ -27,20 +27,9 @@ los bytes.
   pase de identificadores se dejó dos fuera y reventaba con cualquier caster que
   declarase rotación.
 
-## Lo que este subsistema NO hace, declarado
-
-El nivel **proyecta** sombra —`draw_geometry` lo entrega al pase de sombras— pero
-**no la recibe**, y no pasa por la BRDF ni por el IBL: su sombreado es difuso
-lambertiano con ambiente, como el del terreno. Meterle el fragment de
-`InstancedMeshFeature` sería copiar sus clusters, sus cascadas y su IBL a un
-segundo sitio, que es exactamente la costura que la Constitución prohíbe. Unificar
-los dos caminos es trabajo de diseño, no de esta tanda.
-
-Tampoco hay **culling por submalla**: una submalla es un grupo de material, y su
-caja envolvente suele ser la del nivel entero, así que descartar por caja no
-descartaría nada. El culling del nivel es un problema de partición espacial —el
-que `TriangleGrid` ya resuelve para la colisión— y entra con el asset que lo
-necesite, no antes.
+La ruta iluminada comparte los recursos y el generador WGSL de las
+instancias. La ruta difusa mínima conserva el uniforme de 80 bytes para
+diagnósticos. El descarte visual no elimina emisores del mapa de sombras.
 """
 
 from __future__ import annotations
@@ -54,7 +43,7 @@ from engine.render.materials import (
     wgsl_material_sampling,
 )
 from engine.render.passes import RenderDestination, RenderStage
-from engine.render.vertex import BASE_LAYOUT, bind_geometry
+from engine.render.vertex import LEVEL_LAYOUT, bind_geometry
 from engine.rhi import (
     BindGroupLayoutDesc,
     Binding,
@@ -101,7 +90,7 @@ struct Camara {{
 {wgsl_material_arrays(3)}
 @group(0) @binding({SLOT_PBR_TABLE}) var<storage, read> material_pbr: array<vec4f>;
 {wgsl_material_sampling()}
-{BASE_LAYOUT.wgsl()}
+{LEVEL_LAYOUT.wgsl()}
 
 struct VSIn {{
     @location(0) pos: vec3f,
@@ -164,6 +153,55 @@ class _Geometria:
         self.scale_vb = None
 
 
+class _Bounds:
+    """Ocho esquinas por rango. Los planos se prueban en clip antes de dividir por w."""
+
+    __slots__ = ("clip", "corners", "extreme", "flags", "mask", "tolerance", "values", "visible")
+
+    def __init__(self, mesh, ranges):
+        count = len(ranges)
+        self.corners = np.ones((count, 8, 4), dtype=np.float32)
+        vertices = np.asarray(mesh.vertices).reshape(-1, 8)
+        indices = np.asarray(mesh.indices).ravel()
+        pattern = np.array([[i & 1, i & 2, i & 4] for i in range(8)], dtype=bool)
+        for index, (start, length, _) in enumerate(ranges):
+            if length:
+                points = vertices[indices[start : start + length], :3]
+                self.corners[index, :, :3] = np.where(
+                    pattern, points.max(axis=0), points.min(axis=0)
+                )
+        self.clip = np.empty_like(self.corners)
+        self.values = np.empty((count, 8), dtype=np.float32)
+        self.extreme = np.empty(count, dtype=np.float32)
+        self.tolerance = np.empty_like(self.extreme)
+        self.flags = np.empty(count, dtype=bool)
+        self.visible = bytearray(count)
+        self.mask = np.frombuffer(self.visible, dtype=bool)
+
+    def _plane(self, values):
+        np.maximum.reduce(values, axis=1, out=self.extreme)
+        np.greater_equal(self.extreme, self.tolerance, out=self.flags)
+        np.logical_and(self.mask, self.flags, out=self.mask)
+
+    def update(self, matrix):
+        np.matmul(self.corners, matrix.reshape(4, 4), out=self.clip)
+        self.mask.fill(True)
+        w = self.clip[:, :, 3]
+        np.abs(w, out=self.values)
+        np.maximum.reduce(self.values, axis=1, out=self.tolerance)
+        self.tolerance *= -4.768372e-7
+        np.minimum(self.tolerance, -1e-5, out=self.tolerance)
+        for axis in range(3):
+            component = self.clip[:, :, axis]
+            np.subtract(w, component, out=self.values)
+            self._plane(self.values)
+            if axis == 2:
+                self._plane(component)
+            else:
+                np.add(w, component, out=self.values)
+                self._plane(self.values)
+
+
 class LevelFeature(RenderFeature):
     """Dibuja un nivel importado, una llamada por submalla. Etapa SCENE.
 
@@ -183,6 +221,7 @@ class LevelFeature(RenderFeature):
 
     __slots__ = (
         "_bind",
+        "_bounds",
         "_camera",
         "_default_slot",
         "_geometry",
@@ -198,11 +237,25 @@ class LevelFeature(RenderFeature):
         "_submeshes",
         "_ub",
         "draws",
+        "frustum_culling",
         "light",
+        "lighting",
         "uploaded_bytes",
     )
 
-    def __init__(self, gfx, mesh, materials, slots=(), *, default_slot=None) -> None:
+    def __init__(
+        self,
+        gfx,
+        mesh,
+        materials,
+        slots=(),
+        *,
+        default_slot=None,
+        lit=False,
+        lights=None,
+        shadow=None,
+        frustum_culling=True,
+    ) -> None:
         self._gfx = gfx
         self._default_slot = SIN_MATERIAL if default_slot is None else int(default_slot)
         self._mesh = mesh
@@ -232,6 +285,21 @@ class LevelFeature(RenderFeature):
                     f"registra uno en la MaterialTable y pásalo, o el nivel saldría "
                     f"pintado con el material 0 sin que nada lo diga"
                 )
+        self.frustum_culling = frustum_culling
+        self._bounds = None
+        self.lighting = None
+        if lit or lights is not None or shadow is not None:
+            from engine.render.instanced import InstancedMeshFeature
+
+            self.lighting = InstancedMeshFeature(
+                gfx,
+                (),
+                None,
+                materials=materials,
+                lights=lights,
+                shadow=shadow,
+                _external_layout=LEVEL_LAYOUT,
+            )
         self._pipeline = None
         self._bind = None
         self._layout = None
@@ -255,7 +323,7 @@ class LevelFeature(RenderFeature):
         default mudo que había antes construía el pipeline de sombra con la
         variante base y proyectaba la sombra de otra escena.
         """
-        return BASE_LAYOUT
+        return LEVEL_LAYOUT
 
     @property
     def submesh_count(self) -> int:
@@ -277,7 +345,7 @@ class LevelFeature(RenderFeature):
             return self._default_slot
         return self._slots[material]
 
-    def set_camera(self, view_proj) -> None:
+    def set_camera(self, view_proj, eye=None) -> None:
         if (
             isinstance(view_proj, np.ndarray)
             and view_proj.dtype == np.float32
@@ -288,13 +356,31 @@ class LevelFeature(RenderFeature):
         else:
             self._camera[:16] = np.asarray(view_proj, dtype=np.float32).reshape(16)
 
+        if self.lighting is not None:
+            self.lighting.set_camera(self._camera[:16], eye=eye)
+
+    def set_pbr(self, params, *, eye=None):
+        if self.lighting is None:
+            raise ValueError("crea el nivel con lit=True para usar PBR")
+        self.lighting.set_pbr(params, eye=eye)
+
+    def set_environment(self, environment, **options):
+        if self.lighting is None:
+            raise ValueError("crea el nivel con lit=True para usar IBL")
+        return self.lighting.set_environment(environment, **options)
+
     def build(self, world, destination: RenderDestination) -> None:
         gfx = self._gfx
-        self._ub = gfx.create_buffer(
-            size=self._camera.nbytes,
-            usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
-            label="level-cam",
-        )
+        self._bounds = _Bounds(self._mesh, self._submeshes)
+        if self.lighting is None:
+            self._ub = gfx.create_buffer(
+                size=self._camera.nbytes,
+                usage=BufferUsage.UNIFORM | BufferUsage.COPY_DST,
+                label="level-cam",
+            )
+        else:
+            self.lighting.set_camera(self._camera[:16])
+            self.lighting.build(world, destination)
 
         vertices = np.ascontiguousarray(self._mesh.vertices, dtype=np.float32)
         index_data = np.ascontiguousarray(self._mesh.indices, dtype=np.uint32)
@@ -316,6 +402,8 @@ class LevelFeature(RenderFeature):
             ),
         )
 
+        if self.lighting is not None:
+            return
         self._layout = BindGroupLayoutDesc(
             bindings=(
                 Binding(
@@ -351,7 +439,7 @@ class LevelFeature(RenderFeature):
         self._pipeline = gfx.create_pipeline(
             PipelineDesc(
                 shader_wgsl=_shader(),
-                vertex_layouts=BASE_LAYOUT.layouts(),
+                vertex_layouts=LEVEL_LAYOUT.layouts(),
                 bind_layouts=(self._layout,),
                 color_formats=destination.color_formats,
                 depth=DepthState(compare=CompareFunction.LESS, write=True),
@@ -407,6 +495,9 @@ class LevelFeature(RenderFeature):
         reloj. En régimen permanente `sync()` devuelve 0 y esto son los 80 B del
         uniforme.
         """
+        if self.lighting is not None:
+            self.uploaded_bytes = self.lighting.extract(frame, sync_materials=sync_materials)
+            return self.uploaded_bytes
         light = self.light
         if light != self._last_light:
             self._light_buf[0] = light[0]
@@ -432,16 +523,30 @@ class LevelFeature(RenderFeature):
         cada draw a su entrada del stream es lo que permite que K materiales
         salgan de un solo buffer de vértices.
         """
+        return self._draw_ranges(render_pass, None)
+
+    def _draw_ranges(self, render_pass, visible):
         bind_geometry(render_pass, self._geometry)
+        emitted = 0
         for i, (first, count, _material) in enumerate(self._submeshes):
-            render_pass.draw_indexed(count, instances=1, first_index=first, first_instance=i)
-        return len(self._submeshes)
+            if visible is None or visible[i]:
+                render_pass.draw_indexed(count, instances=1, first_index=first, first_instance=i)
+                emitted += 1
+        return emitted
 
     def render(self, render_pass) -> None:
-        if self._materials.generation != self._materials_generation:
-            self._rebuild_bind_group()
-        render_pass.set_pipeline(self._pipeline)
-        render_pass.set_bind_group(0, self._bind)
+        if self.lighting is None:
+            if self._materials.generation != self._materials_generation:
+                self._rebuild_bind_group()
+            render_pass.set_pipeline(self._pipeline)
+            render_pass.set_bind_group(0, self._bind)
+        else:
+            self.lighting.bind_scene(render_pass)
+        if self.frustum_culling:
+            self._bounds.update(self._camera[:16])
+            if not self._bounds.mask.all():
+                self.draws = self._draw_ranges(render_pass, self._bounds.visible)
+                return
         self.draws = self.draw_geometry(render_pass)
 
     def close(self) -> None:
@@ -451,6 +556,9 @@ class LevelFeature(RenderFeature):
         La misma regla que `InstancedMeshFeature`, y por la misma razón.
         """
         self._geometry = None
+        self._bounds = None
+        if self.lighting is not None:
+            self.lighting.close()
 
 
 __all__ = ["SIN_MATERIAL", "SLOT_PBR_TABLE", "LevelFeature"]

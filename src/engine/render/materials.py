@@ -301,8 +301,8 @@ class _Ocupante:
     anclado a la capa, lo que se re-sube es por construcción lo que estaba.
     """
 
-    slot: int
     asset: object
+    references: int = 1
 
 
 @dataclass(slots=True)
@@ -355,6 +355,7 @@ class MaterialTable:
         "_pendientes",
         "_por_colocar",
         "_sampler",
+        "_shared",
         "_slots",
         "_tabla_buf",
         "_tabla_cpu",
@@ -368,6 +369,7 @@ class MaterialTable:
         self._gfx = gfx
         self._budget = budget_bytes
         self._slots: list[_Slot] = []
+        self._shared: dict[int, tuple[int, int]] = {}
         self._clases: list[_Clase | None] = [None] * MAX_SIZE_CLASSES
         self._pendientes: list[_Subida] = []
         self._por_colocar: list[int] = []
@@ -655,10 +657,11 @@ class MaterialTable:
         contra una sola vez si son nuevos, y **+26,2 MiB** de RSS que ``close()``
         no devuelve.
         """
-        esperados = sum(
-            1 for s in self._slots if s.asset is not None and self._key_de(s.asset) == key
-        )
-        return max(min(esperados, MAX_LAYERS), INITIAL_LAYERS)
+        unique = {
+            id(s.asset) for s in self._slots if s.asset is not None and self._key_de(s.asset) == key
+        }
+        minimum = 1 if len(unique) == 1 and len(self._slots) > 1 else INITIAL_LAYERS
+        return min(MAX_LAYERS, max(len(unique), minimum))
 
     def _clase_para(self, asset) -> int:
         """Índice de la clase de tamaño de un asset, creándola si hace falta."""
@@ -671,6 +674,12 @@ class MaterialTable:
                 self._clases[i] = self._crear_clase(key, self._capacidad_para(key))
                 self._generation += 1
                 return i
+        for index, bucket in enumerate(self._clases):
+            if not any(bucket.ocupantes):
+                self._clases[index] = self._crear_clase(key, self._capacidad_para(key))
+                self._generation += 1
+                bucket.texture.destroy()
+                return index
         vivas = [c.key for c in self._clases if c is not None]
         raise MaterialError(
             f"no caben más clases de tamaño: {key} sería la {MAX_SIZE_CLASSES + 1}. "
@@ -738,69 +747,77 @@ class MaterialTable:
         )
 
     def _colocar(self, slot: int, asset) -> None:
-        """Asigna clase y capa a un material y encola su subida.
-
-        **Deuda declarada de la Fase 21, con número.** La capa es *por material*,
-        así que N materiales que compartan la misma imagen gastan N capas.
-        `load_gltf_textures` ya deduplica la **decodificación** —devuelve el
-        mismo objeto para todos— pero aquí no se mira la identidad. Medido por la
-        revisión adversarial con 8 materiales sobre una 256² única: **8,0× de
-        VRAM** (2.731 KiB contra los 349.524 B de una capa con sus 9 mips) y 72
-        subidas en vez de 9. Y el techo de `MAX_LAYERS` se agota con el número de
-        materiales en vez de con el de imágenes.
-
-        Duele porque es el caso que el encabezado de este módulo pone como
-        motivación —«veinte materiales comparten un atlas»—, en el eje que las
-        clases de tamaño no cubren.
-
-        No se arregla aquí a propósito: compartir capa exige **contar
-        referencias** en `_liberar`, que hoy hace `ocupantes[capa] = None` sin
-        preguntar, y eso vive en el camino de recarga en caliente de la Fase 5c
-        — el único trozo de este fichero que la revisión declaró no haber
-        auditado. Meterle un cambio de propiedad sin revisión, al cierre de una
-        fase, es como se rompen las cosas silenciosamente.
-        """
-        entrada = self._slots[slot]
-        clase_idx = self._clase_para(asset)
-        clase = self._clases[clase_idx]
-        # Si ya tenía capa en ESTA clase, se reutiliza: una recarga en caliente
-        # del mismo tamaño no debe consumir una capa nueva cada vez (con 4
-        # capas iniciales, cinco guardados se comían el array entero).
-        if entrada.clase == clase_idx and entrada.capa >= 0:
-            capa = entrada.capa
-            clase.ocupantes[capa] = _Ocupante(slot=slot, asset=asset)
+        """Compartir la imagen publicada, conservando independientes los parámetros PBR."""
+        entry = self._slots[slot]
+        location = self._shared.get(id(asset))
+        if location is not None:
+            group, layer = location
+            if entry.clase != group or entry.capa != layer:
+                self._liberar(slot)
+                self._clases[group].ocupantes[layer].references += 1
         else:
-            # Crecer ANTES de liberar. Al revés, una clase que ya no puede
-            # crecer se llevaba por delante la capa vieja del material antes de
-            # descubrirlo: el material se quedaba blanco y encima perdía su
-            # sitio anterior, que seguía siendo válido.
-            if len(clase.ocupantes) >= clase.capacity:
-                self._crecer_clase(clase_idx)
-                clase = self._clases[clase_idx]
+            group = self._clase_para(asset)
+            bucket = self._clases[group]
+            if entry.clase == group and bucket.ocupantes[entry.capa].references == 1:
+                layer = entry.capa
+            else:
+                layer = next(
+                    (i for i, item in enumerate(bucket.ocupantes) if item is None),
+                    len(bucket.ocupantes),
+                )
+            # Validar antes de liberar la capa actual, incluso al reutilizarla.
+            uploads = self._subidas_de(bucket.texture, asset, layer)
+            if layer >= bucket.capacity:
+                self._crecer_clase(group)
+                bucket = self._clases[group]
+                uploads = self._subidas_de(bucket.texture, asset, layer)
             self._liberar(slot)
-            capa = len(clase.ocupantes)
-            clase.ocupantes.append(_Ocupante(slot=slot, asset=asset))
-        entrada.clase, entrada.capa = clase_idx, capa
-        entrada.asset = asset
-        self._tabla_cpu[slot] = np.uint32((clase_idx << 16) | capa)
+            occupant = _Ocupante(asset)
+            if layer == len(bucket.ocupantes):
+                bucket.ocupantes.append(occupant)
+            else:
+                bucket.ocupantes[layer] = occupant
+            self._shared[id(asset)] = (group, layer)
+            self._pendientes.extend(uploads)
+        entry.clase, entry.capa = group, layer
+        entry.asset = asset
+        self._tabla_cpu[slot] = np.uint32((group << 16) | layer)
         self._tabla_sucia = True
-        self._encolar(clase.texture, asset, capa)
 
     def _liberar(self, slot: int) -> None:
-        """Suelta la capa anterior de un material que cambió de clase.
-
-        La capa no se reutiliza: compactar obligaría a reescribir los índices de
-        todos los materiales por encima, y el número de recargas con cambio de
-        tamaño en una sesión es pequeño. Queda declarado como fuga acotada por
-        ``MAX_LAYERS``.
-        """
-        entrada = self._slots[slot]
-        if entrada.clase < 0:
+        entry = self._slots[slot]
+        if entry.clase < 0:
             return
-        clase = self._clases[entrada.clase]
-        if clase is not None and 0 <= entrada.capa < len(clase.ocupantes):
-            clase.ocupantes[entrada.capa] = None
-        entrada.clase = entrada.capa = -1
+        bucket = self._clases[entry.clase]
+        layer = entry.capa
+        occupant = bucket.ocupantes[layer]
+        occupant.references -= 1
+        if not occupant.references:
+            del self._shared[id(occupant.asset)]
+            bucket.ocupantes[layer] = None
+            self._pendientes = [
+                upload
+                for upload in self._pendientes
+                if upload.texture is not bucket.texture or upload.capa != layer
+            ]
+        entry.clase = entry.capa = -1
+
+    def release(self, slot: int) -> None:
+        """Retirar un material sin desplazar ni reutilizar su índice lógico."""
+        if not 0 <= slot < len(self._slots):
+            raise IndexError("material fuera de rango")
+        self._liberar(slot)
+        self._slots[slot] = _Slot(handle=None)
+        if slot in self._por_colocar:
+            self._por_colocar.remove(slot)
+        self._tabla_cpu[slot] = SIN_RESOLVER
+        self._tabla_sucia = True
+
+    def layer_references(self, slot: int) -> int:
+        entry = self._slots[slot]
+        if entry.clase < 0:
+            return 0
+        return self._clases[entry.clase].ocupantes[entry.capa].references
 
     def _subidas_de(self, textura, asset, capa: int) -> list[_Subida]:
         """Parte una textura en subidas por nivel. **No toca el estado.**
@@ -845,10 +862,41 @@ class MaterialTable:
             )
         return salida
 
-    def _encolar(self, textura, asset, capa: int) -> None:
-        self._pendientes.extend(self._subidas_de(textura, asset, capa))
-
-    # -- por frame ---------------------------------------------------------
+    def _replace_shared(self, changed):
+        """Si todos los usuarios cambian juntos no hace falta una capa adicional."""
+        updates = {}
+        for slot in changed:
+            entry = self._slots[slot]
+            if entry.clase < 0 or id(entry.asset) in self._shared:
+                continue
+            bucket = self._clases[entry.clase]
+            previous = bucket.ocupantes[entry.capa]
+            if previous.references > 1 and bucket.key == self._key_de(entry.asset):
+                key = (entry.clase, entry.capa, id(entry.asset))
+                updates[key] = updates.get(key, 0) + 1
+        for (group, layer, identity), count in updates.items():
+            bucket = self._clases[group]
+            previous = bucket.ocupantes[layer]
+            if previous.references != count or identity in self._shared:
+                continue
+            asset = next(
+                self._slots[index].asset
+                for index in changed
+                if id(self._slots[index].asset) == identity
+            )
+            try:
+                uploads = self._subidas_de(bucket.texture, asset, layer)
+            except MaterialError:
+                continue
+            self._pendientes = [
+                item
+                for item in self._pendientes
+                if item.texture is not bucket.texture or item.capa != layer
+            ]
+            del self._shared[id(previous.asset)]
+            previous.asset = asset
+            self._shared[identity] = (group, layer)
+            self._pendientes.extend(uploads)
 
     def sync(self) -> int:
         """Coloca lo que haya llegado y sube lo pendiente. Devuelve bytes.
@@ -876,14 +924,20 @@ class MaterialTable:
             nuevos.append(slot)
 
         # SEGUNDA pasada: colocar, ya con todos los tamaños del lote a la vista.
+        if len(nuevos) > 1:
+            self._replace_shared(nuevos)
         for slot in nuevos:
             try:
                 self._colocar(slot, self._slots[slot].asset)
             except MaterialError as exc:
                 # Con el frame abierto: un raise aquí mata el proceso, y como
                 # la versión ya está consumida el fallo no se repite cada frame.
-                self._tabla_cpu[slot] = SIN_RESOLVER
-                self._tabla_sucia = True
+                entry = self._slots[slot]
+                if entry.clase >= 0:
+                    entry.asset = self._clases[entry.clase].ocupantes[entry.capa].asset
+                else:
+                    self._tabla_cpu[slot] = SIN_RESOLVER
+                    self._tabla_sucia = True
                 _log.error("material %d sin capa: %s", slot, exc)
 
         escritos = 0
@@ -941,6 +995,9 @@ class MaterialTable:
                 clase.texture.destroy()
                 self._clases[i] = None
         self._pendientes.clear()
+        self._shared.clear()
+        self._slots.clear()
+        self._por_colocar.clear()
         if self._dummy is not None:
             self._dummy.destroy()
             self._dummy = None

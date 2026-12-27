@@ -28,6 +28,7 @@ def entrada(monkeypatch):
 
 _CALLBACKS = (
     "set_key_callback",
+    "set_char_callback",
     "set_mouse_button_callback",
     "set_cursor_pos_callback",
     "set_cursor_enter_callback",
@@ -261,7 +262,7 @@ class TestCicloDeVida:
             monkeypatch.setattr(glfw, nombre, lambda _, fn, n=nombre: instalar(n, fn))
         with pytest.raises(RuntimeError, match="fallo provocado"):
             Input(_VentanaFalsa())
-        assert len(instalados) == 6
+        assert len(instalados) == len(_CALLBACKS) - 1
         assert all(getattr(fn, "__self__", None) is None for fn in instalados.values())
 
     def test_close_no_desregistra_con_None(self, monkeypatch) -> None:

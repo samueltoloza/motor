@@ -613,6 +613,7 @@ class InstancedMeshFeature(RenderFeature):
         clusters: ClusterGrid | None = None,
         point_shadow: PointShadowMap | None = None,
         pick_entities: bool = False,
+        _external_layout: InstanceLayout | None = None,
     ) -> None:
         """``meshes`` es una malla suelta o una secuencia de ``MeshGroup``.
 
@@ -718,7 +719,9 @@ class InstancedMeshFeature(RenderFeature):
         self._camera = np.zeros(20, dtype=np.float32)
 
         grupos = meshes if isinstance(meshes, (list, tuple)) else [MeshGroup(mesh=meshes)]
-        if not grupos:
+        if _external_layout is not None:
+            self._layout_inst = _external_layout
+        elif not grupos:
             raise MeshLayoutError("InstancedMeshFeature sin ninguna malla")
         self._grupos: list[_Grupo] = []
         for i, g in enumerate(grupos):
@@ -1409,7 +1412,7 @@ class InstancedMeshFeature(RenderFeature):
             self._cluster_view[:] = np.asarray(view, dtype=np.float32).reshape(4, 4)
             self._cluster_view_puesta = True
 
-    def extract(self, frame: Frame) -> int:
+    def extract(self, frame: Frame, *, sync_materials: bool = True) -> int:
         """Una escritura por tabla, cada una en su offset del mismo buffer.
 
         El dimensionado ocurre ANTES de escribir nada: crecer a mitad del
@@ -1422,7 +1425,8 @@ class InstancedMeshFeature(RenderFeature):
         # anterior, y el resto de la extracción asume buffers coherentes.
         for grupo in self._grupos:
             written += self._sincronizar_malla(grupo)
-        written += self._materials.sync()
+        if sync_materials:
+            written += self._materials.sync()
         if self._materials.generation != self._materials_generation:
             self._rebuild_bind_group()
         gfx.write_buffer(self._ub, self._camera)
@@ -1527,9 +1531,15 @@ class InstancedMeshFeature(RenderFeature):
         mientras el asset todavía viaja por el IOThread. Es el caso normal, no
         un error.
         """
+        self.bind_scene(render_pass)
+        self.draw_geometry(render_pass)
+
+    def bind_scene(self, render_pass):
+        """Enlaza la iluminación común antes de emitir instancias o rangos del nivel."""
+        if self._materials.generation != self._materials_generation:
+            self._rebuild_bind_group()
         render_pass.set_pipeline(self._pipeline)
         render_pass.set_bind_group(0, self._bind_group)
-        self.draw_geometry(render_pass)
 
     @property
     def group_count(self) -> int:

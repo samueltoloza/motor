@@ -333,12 +333,14 @@ class _Pintor(RenderFeature):
         texturas = load_gltf_textures(gltf, binario, materiales, used=usados)
         slots = register_gltf_materials(self.tabla, materiales, used=usados, textures=texturas)
         self.feature = LevelFeature(self.gfx, malla, self.tabla, slots)
+        self.feature.frustum_culling = False
         recursos.callback(self.feature.close)
         if runtime is None:
             self.feature.build(None, RenderDestination.of_color(self.gfx.surface_format))
         self.moviles = []
         for extra in extras:
             pieza = LevelFeature(self.gfx, extra, self.tabla, slots)
+            pieza.frustum_culling = False
             recursos.callback(pieza.close)
             if runtime is None:
                 pieza.build(None, RenderDestination.of_color(self.gfx.surface_format))

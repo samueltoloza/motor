@@ -389,7 +389,10 @@ class ValleyScene(RenderFeature):
         self.renderer = renderer
 
     def build(self, world, destination):
-        pass
+        # Las capturas aisladas conservan todos los rangos para los bancos.
+        self.renderer.feature.frustum_culling = True
+        for part in self.renderer.moviles:
+            part.frustum_culling = True
 
     def extract(self, frame):
         self.session.render(self.renderer.prepare_view)

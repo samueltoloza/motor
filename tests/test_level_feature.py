@@ -319,7 +319,7 @@ class TestEnLaGpu:
         streams donde la geometría tenía cinco, y la sombra salía de otra escena
         — 39,6 px de error contra una puerta de 1 px, sin que el banco lo viera.
         """
-        from engine.render.vertex import BASE_LAYOUT, caster_layout
+        from engine.render.vertex import LEVEL_LAYOUT, caster_layout
 
         feature, _ = _montar(gfx)
-        assert caster_layout(feature) is BASE_LAYOUT
+        assert caster_layout(feature) is LEVEL_LAYOUT

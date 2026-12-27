@@ -45,8 +45,12 @@ class Widget:
     comando: str = ""
     activo: bool = True
     etiqueta: str = ""
+    editable: bool = False
+    max_length: int = 256
 
     def __post_init__(self) -> None:
+        if type(self.max_length) is not int or self.max_length < 0:
+            raise ValueError("longitud máxima inválida")
         if self.ancho <= 0 or self.alto <= 0:
             raise ValueError(f"widget {self.comando!r} con tamaño {self.ancho}×{self.alto}")
         # Un `z` no finito se lleva TODOS los clics: `argmax` sobre `-inf`
@@ -68,10 +72,29 @@ class Ui:
     es lo que convierte 23 µs en milisegundos.
     """
 
-    __slots__ = ("_activos", "_alto", "_ancho", "_dirty", "_x", "_y", "_z", "widgets")
+    __slots__ = (
+        "_activos",
+        "_alto",
+        "_ancho",
+        "_cursor",
+        "_dirty",
+        "_fields",
+        "_focus",
+        "_order",
+        "_x",
+        "_y",
+        "_z",
+        "revision",
+        "widgets",
+    )
 
     def __init__(self, widgets=()) -> None:
+        self.revision = 0
         self.widgets: list[Widget] = []
+        self._focus = NADA
+        self._cursor = 0
+        self._fields: dict[int, str] = {}
+        self._order = []
         self._x = np.zeros(0, dtype=np.float32)
         self._y = np.zeros(0, dtype=np.float32)
         self._ancho = np.zeros(0, dtype=np.float32)
@@ -88,12 +111,19 @@ class Ui:
     def add(self, widget: Widget) -> int:
         """Añade un widget y devuelve su índice. El índice **es** el orden de
         registro, y con él se desempatan los z iguales."""
+        if widget.editable:
+            self._fields[len(self.widgets)] = widget.etiqueta[: widget.max_length]
         self.widgets.append(widget)
+        self.revision += 1
         self._dirty = True
         return len(self.widgets) - 1
 
     def clear(self) -> None:
         self.widgets.clear()
+        self._fields.clear()
+        self._focus = NADA
+        self._cursor = 0
+        self.revision += 1
         self._dirty = True
 
     def _ensure_compiled(self) -> None:
@@ -120,7 +150,14 @@ class Ui:
         self._y = np.array([w.y for w in self.widgets], dtype=np.float32).reshape(n)
         self._ancho = np.array([w.ancho for w in self.widgets], dtype=np.float32).reshape(n)
         self._alto = np.array([w.alto for w in self.widgets], dtype=np.float32).reshape(n)
-        self._z = np.array([w.z for w in self.widgets], dtype=np.float32).reshape(n)
+        self._z = np.array([w.z for w in self.widgets], dtype=np.float64).reshape(n)
+        # Convertir el orden IEEE finito a claves enteras para radix sort estable.
+        self._z[self._z == 0] = 0
+        keys = self._z.view(np.uint64).copy()
+        negative = self._z < 0
+        keys[negative] = ~keys[negative]
+        keys[~negative] ^= np.uint64(1 << 63)
+        self._order = np.argsort(keys, kind="stable").tolist()
         self._activos = np.array([w.activo for w in self.widgets], dtype=bool).reshape(n)
 
     def hit(self, x: float, y: float) -> int:
@@ -164,6 +201,7 @@ class Ui:
         nada es indistinguible de un botón mal colocado.
         """
         indice = self.hit(x, y)
+        self.set_focus(indice)
         if indice == NADA:
             return ""
         comando = self.widgets[indice].comando
@@ -175,6 +213,109 @@ class Ui:
                 )
             fn()
         return comando
+
+    @property
+    def draw_order(self):
+        self._ensure_compiled()
+        return self._order
+
+    @property
+    def focus(self):
+        return self._focus
+
+    @property
+    def cursor(self):
+        return self._cursor
+
+    def set_focus(self, index):
+        if index != NADA and (not 0 <= index < len(self.widgets) or not self.widgets[index].activo):
+            raise ValueError("el control no puede recibir el foco")
+        self.revision += 1
+        self._focus = index
+        self._cursor = len(self._fields.get(index, ""))
+
+    def move_focus(self, direction=1):
+        size = len(self.widgets)
+        index = self._focus
+        if index == NADA and direction < 0:
+            index = 0
+        for _ in range(size):
+            index = (index + (1 if direction > 0 else -1)) % size
+            if self.widgets[index].activo:
+                self.set_focus(index)
+                return index
+        return NADA
+
+    def text(self, index):
+        return self._fields[index]
+
+    def insert(self, text):
+        if self._focus not in self._fields:
+            return
+        value = self._fields[self._focus]
+        limit = self.widgets[self._focus].max_length - len(value)
+        fragment = "".join(char for char in text if char.isprintable())[:limit]
+        self._fields[self._focus] = value[: self._cursor] + fragment + value[self._cursor :]
+        self.revision += 1
+        self._cursor += len(fragment)
+
+    def _edit(self, key):
+        from engine.platform import Key
+
+        value = self._fields[self._focus]
+        self.revision += 1
+        index = self._cursor
+        if key == Key.BACKSPACE and index > 0:
+            self._fields[self._focus] = value[: index - 1] + value[index:]
+            self._cursor -= 1
+        elif key == Key.DELETE:
+            self._fields[self._focus] = value[:index] + value[index + 1 :]
+        elif key == Key.LEFT:
+            self._cursor = max(0, index - 1)
+        elif key == Key.RIGHT:
+            self._cursor = min(len(value), index + 1)
+        elif key == Key.HOME:
+            self._cursor = 0
+        elif key == Key.END:
+            self._cursor = len(value)
+
+    def update(self, state, pad=None):
+        """Procesa una muestra consolidada y devuelve el comando activado, si lo hay."""
+        from engine.platform import GamepadButton, Key
+
+        if state.interrupted or not state.focused or state.iconified:
+            return ""
+        command = ""
+        for index in range(state.edit_count):
+            code = state.edit_events[index]
+            if code > 0:
+                self.insert(chr(code))
+                continue
+            if code == state.REVERSE_TAB:
+                self.move_focus(-1)
+                continue
+            key = -code
+            if key == Key.TAB:
+                self.move_focus()
+            elif key == Key.UP:
+                self.move_focus(-1)
+            elif key == Key.DOWN:
+                self.move_focus()
+            elif key == Key.ENTER and self._focus != NADA:
+                command = self.widgets[self._focus].comando
+            elif self._focus in self._fields:
+                self._edit(key)
+            elif key == Key.LEFT or key == Key.RIGHT:
+                self.move_focus(-1 if key == Key.LEFT else 1)
+        if pad is not None and pad.connected:
+            press = pad.press
+            if press[GamepadButton.DPAD_UP] or press[GamepadButton.DPAD_LEFT]:
+                self.move_focus(-1)
+            elif press[GamepadButton.DPAD_DOWN] or press[GamepadButton.DPAD_RIGHT]:
+                self.move_focus()
+            if press[GamepadButton.A] and self._focus != NADA:
+                command = self.widgets[self._focus].comando
+        return command
 
     def hit_many(self, puntos: np.ndarray) -> np.ndarray:
         """Hit-test de N puntos a la vez, `(n, 2)` → `(n,)` de índices.

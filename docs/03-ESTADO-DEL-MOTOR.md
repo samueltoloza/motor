@@ -1,6 +1,10 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-27 · Fases 0–31 integradas. Último informe de [Fase 33](fase33-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+**Fecha de revisión** 2026-12-27 · Fases 0–31 integradas. Último informe de [Fase 34](fase34-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+
+### [Fase 34](fase34-informe.md) · Iluminación de niveles, materiales e interfaz
+
+Los niveles pueden compartir PBR, IBL y cascadas con las instancias. El motor descarta rangos fuera de cámara, comparte texturas y permite editar campos y navegar por teclado y mando. Comprobaciones de píxeles y navegación simulada. La medición en PC sigue separada.
 
 ### [Fase 33](fase33-informe.md) · PNG nativo y colisión por instancias
 

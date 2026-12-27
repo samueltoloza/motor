@@ -65,6 +65,7 @@ class InstanceLayout:
 
     rotation: bool = False
     scale: bool = False
+    world_space: bool = False
 
     @property
     def bytes_per_instance(self) -> int:
@@ -134,6 +135,8 @@ class InstanceLayout:
 
     def expr_scale(self, entry: str = "in") -> str:
         """La escala de esta instancia, o la heredada del WGSL de la Fase 4."""
+        if self.world_space:
+            return "vec3f(1.0)"
         return f"{entry}.iscale" if self.scale else f"vec3f({DEFAULT_SCALE})"
 
     def wgsl(self) -> str:
@@ -160,6 +163,7 @@ fn instance_world(pos: vec3f, ipos: vec3f, iquat: vec4f, iscale: vec3f) -> vec3f
 #: antes de la Fase 11, hasta el `0.5` incluido. Es el valor por omisión para
 #: que ninguna escena existente cambie un solo píxel al abrir esta fase.
 BASE_LAYOUT = InstanceLayout()
+LEVEL_LAYOUT = InstanceLayout(world_space=True)
 
 #: Compatibilidad: el layout plano que importaban los tres pipelines. Se
 #: mantiene porque el motor tiene bancos que lo comparan y porque la variante

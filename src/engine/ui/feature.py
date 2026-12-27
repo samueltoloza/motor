@@ -21,14 +21,29 @@ def draw(ui: Ui, overlay, *, margen: float = 6.0) -> int:
     ordenaciones sean la misma no es casualidad: si divergieran, el usuario
     haría clic en lo que ve y contestaría otro.
     """
-    orden = sorted(range(len(ui.widgets)), key=lambda i: (ui.widgets[i].z, i))
+    batch = getattr(type(overlay), "enqueue_widgets", None)
+    if batch is not None:
+        return batch(overlay, ui, margen, _paint)
+    return _paint(ui, overlay, margen)
+
+
+def _paint(ui, overlay, margen):
+    orden = ui.draw_order
     for i in orden:
         w = ui.widgets[i]
         if not w.activo:
             continue
         overlay.panel_rect(w.x, w.y, w.ancho, w.alto)
-        if w.etiqueta:
-            overlay.label(w.x + margen, w.y + w.alto - margen, w.etiqueta)
+        label = ui.text(i) if w.editable else w.etiqueta
+        if i == ui.focus:
+            label = label[: ui.cursor] + "|" + label[ui.cursor :] if w.editable else "| " + label
+        width = getattr(overlay, "glyph_width", None)
+        if isinstance(width, (float, int)) and width > 0:
+            capacity = max(0, int((w.ancho - 2 * margen) // width))
+            start = max(0, ui.cursor + 1 - capacity) if w.editable and i == ui.focus else 0
+            label = label[start : start + capacity]
+        if label:
+            overlay.label(w.x + margen, w.y + w.alto - margen, label)
     return len(orden)
 
 
