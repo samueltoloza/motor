@@ -214,6 +214,7 @@ def build_extension(
         compiler,
         "/nologo",
         "/O2",
+        "/MD",  # comparte ucrtbase.dll con CPython (evita divergencias de 1 ULP en libm)
         *(["/arch:AVX2"] if module == "camera_ext" else []),
         "/LD",
         f"/I{include}",
