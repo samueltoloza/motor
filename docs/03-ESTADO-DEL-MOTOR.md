@@ -1,10 +1,14 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-27 · Fases 0–31 integradas. Último informe de [Fase 36](fase36-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+**Fecha de revisión** 2026-12-27 · Último informe de [Fase 37](fase37-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+
+### [Fase 37](fase37-informe.md) · Subsistemas de propósito general
+
+El motor incorpora NavMesh con A*, dinámica de cuerpos rígidos 3D, streaming Ogg Vorbis y Opus, catálogos i18n y módulos Lua y WebAssembly. La demostración de los cinco subsistemas funciona sin ventana. Se verificaron el solucionador nativo de Windows y la referencia portable en Windows y Linux.
 
 ### [Fase 36](fase36-informe.md) · Repetición de partidas del Valle
 
-ReplayTape conserva las órdenes de juego y permite verificar la simulación sin ventana. La prueba física del PC guarda y vuelve a ejecutar la sesión manual. La repetición cubre el caso de diagnóstico del Valle. El resto de subsistemas opcionales sigue sin una necesidad demostrada en los juegos del repositorio.
+ReplayTape conserva las órdenes de juego y permite verificar la simulación sin ventana. La prueba física del PC guarda y vuelve a ejecutar la sesión manual. La repetición cubre el caso de diagnóstico del Valle.
 
 ### [Fase 35](fase35-informe.md) · Distribución, escenas, red y editor
 

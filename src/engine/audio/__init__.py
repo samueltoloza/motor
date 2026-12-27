@@ -28,6 +28,7 @@ from engine.audio.listener import (
     gains_by_distance,
 )
 from engine.audio.mixer import BLOQUE, FRECUENCIA, PROFUNDIDAD, AudioRing, Mixer, Voice, tono
+from engine.audio.ogg import OggStream, load_ogg
 from engine.audio.panning import (
     AZIMUT_MAX,
     AZIMUT_MIN,
@@ -51,6 +52,7 @@ __all__ = [
     "Listener",
     "Mixer",
     "NullDevice",
+    "OggStream",
     "SampleRateMismatch",
     "SounddeviceDevice",
     "UnsupportedAudioFormat",
@@ -61,6 +63,7 @@ __all__ = [
     "gains_by_distance",
     "ganancias",
     "ganancias_lineales",
+    "load_ogg",
     "load_wav",
     "potencia_db",
     "save_wav",

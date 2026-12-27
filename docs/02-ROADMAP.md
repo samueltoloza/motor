@@ -1247,12 +1247,13 @@ en `O(n)` con foco y navegación por mando verificados.
 probado con límite de memoria, canal de red cifrado/HMAC, CI verde en más de un
 SO y primer flujo de edición reproducible.
 
-### Fase 36 — Subsistemas avanzados (opcionales, bajo demanda de juego)
+### Fase 36 — Subsistemas avanzados y repetición de partidas
 
-**[Estado de la entrega](fase36-informe.md)** · La repetición cubre el caso de diagnóstico del Valle. El resto de subsistemas opcionales sigue sin una necesidad demostrada en los juegos del repositorio.
+**[Estado de la entrega](fase36-informe.md)** · La repetición cubre el caso de diagnóstico del Valle. El director amplió el alcance en la Fase 37.
 
-Con la Fase 35 el núcleo del motor queda cubierto. Estos subsistemas se
-incorporan **solo cuando un juego real los necesite**, evaluando **C o Rust
+La fase 36 priorizó las necesidades de los juegos del repositorio.
+Desde la fase 37 también se incorporan capacidades generales por encargo
+del director, evaluando **C o Rust
 (`METH_FASTCALL`)** en los que tengan coste de CPU significativo (física,
 navegación, decodificación de audio) y conservando *fallback* en Python:
 
@@ -1268,9 +1269,25 @@ navegación, decodificación de audio) y conservando *fallback* en Python:
 - **Ecosistema comercial:** localización (i18n), accesibilidad, *replay* y
   telemetría de partidas, y scripting embebido para *mods* (Lua/WASM).
 
-**Criterio de salida:** cada subsistema de esta fase se abre únicamente
-respaldado por un caso de uso en un juego real, con ADR, benchmark pareado y
-pruebas propias.
+La fase 36 cerró la repetición con un caso de uso en el Valle, ADR,
+benchmark pareado y pruebas propias.
+
+### Fase 37 — Subsistemas de propósito general
+
+**[Estado de la entrega](fase37-informe.md)** · Una misma demostración
+ejecuta las cinco capacidades solicitadas sin depender de los juegos.
+
+- Navegación sobre suelo triangulado y rejillas con NavMesh y A*.
+- Cuerpos rígidos 3D, inercia, contactos, uniones y figura articulada.
+- Lectura progresiva de Ogg Vorbis y Opus con el mezclador existente.
+- Traducción de mensajes, números y plurales por idioma.
+- Módulos Lua 5.4 y WebAssembly para lógica de juego.
+
+Cada subsistema tiene una interfaz pública, ejemplo, ADR, medición pareada
+y pruebas de regresión. La extensión de impulsos C es opcional y se
+contrasta con Python. El trabajo de audio de esta entrega cubre los
+códecs solicitados. La reverberación, oclusión, efectos de render,
+accesibilidad y telemetría de partidas mantienen alcance propio.
 
 ---
 

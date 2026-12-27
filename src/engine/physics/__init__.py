@@ -16,14 +16,21 @@ from engine.physics.motion import (
     integrate,
     masses_to_inverse,
 )
+from engine.physics.rigid import Contact, Joint, RigidBody, RigidWorld, add_ragdoll, axis_angle
 
 __all__ = [
     "CRITERION_DT",
     "GRAVITY",
     "CollisionWorld",
+    "Contact",
+    "Joint",
     "PhysicsStats",
+    "RigidBody",
+    "RigidWorld",
+    "add_ragdoll",
     "analytic_fall",
     "apply_impulse",
+    "axis_angle",
     "integrate",
     "masses_to_inverse",
 ]

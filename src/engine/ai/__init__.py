@@ -17,6 +17,7 @@ compone, porque el eje del motor es que el gameplay se escribe en Python y el
 motor aporta el camino de datos.
 """
 
+from engine.ai.navigation import NavMesh, NavPath
 from engine.ai.slicing import NUNCA, SliceScheduler
 from engine.ai.utility import Consideration, Curve, UtilityBrain, UtilityPolicy
 
@@ -24,6 +25,8 @@ __all__ = [
     "NUNCA",
     "Consideration",
     "Curve",
+    "NavMesh",
+    "NavPath",
     "SliceScheduler",
     "UtilityBrain",
     "UtilityPolicy",

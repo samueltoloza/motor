@@ -10,6 +10,8 @@ es `arcomotor-engine`. `motor` en PyPI pertenece a otro proyecto.
 
 ### Añadido
 
+- [Subsistemas de propósito general](docs/fase37-informe.md). El motor incorpora NavMesh con A*, dinámica de cuerpos rígidos 3D, streaming Ogg Vorbis y Opus, catálogos i18n y módulos Lua y WebAssembly.
+
 - [Repetición de partidas del Valle](docs/fase36-informe.md). ReplayTape conserva las órdenes de juego y permite verificar la simulación sin ventana. La prueba física del PC guarda y vuelve a ejecutar la sesión manual.
 
 - [Distribución, escenas, red y editor](docs/fase35-informe.md). El paquete arcomotor-engine incorpora lectura progresiva de zonas, transporte autenticado opcional y editor de niveles con grafo de acciones.

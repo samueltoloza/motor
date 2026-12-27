@@ -186,7 +186,7 @@ def construir(*, verboso: bool = True, destino: Path | None = None) -> int:
         print(f"flags: {' '.join(FLAGS)} /link {' '.join(FLAGS_ENLAZADO)}")
         print(f"construido en {ms:.0f} ms")
     if destino is None:
-        for module in ("camera_ext", "kernels"):
+        for module in ("camera_ext", "kernels", "rigid_ext"):
             result = build_extension(module, environment=entorno, compiler=cl, verbose=verboso)
             if result:
                 return result
@@ -247,6 +247,7 @@ def limpiar() -> int:
         "motor_native.dll",
         "camera_ext*.pyd",
         "kernels*.pyd",
+        "rigid_ext*.pyd",
         "*.obj",
         "*.exp",
         "*.lib",

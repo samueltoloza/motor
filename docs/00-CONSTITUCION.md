@@ -47,6 +47,15 @@ La regla original «solo Python puro hasta que el perfilador demuestre lo contra
    aisladas tras `engine.net.SecureLink`, sin exponer la biblioteca a los juegos.
    Véase [ADR-0019](adr/ADR-0019-plataforma.md).
 
+6. `soundfile` y libsndfile para Ogg Vorbis y Opus en engine.audio.
+7. `lupa` y `wasmtime` para ejecutar Lua y WebAssembly en engine.scripting.
+8. `Babel` como datos lingüísticos y reglas CLDR en engine.i18n.
+
+Enmienda de fase 37. Los códecs, los intérpretes y los datos CLDR se admiten
+como fronteras de interoperabilidad. Se cargan al usar cada API. Cada instancia
+pertenece a su hilo de ejecución y los juegos no dependen de sus tipos.
+Véanse ADR-0023, ADR-0024 y ADR-0025.
+
 Criterios de admisión que toda entrada cumple: es frontera hardware/OS o primitiva de datos estándar del ecosistema; publica wheels binarios oficiales para Windows; suelta el GIL en operaciones largas o documenta su thread-safety; es sustituible detrás de una interfaz del motor.
 
 ## 3. Runtime normativo
@@ -164,6 +173,6 @@ Cada capa del motor declara su contrato de recargabilidad. Un sistema no puede r
 
 - Trabajo por fases ([Roadmap](02-ROADMAP.md)). Ninguna fase se abre sin cerrar la anterior con sus criterios de salida medidos.
 - Cada fase incluye: diseño, arquitectura, implementación, pruebas, benchmarks, perfilado, documentación y revisión crítica.
-- **Vertical slice obligatorio y temprano:** un juego de simulación con IA por-entidad (el caso que más tensiona el techo de CPython), con presupuesto de frame medido en p99. Los subsistemas nuevos se justifican porque el slice los necesita.
+- **Vertical slice obligatorio y temprano:** un juego de simulación con IA por-entidad (el caso que más tensiona el techo de CPython), con presupuesto de frame medido en p99. A partir de la fase 37, un subsistema se justifica por una necesidad del juego o por una capacidad general que solicite el director para el motor. Cada capacidad exige un consumidor ejecutable y pruebas propias.
 - Toda decisión arquitectónica significativa se registra como ADR (contexto, decisión, alternativas, riesgos, deuda de verificación).
 - Releases públicas tempranas y frecuentes; el motor es instalable como biblioteca componible (`pip install`), no solo como framework monolítico. La supervivencia de un motor es un problema social, no solo técnico.

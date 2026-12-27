@@ -10,6 +10,10 @@ dependencies = [
     "wgpu>=0.31,<0.32",
     "glfw>=2.7,<3",
     "cryptography>=46,<52",
+    "soundfile>=0.14,<0.15",
+    "babel>=2.19,<3",
+    "lupa>=2.9,<3",
+    "wasmtime>=51,<52",
     # Nivel B — lenguaje de datos
     "numpy>=2.4,<3",
 ]

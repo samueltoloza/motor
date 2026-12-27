@@ -66,7 +66,17 @@ class Voice:
     midiendo lo mismo que medía.
     """
 
-    __slots__ = ("azimut", "bucle", "ganancia", "onda", "posicion", "viva", "world_pos")
+    __slots__ = (
+        "_block",
+        "_stream",
+        "azimut",
+        "bucle",
+        "ganancia",
+        "onda",
+        "posicion",
+        "viva",
+        "world_pos",
+    )
 
     def __init__(
         self,
@@ -95,22 +105,37 @@ class Voice:
                 f"sonaría a canales alternados al doble de frecuencia. Pasa por "
                 f"engine.audio.decode.to_mono, que declara la mezcla de canales"
             )
+        self._stream = self._block = None
         self.onda = onda
         if self.onda.size == 0:
             raise ValueError("una voz sin muestras no es una voz")
+        self._configure(azimut, ganancia, bucle, world_pos)
+
+    @classmethod
+    def from_stream(cls, stream, *, azimuth=0.0, gain=1.0, loop=False, world_pos=None):
+        """La fuente pertenece al llamador. Una fuente por voz simultánea."""
+        voice = cls.__new__(cls)
+        voice.onda = None
+        voice._stream = stream
+        voice._block = np.empty(BLOQUE, dtype=np.float32)
+        voice._configure(azimuth, gain, loop, world_pos)
+        voice.posicion = stream.position
+        return voice
+
+    def _configure(self, azimuth, gain, loop, world_pos):
         # Finitud comprobada en la puerta: `np.clip` **no acota NaN**, así que
         # una sola voz con azimut NaN se llevaba la mezcla entera por delante
         # —medido: 512 de 512 muestras NaN con nueve voces buenas— con
         # `voces_activas=10`, `push=True`, `pop=True` y `underruns=0`. Silencio
         # absoluto sin que un solo contador lo delatara (hallazgo 19).
-        self.azimut = float(azimut)
-        self.ganancia = float(ganancia)
+        self.azimut = float(azimuth)
+        self.ganancia = float(gain)
         if not np.isfinite(self.azimut) or not np.isfinite(self.ganancia):
             raise ValueError(
-                f"voz con azimut {azimut} y ganancia {ganancia}: un no-finito "
+                f"voz con azimut {azimuth} y ganancia {gain}: un no-finito "
                 f"contamina la mezcla entera y ningún contador lo dice"
             )
-        self.bucle = bool(bucle)
+        self.bucle = bool(loop)
         self.posicion = 0
         self.viva = True
         if world_pos is None:
@@ -124,10 +149,29 @@ class Voice:
                 )
             self.world_pos = m
 
+    def seek(self, frame):
+        """Reposicionar la fuente y reactivar la voz si quedan muestras."""
+        if self._stream is not None:
+            self._stream.seek(frame)
+            length = self._stream.frames
+        else:
+            length = self.onda.size
+            if type(frame) is not int or not 0 <= frame <= length:
+                raise ValueError("posición de voz inválida")
+        self.posicion = frame
+        self.viva = frame < length or self.bucle
+
     def leer(self, n: int) -> np.ndarray:
-        """`n` muestras mono, avanzando el cursor. Rellena con ceros al morir."""
+        """Muestras mono con ceros al terminar. En streaming se reutiliza el bloque."""
         if not self.viva:
             return np.zeros(n, dtype=np.float32)
+        if self._stream is not None:
+            if len(self._block) != n:
+                self._block = np.empty(n, dtype=np.float32)
+            self._stream.read_into(self._block, loop=self.bucle)
+            self.posicion = self._stream.position
+            self.viva = self.bucle or self.posicion < self._stream.frames
+            return self._block
         salida = np.zeros(n, dtype=np.float32)
         escritas = 0
         while escritas < n and self.viva:
