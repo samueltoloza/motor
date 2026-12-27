@@ -49,15 +49,19 @@ import time
 import numpy as np
 
 from engine.core import EngineConfig, GcPolicy, RunMode
-from engine.platform import WindowConfig
+from engine.platform import Key, WindowConfig
 from engine.render import CURVA_ACES, TonemapFeature
 from engine.render.raymarch import (
-    PHI_MAX,
-    WGSL_FS,
+    CINEMA_DISTANCE,
+    CINEMA_EXPOSURE,
+    CINEMA_INCLINATION,
+    CINEMA_PHI_MAX,
+    WGSL_FS_CINEMA,
     AccumulateFeature,
     RaymarchBlit,
     RaymarchFeature,
     SchwarzschildUniform,
+    apply_cinema_bloom,
     jitter_halton,
 )
 from engine.rhi import TextureFormat
@@ -67,9 +71,27 @@ from engine.runtime import Engine
 #: midió que con φ_max fijo los pasos no mueven la geometría entre 64 y 4096,
 #: y que con dφ congelado φ_max la mueve cuatro órdenes de magnitud.
 PRESETS = {
-    "1440p": {"ancho": 2560, "alto": 1440, "pasos": 128, "phi_max": PHI_MAX, "muestras": 64},
-    "4k": {"ancho": 3840, "alto": 2160, "pasos": 256, "phi_max": 5.4 * math.pi, "muestras": 128},
-    "prueba": {"ancho": 1280, "alto": 720, "pasos": 128, "phi_max": PHI_MAX, "muestras": 16},
+    "1440p": {
+        "ancho": 2560,
+        "alto": 1440,
+        "pasos": 160,
+        "phi_max": CINEMA_PHI_MAX,
+        "muestras": 64,
+    },
+    "4k": {
+        "ancho": 3840,
+        "alto": 2160,
+        "pasos": 256,
+        "phi_max": 6.2 * math.pi,
+        "muestras": 128,
+    },
+    "prueba": {
+        "ancho": 1280,
+        "alto": 720,
+        "pasos": 160,
+        "phi_max": CINEMA_PHI_MAX,
+        "muestras": 16,
+    },
 }
 
 
@@ -97,9 +119,9 @@ class Cine:
         alto: int,
         pasos: int,
         phi_max: float,
-        distancia: float = 34.0,
-        inclinacion: float = 0.16,
-        exposicion: float = 1.0,
+        distancia: float = CINEMA_DISTANCE,
+        inclinacion: float = CINEMA_INCLINATION,
+        exposicion: float = CINEMA_EXPOSURE,
         acumular: bool = True,
     ) -> None:
         gfx = engine.gfx
@@ -112,7 +134,7 @@ class Cine:
         self.uniforme = SchwarzschildUniform(pasos=pasos, phi_max=phi_max, exposicion=exposicion)
         self.raymarch = RaymarchFeature(
             gfx,
-            fragment_wgsl=WGSL_FS,
+            fragment_wgsl=WGSL_FS_CINEMA,
             uniform=self.uniforme.datos,
             width=ancho,
             height=alto,
@@ -165,10 +187,15 @@ class Cine:
         )
 
 
-def _motor(ancho: int, alto: int, *, ventana: tuple[int, int]) -> Engine:
+def _motor(ancho: int, alto: int, *, ventana: tuple[int, int], fullscreen: bool = False) -> Engine:
     return Engine(
         EngineConfig(app_name="gargantua-cine", mode=RunMode.PERF, gc_policy=GcPolicy.ENGINE),
-        window_config=WindowConfig(title="Gargantua — cine", width=ventana[0], height=ventana[1]),
+        window_config=WindowConfig(
+            title="Gargantua — cine",
+            width=ventana[0],
+            height=ventana[1],
+            fullscreen=fullscreen,
+        ),
         headless=False,
         scene_hdr=True,
         scene_clear=(0.0, 0.0, 0.0, 1.0),
@@ -236,8 +263,12 @@ def _escribir_png(ruta: str, hdr: np.ndarray) -> None:
 
     from engine.render import aces_reference, srgb_encode
 
-    ldr = srgb_encode(aces_reference(hdr[:, :, :3]))
-    datos = np.clip(ldr * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    con_bloom = apply_cinema_bloom(hdr, threshold=0.72, strength=0.36)
+    ldr = srgb_encode(aces_reference(con_bloom))
+    # Dither triangular ligero para romper bandas en el cielo oscuro.
+    rng = np.random.default_rng(42)
+    dither = rng.random(ldr.shape, dtype=np.float32) - rng.random(ldr.shape, dtype=np.float32)
+    datos = np.clip(ldr * 255.0 + dither + 0.5, 0, 255).astype(np.uint8)
     alto, ancho = datos.shape[:2]
     filas = b"".join(b"\x00" + datos[y].tobytes() for y in range(alto))
 
@@ -261,9 +292,10 @@ def tiempo_real(
     ancho: int = 2560,
     alto: int = 1440,
     frames: int = 2000,
-    pasos: int = 128,
-    phi_max: float = PHI_MAX,
+    pasos: int = 160,
+    phi_max: float = CINEMA_PHI_MAX,
     muestras_por_posicion: int = 1,
+    fullscreen: bool = False,
 ) -> dict:
     """Órbita continua a resolución nativa, con la cadena de cine.
 
@@ -277,7 +309,7 @@ def tiempo_real(
     un rastro, y un rastro es peor que una escalera porque se lee como un error
     del render y no como un límite de muestreo.
     """
-    engine = _motor(ancho, alto, ventana=(min(ancho, 1920), min(alto, 1080)))
+    engine = _motor(ancho, alto, ventana=(min(ancho, 1920), min(alto, 1080)), fullscreen=fullscreen)
     cpu: list[float] = []
     try:
         escena = Cine(
@@ -297,6 +329,8 @@ def tiempo_real(
             stats = engine.step(1 / 60, tick=True)
             cpu.append(stats.python_total_ms)
             if engine.window is not None and engine.window.should_close:
+                break
+            if engine.input is not None and engine.input.state.pressed(Key.ESCAPE):
                 break
         total = time.perf_counter() - t0
         gpu: dict[str, list[float]] = {}

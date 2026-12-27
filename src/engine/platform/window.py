@@ -63,6 +63,7 @@ class WindowConfig:
     height: int = 720
     resizable: bool = True
     vsync: bool = True
+    fullscreen: bool = False
 
     def __post_init__(self) -> None:
         _window_dimension(self.width)
@@ -90,9 +91,20 @@ class Window:
         _open_display()
         glfw.window_hint(glfw.CLIENT_API, glfw.NO_API)
         glfw.window_hint(glfw.RESIZABLE, glfw.TRUE if self._config.resizable else glfw.FALSE)
-        handle = glfw.create_window(
-            self._config.width, self._config.height, self._config.title, None, None
-        )
+        monitor = None
+        width = self._config.width
+        height = self._config.height
+        if self._config.fullscreen:
+            monitor = glfw.get_primary_monitor()
+            if monitor is not None:
+                mode = glfw.get_video_mode(monitor)
+                width = int(mode.size.width)
+                height = int(mode.size.height)
+                glfw.window_hint(glfw.RED_BITS, int(mode.bits.red))
+                glfw.window_hint(glfw.GREEN_BITS, int(mode.bits.green))
+                glfw.window_hint(glfw.BLUE_BITS, int(mode.bits.blue))
+                glfw.window_hint(glfw.REFRESH_RATE, int(mode.refresh_rate))
+        handle = glfw.create_window(width, height, self._config.title, monitor, None)
         if not handle:
             _release_display()
             raise RuntimeError("glfw.create_window() falló")
