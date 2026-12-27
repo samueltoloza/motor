@@ -142,6 +142,11 @@ class GameClock:
     def in_frame(self) -> bool:
         return self._remaining >= 0
 
+    @property
+    def remaining_steps(self) -> int:
+        """Pasos por confirmar de esta tanda, incluido el que se está ejecutando."""
+        return max(0, self._remaining)
+
     def request_step(self) -> None:
         """Solicitar exactamente un paso para la próxima iteración en pausa."""
         if not self.paused or self._pending_step:
@@ -294,6 +299,13 @@ class _ClockDriver:
         if clock.paused or clock.scale == 0:
             self._hold = True
         return 1.0 if self._hold else clock.interpolation_fraction
+
+    def finish_batch(self) -> None:
+        """El juego terminó. El resto de la tanda ya no corresponde a esta partida."""
+        clock = self._clock
+        if clock is None or not clock.in_frame:
+            raise RuntimeError("no hay una tanda abierta")
+        clock._remaining = 0
 
     def end_frame(self) -> None:
         clock = self._clock

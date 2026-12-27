@@ -1,6 +1,10 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-27 · **Fases 0–26 cerradas** · Fases [27](fase27-informe.md), [28](fase28-informe.md), [29](fase29-informe.md), [30](fase30-informe.md) y [31](fase31-informe.md) verificadas en local. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md), la [prueba de escalas, ventana y mando](fase29-pc.md), la [prueba de superficie](fase30-pc.md) y la [interpolación con GPU física](fase31-pc.md).
+**Fecha de revisión** 2026-12-27 · Fases 0–31 integradas. Último informe de [Fase 32](fase32-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+
+### [Fase 32](fase32-informe.md) · El Valle sobre Engine
+
+El Valle del Arco comparte el reloj, la presentación y la escala interna del motor. La cadencia separa CPU activa y espera de envío. Ruta de 585 pasos y siete hitos validada en servidor. La prueba física queda preparada para el PC por indicación del director.
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se

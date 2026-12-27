@@ -45,7 +45,7 @@ class ControlManual:
             sesion.salto_pendiente = False
             sesion.reset_view_history()
             reloj.pause()
-            reloj.advance(0.0)
+            sesion.idle()
             return 0
         if self.espera:
             if pausa:
@@ -57,7 +57,7 @@ class ControlManual:
                 for tecla in DIRECCIONES:
                     if estado.pressed(tecla):
                         self.bloqueadas.add(tecla)
-            reloj.advance(0.0)
+            sesion.idle()
             return 0
 
         if self.bloqueadas:

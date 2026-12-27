@@ -2,7 +2,7 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 31 · Simulación a paso fijo · cierre local.** Con `Engine(game_clock=GameClock())` la simulación avanza a 60 Hz por omisión y la presentación tiene su propia cadencia. La aplicación puede pausar, cambiar de velocidad y avanzar un paso durante la pausa. [Pruebas y resultados](docs/fase31-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Contrato temporal](docs/adr/ADR-0015-simulacion-fija.md).
+**Fase 32 · El Valle sobre Engine.** El Valle del Arco comparte el reloj, la presentación y la escala interna del motor. La cadencia separa CPU activa y espera de envío. [Resultados](docs/fase32-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Pruebas en PC](docs/fase32-pc.md).
 
 ### Probar el motor
 

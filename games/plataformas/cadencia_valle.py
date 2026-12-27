@@ -63,6 +63,8 @@ class InformeCadencia:
 
     def __init__(self, reloj_ns=time.perf_counter_ns):
         self.reloj_ns = reloj_ns
+        self.costs = array("d", [0.0]) * (2 * CAPACIDAD)
+        self.cost_count = 0
         self.normal = Cadencia()
         self.lenta = Cadencia()
         self.ciclos = self.dibujos = self.pasos = self.en_pausa = 0
@@ -75,6 +77,24 @@ class InformeCadencia:
         self.render_changes = 0
         self.render_scale = None
         self.fallo = False
+
+    def record_cost(self, cpu_ms, wait_ms):
+        slot = self.cost_count % CAPACIDAD
+        self.costs[slot * 2] = cpu_ms
+        self.costs[slot * 2 + 1] = wait_ms
+        self.cost_count += 1
+
+    def costs_summary(self):
+        count = min(self.cost_count, CAPACIDAD)
+        if not count:
+            return None
+        sample = np.frombuffer(self.costs, dtype=np.float64, count=2 * count).reshape(-1, 2)
+        low, high = np.percentile(sample, [50, 99], axis=0)
+        return {
+            "muestras": count,
+            "cpu_activa_ms": {"p50": low[0], "p99": high[0]},
+            "submit_wait_ms": {"p50": low[1], "p99": high[1]},
+        }
 
     def registrar(self, sesion, pintor, pasos, escala_previa, sustituida, oculta=False):
         nuevos = pintor.frames_dibujados - self.dibujos
@@ -198,6 +218,7 @@ class InformeCadencia:
         hay_intervalos = self.normal.intervalos or self.lenta.intervalos
         return {
             "prueba": "fase26_cadencia",
+            "costes": self.costs_summary(),
             "resultado": "fallo" if self.fallo else "medido" if hay_intervalos else "sin_datos",
             "salida": salida,
             "modo": "manual" if sesion.manual else "automatico",

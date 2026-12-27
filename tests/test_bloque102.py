@@ -288,7 +288,7 @@ def test_t20_historial_con_reinicio_automatico_y_vuelta(mixto, mando):
 @pytest.mark.gpu
 @pytest.mark.window
 def test_t20_imagen_y_contadores_al_repetir_salto_en_ventana(nivel, monkeypatch, tmp_path):
-    from games.plataformas.__main__ import _Pintor
+    from engine.runtime import Engine
 
     monkeypatch.chdir(tmp_path)
     eventos = [
@@ -310,7 +310,7 @@ def test_t20_imagen_y_contadores_al_repetir_salto_en_ventana(nivel, monkeypatch,
     capturas = {}
     titulos = {}
     actualizar = Input.update
-    dibujar = _Pintor.frame
+    draw_step = Engine.step
     titular = Window.set_title
 
     def muestra(entrada):
@@ -327,12 +327,19 @@ def test_t20_imagen_y_contadores_al_repetir_salto_en_ventana(nivel, monkeypatch,
         titulos[ciclo] = texto
         titular(ventana, texto)
 
-    def frame(pintor, *args, **kwargs):
-        capturar = 1 <= ciclo <= 5
-        abierta = dibujar(pintor, *args, **kwargs, capturar=capturar)
-        if capturar:
-            capturas[ciclo] = pintor.captura.copy()
-        return abierta
+    def frame(runtime, *args, **kwargs):
+        # La entrada actualiza el índice dentro de step.
+        capture = 1 <= ciclo + 1 <= 5
+        if capture:
+            width, height = runtime.surface.size
+            runtime.request_backbuffer_read(width=width, height=height)
+        stats = draw_step(runtime, *args, **kwargs)
+        if capture:
+            assert stats.rendered
+            capturas[ciclo] = np.frombuffer(runtime.last_backbuffer, dtype=np.uint8).reshape(
+                height, width, 4
+            )
+        return stats
 
     monkeypatch.setattr(
         juego, "time", SimpleNamespace(perf_counter=lambda: (ciclo + 1) * DT, sleep=lambda _: None)
@@ -340,7 +347,7 @@ def test_t20_imagen_y_contadores_al_repetir_salto_en_ventana(nivel, monkeypatch,
     monkeypatch.setattr(Input, "_install", lambda *_: None)
     monkeypatch.setattr(Input, "update", muestra)
     monkeypatch.setattr(Window, "set_title", titulo)
-    monkeypatch.setattr(_Pintor, "frame", frame)
+    monkeypatch.setattr(Engine, "step", frame)
     p = juego.jugar(nivel, True, informe=InformeManual())
     assert p.pasos == 3
     assert "Marca 1" in titulos[1] and "Paso 2" in titulos[2]

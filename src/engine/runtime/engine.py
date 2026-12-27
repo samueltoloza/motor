@@ -144,6 +144,12 @@ class EngineContext:
     surface: object | None = None
     _game_clock: GameClock | None = field(default=None, repr=False)
     simulation_frame: int = 0
+    # Controles efímeros. Se reinician antes de cada before_frame.
+    input_state: object | None = None
+    wall_dt: float = 0.0
+    cancel_frame: bool = False
+    render_enabled: bool = True
+    end_batch: bool = False
 
     @property
     def game_clock(self) -> GameClock | None:
@@ -166,6 +172,7 @@ class Engine:
 
     __slots__ = (
         "_backbuffer_request",
+        "_borrowed_display",
         "_busy",
         "_closed",
         "_executed_passes",
@@ -200,6 +207,7 @@ class Engine:
         config: EngineConfig | None = None,
         *,
         window_config=None,
+        borrowed_display=None,
         headless: bool = False,
         executor=None,
         game_clock: GameClock | None = None,
@@ -217,6 +225,18 @@ class Engine:
             raise ValueError("la escala de dibujo debe ser un entero entre 25 y 100")
         if scene_hdr and render_scale != 100:
             raise ValueError("la escala reducida requiere una escena sin HDR")
+        if borrowed_display is not None:
+            if headless or window_config is not None or scene_hdr or render_scale != 100:
+                raise ValueError("el anfitrión ya eligió la ventana y la superficie")
+            window, input_device, graphics, surface = borrowed_display
+            if window is None or input_device is None or (graphics is None) != (surface is None):
+                raise ValueError(
+                    "se requieren ventana, entrada y opcionalmente dispositivo con superficie"
+                )
+            headless = graphics is None
+            if surface is not None:
+                scene_hdr = surface.scene_hdr
+        self._borrowed_display = borrowed_display is not None
         config = config if config is not None else EngineConfig()
         self.app = Application(config)
         self._quarantine: tuple | None = None
@@ -253,7 +273,14 @@ class Engine:
         self.schedule = Schedule(executor=executor)
 
         self.window = self.gfx = self.input = None
-        if not headless:
+        if self._borrowed_display:
+            self.window, self.input, self.gfx, self.surface = (
+                window,
+                input_device,
+                graphics,
+                surface,
+            )
+        elif not headless:
             from engine.platform import Input, Window, WindowConfig
             from engine.render import RenderSurface
             from engine.rhi import create_graphics_context
@@ -570,6 +597,10 @@ class Engine:
             dt = clock.wall_interval(dt)
         if tick:
             self.app.clock.tick()
+        self.context.input_state = None
+        self.context.wall_dt = dt
+        self.context.cancel_frame = self.context.end_batch = False
+        self.context.render_enabled = True
         ready = False
         before = self.gfx.readback_bytes if self.gfx is not None else 0
         poll_ms = 0.0
@@ -591,12 +622,12 @@ class Engine:
                     events_ms=(time.perf_counter() - t0) * 1e3,
                 )
                 return self._last_phase
-            ready = self._sync_surface()
+            ready = self.surface is not None and self._sync_surface()
             poll_ms = (time.perf_counter() - t0) * 1e3
             # Consolidar DESPUÉS del bombeo y antes de la simulación: los
             # callbacks acaban de anotar y los sistemas van a leer el estado.
             t0 = time.perf_counter()
-            self.input.update()
+            self.context.input_state = self.input.update()
             input_ms = (time.perf_counter() - t0) * 1e3
 
         assets_ms = 0.0
@@ -613,6 +644,20 @@ class Engine:
                 stopped = clock.paused or clock.scale == 0
                 resumes = clock.resume_count
             before_frame(self.context, dt)
+            if self.context.cancel_frame:
+                self.app.request_stop()
+                self._last_phase = FramePhaseStats(
+                    status="closed",
+                    frame_index=self.app.clock.frame_index,
+                    simulation_frame=clock.sim_frame if clock else self.context.simulation_frame,
+                    wall_frame=clock.wall_frame if clock else self.app.clock.frame_index,
+                    events_ms=poll_ms,
+                    input_ms=input_ms,
+                    assets_ms=assets_ms,
+                )
+                return self._last_phase
+            if clock is not None:
+                elapsed = clock.wall_interval(self.context.wall_dt)
             if clock is not None and (stopped or clock.resume_count != resumes):
                 # Este intervalo transcurrió con el reloj anterior detenido.
                 elapsed = 0.0
@@ -682,7 +727,7 @@ class Engine:
         status = "headless" if self.gfx is None else "suspended"
         if recovered:
             status = "recovered"
-        elif ready:
+        elif ready and self.context.render_enabled:
             status = "unavailable"
             frame = self.gfx.begin_frame()
             if frame is not None:
@@ -763,6 +808,9 @@ class Engine:
                 self._quarantine_failed(exc)
                 return False
             self._time_driver.commit_step()
+            if self.context.end_batch:
+                self._time_driver.finish_batch()
+                break
             if clock.paused or clock.scale == 0:
                 break
         return True
@@ -1079,6 +1127,9 @@ class Engine:
         features, self._features = list(self._features), []
         for feature in features:
             self._paso(type(feature).__name__, feature.close)
+        if self._borrowed_display:
+            self.surface = self.gfx = self.window = self.input = None
+            return
         if self.surface is not None:
             self._paso("surface", self.surface.close)
         # gfx antes que window: contrato de vida de Fase 2.

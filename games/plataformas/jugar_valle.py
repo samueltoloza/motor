@@ -32,6 +32,8 @@ from engine.collision import (
 )
 from engine.core import FIXED_DT, GameClock
 from engine.geometry import Solid
+from engine.render import RenderFeature
+from engine.runtime import Engine
 from games.plataformas import valle
 from games.plataformas.valley_view import (
     HEAD_HEIGHT,
@@ -202,10 +204,14 @@ class MarcaPractica:
 class SesionValle:
     """Una muestra de entrada y de tiempo por dibujo, de cero a ocho pasos físicos."""
 
-    def __init__(self, nivel, *, manual, interpolate=False):
+    def __init__(self, nivel, *, manual, interpolate=False, driven=False):
         self.nivel = nivel
         self.manual = manual
         self.reloj = GameClock()
+        self.driven = driven
+        self.speed_change = False
+        self.drop_count = 0
+        self.lateral = self.forward = 0.0
         self._framing = CloseView(INCLINACION)
         self.view = InterpolatedView() if interpolate else None
         self.reiniciar()
@@ -243,6 +249,10 @@ class SesionValle:
         self.salto_pendiente = False
         self.terminada = False
 
+    def idle(self):
+        if not self.driven:
+            self.reloj.advance(0.0)
+
     def avanzar(
         self,
         intervalo,
@@ -267,7 +277,7 @@ class SesionValle:
         retorno = self.manual and volver and self.marca is not None and not pausa
         if self.manual and (reinicio or (p.perdido and not reloj.paused and not retorno)):
             self.reiniciar(conservar_marca=not reinicio)
-            reloj.advance(0.0)
+            self.idle()
             return 0
         if pausa:
             self.reset_view_history()
@@ -277,7 +287,7 @@ class SesionValle:
             else:
                 reloj.pause()
             # El intervalo anterior al cambio de estado no pertenece al nuevo.
-            reloj.advance(0.0)
+            self.idle()
             return 0
 
         if retorno or (self.manual and marcar and not p.perdido):
@@ -293,58 +303,103 @@ class SesionValle:
                 )
             self.salto_pendiente = False
             reloj.pause()
-            reloj.advance(0.0)
+            self.idle()
             return 0
 
-        dropped_before = reloj.dropped_steps
-        if self.manual and reloj.paused and paso_unico and not p.perdido:
-            pasos = reloj.step_once()
-            # Incluso si el anfitrión pausó el reloj directamente, la
-            # inspección consume sólo la orden de salto de esta muestra.
+        self.drop_count = reloj.dropped_steps
+        self.lateral = lateral
+        self.forward = avance
+        single = self.manual and reloj.paused and paso_unico and not p.perdido
+        if single:
             self.salto_pendiente = salto
-        else:
-            pasos = reloj.advance(intervalo)
-            if self.manual and cambiar_velocidad and not reloj.paused:
-                # La muestra marca el final del intervalo a la escala anterior.
-                reloj.scale = CAMARA_LENTA if reloj.scale == 1.0 else 1.0
-        if self.manual and not reloj.paused:
+        elif self.manual and not reloj.paused:
             self.salto_pendiente |= salto
-        view = self.view
-        if view is not None and (reloj.paused or reloj.dropped_steps != dropped_before):
-            view.clear()
-            view = None
+            self.speed_change = cambiar_velocidad
+        if self.driven:
+            if single:
+                reloj.request_step()
+            return 0
+        pasos = reloj.step_once() if single else reloj.advance(intervalo)
+        self.finish_interval()
+        if self.view is not None and (reloj.paused or reloj.dropped_steps != self.drop_count):
+            self.view.clear()
         for i in range(pasos):
-            if view is not None and i + 1 == pasos:
-                view.save_previous(p)
-            if self.manual:
-                p.paso(lateral, avance, self.salto_pendiente)
-                self.salto_pendiente = False
-                self.terminada = p.meta_manual
-            else:
-                p.paso()
-                self.terminada = p.victoria or p.perdido or p.pasos >= 1200
-            self._framing.advance(p.camara, p.pos)
-            if self.terminada or (self.manual and p.perdido):
-                # La meta puede ser el primer paso de la tanda. El resto
-                # nunca llegó a ejecutarse ni se perdió por sobrecarga.
-                self.reset_view_history()
+            if self.simulate(i + 1 == pasos):
                 reloj.restore(p.pasos)
                 return i + 1
-        if view is not None and pasos:
-            self._view_resume = reloj.resume_count
-            view.check_visibility(p)
         return pasos
+
+    def finish_interval(self):
+        if self.speed_change:
+            self.reloj.scale = CAMARA_LENTA if self.reloj.scale == 1.0 else 1.0
+            self.speed_change = False
+
+    def simulate(self, last):
+        state = self.partida
+        view = self.view
+        if view is not None and last:
+            if self.reloj.paused or self.reloj.dropped_steps != self.drop_count:
+                view.clear()
+                view = None
+            else:
+                view.save_previous(state)
+        if self.manual:
+            state.paso(self.lateral, self.forward, self.salto_pendiente)
+            self.salto_pendiente = False
+            self.terminada = state.meta_manual
+        else:
+            state.paso()
+            self.terminada = state.victoria or state.perdido or state.pasos >= 1200
+        self._framing.advance(state.camara, state.pos)
+        if self.terminada or (self.manual and state.perdido):
+            self.reset_view_history()
+            return True
+        if view is not None and last:
+            self._view_resume = self.reloj.resume_count
+            view.check_visibility(state)
+        return False
+
+    def update(self, context, dt):
+        if self.simulate(self.reloj.remaining_steps == 1):
+            context.end_batch = True
+            if self.terminada:
+                context.app.request_stop()
 
 
 def recorrido(nivel, *, observar=None, limite=1200):
     partida = Partida(nivel)
-    for _ in range(limite):
+
+    def update(context, dt):
         partida.paso()
         if observar is not None:
             observar(partida)
         if partida.perdido or partida.victoria:
-            break
+            context.app.request_stop()
+
+    if limite > 0:
+        Engine(headless=True, game_clock=GameClock()).run(frames=limite, fixed_dt=DT, update=update)
     return partida
+
+
+class ValleyScene(RenderFeature):
+    """El dueño del pintor ya construyó sus piezas y las libera al cerrar la entrada."""
+
+    def __init__(self, session, renderer):
+        self.session = session
+        self.renderer = renderer
+
+    def build(self, world, destination):
+        pass
+
+    def extract(self, frame):
+        self.session.render(self.renderer.prepare_view)
+        return self.renderer.extract(frame)
+
+    def render(self, render_pass):
+        self.renderer.render(render_pass)
+
+    def close(self):
+        pass
 
 
 def pintor_valle(nivel, *, vsync=True, size=None, render_scale=100):
@@ -408,7 +463,7 @@ def jugar(
     validate_render_scale(render_scale)
     if cadencia is not None:
         cadencia.render_scale = render_scale
-    sesion = SesionValle(nivel, manual=manual, interpolate=interpolate)
+    sesion = SesionValle(nivel, manual=manual, interpolate=interpolate, driven=True)
     control = ControlManual(sesion, mando=mando) if manual else None
     salida = "cierre"
     with ExitStack() as recursos:
@@ -425,19 +480,32 @@ def jugar(
         ventana = pintor.ventana
         entrada = Input(ventana, priority_keys=PRIORITARIAS if manual else (Key.ESCAPE,))
         recursos.callback(entrada.close)
+        surface = getattr(pintor, "surface", None)
+        graphics = pintor.gfx if surface is not None else None
+        runtime = Engine(
+            game_clock=sesion.reloj,
+            borrowed_display=(ventana, entrada, graphics, surface),
+            scene_clear=(0.05, 0.07, 0.1, 1.0),
+        )
+        recursos.callback(runtime.close)
+        if surface is not None:
+            runtime.add_feature(ValleyScene(sesion, pintor))
+        if not ventana.should_close:
+            runtime.start()
         anterior = time.perf_counter()
-        while not sesion.terminada:
-            ventana.poll_events()
-            if ventana.should_close:
-                if informe is not None:
-                    informe.registrar_ventana(sesion, entrada.update())
-                break
-            estado = entrada.update()
+        pausada = espera = False
+        escala = 1.0
+        marca_previa = previa = None
+
+        def before_frame(context, dt):
+            nonlocal salida, anterior, pausada, escala, marca_previa, espera, previa
+            estado = context.input_state
             if estado.pressed(Key.ESCAPE) or estado.just_pressed(Key.ESCAPE):
                 salida = "escape"
                 if informe is not None:
                     informe.registrar_ventana(sesion, estado)
-                break
+                context.cancel_frame = True
+                return
             ahora = time.perf_counter()
             intervalo = ahora - anterior
             anterior = ahora
@@ -447,13 +515,20 @@ def jugar(
             espera = control is not None and control.espera
             previa = sesion.partida
             if control is not None:
-                pasos = control.avanzar(estado, intervalo, informe=informe)
+                control.avanzar(estado, intervalo, informe=informe)
             else:
-                pasos = sesion.avanzar(intervalo, pausa=estado.just_pressed(Key.P))
-            partida = sesion.partida
-            if partida is not previa:
-                # Recargar la geometría no es tiempo de juego.
+                sesion.avanzar(intervalo, pausa=estado.just_pressed(Key.P))
+            context.wall_dt = intervalo
+            context.render_enabled = control is None or not control.oculta
+            if sesion.partida is not previa:
+                context.wall_dt = 0.0
                 anterior = time.perf_counter()
+
+        def after_frame(context, stats):
+            nonlocal salida
+            sesion.finish_interval()
+            partida = sesion.partida
+            pasos = stats.simulation_steps
             if (
                 pausada != sesion.reloj.paused
                 or escala != sesion.reloj.scale
@@ -463,25 +538,36 @@ def jugar(
                 or (sesion.reloj.paused and pasos)
             ):
                 ventana.set_title(titulo_valle(sesion, control, mando))
-            oculta = control is not None and control.oculta
-            if not oculta:
+            oculta = not context.render_enabled
+            abierta = True
+            if surface is not None:
+                pintor.ultimo_frame = graphics.last_frame_stats if stats.rendered else None
+                if stats.rendered:
+                    pintor.frames_dibujados += 1
+                    if cadencia is not None:
+                        cadencia.record_cost(
+                            stats.python_total_ms, pintor.ultimo_frame.submit_wait_ms
+                        )
+            elif not oculta:
                 abierta = sesion.render(draw)
             if cadencia is not None:
                 cadencia.registrar(sesion, pintor, pasos, escala, partida is not previa, oculta)
             if informe is not None:
                 informe.comprobar_dibujo(sesion, pintor)
             if oculta:
-                # El bombeo sigue respondiendo al cierre sin dibujar ni girar en vacío.
                 time.sleep(0.05)
-                continue
-            if not abierta:
-                break
-            if manual and partida.meta_manual:
+            elif not abierta:
+                context.app.request_stop()
+            elif manual and partida.meta_manual:
                 salida = "meta"
                 print("¡Llegaste al patio del Valle del Arco!")
-                break
-            if pintor.ultimo_frame is None or sesion.reloj.paused:
+            elif pintor.ultimo_frame is None or sesion.reloj.paused:
                 time.sleep(max(0.0, DT - (time.perf_counter() - anterior)))
+
+        if not ventana.should_close:
+            runtime.run(before_frame=before_frame, update=sesion.update, after_frame=after_frame)
+        if informe is not None and ventana.should_close and salida == "cierre":
+            informe.registrar_ventana(sesion, entrada.update())
     # Contrastar el cierre antes de escribir los dos informes. No queda
     # otro ciclo en el que se pueda detectar una última lectura perdida.
     if informe is not None:

@@ -383,9 +383,23 @@ class _Pintor(RenderFeature):
         fill_follow_view_proj_batch(camera, self.surface.aspect, self._vp_base_view, (), ())
         self.feature.set_camera(self._vp_base)
 
+    def prepare_view(self, camera, positions):
+        from engine.render import fill_follow_view_proj_batch
+
+        fill_follow_view_proj_batch(
+            camera,
+            self.surface.aspect,
+            self._vp_base_view,
+            positions,
+            self._vp_moviles_views,
+            fov_y=self.surface.fov_y,
+        )
+        self.feature.set_camera(self._vp_base)
+        for part, matrix in zip(self.moviles, self._vp_moviles, strict=True):
+            part.set_camera(matrix)
+
     def frame(self, camara, posiciones=(), *, capturar=False, sondear=True) -> bool:
         """Dibuja. Si el juego ya bombeó antes de leer la entrada, omite el sondeo."""
-        from engine.render import fill_follow_view_proj_batch
         from engine.rhi import ColorAttachment, DepthAttachment
 
         self.ultimo_frame = None
@@ -396,17 +410,7 @@ class _Pintor(RenderFeature):
             return False
         if not self.surface.sync(self.ventana.framebuffer_size):
             return True
-        fill_follow_view_proj_batch(
-            camara,
-            self.surface.aspect,
-            self._vp_base_view,
-            posiciones,
-            self._vp_moviles_views,
-            fov_y=self.surface.fov_y,
-        )
-        self.feature.set_camera(self._vp_base)
-        for pieza, vp_movil in zip(self.moviles, self._vp_moviles, strict=True):
-            pieza.set_camera(vp_movil)
+        self.prepare_view(camara, posiciones)
         # La tabla la sincroniza `LevelFeature.extract`, dentro del frame. Aqui
         # se llamaba a mano, y eso tapaba que la feature NO lo hacia: el nivel
         # salia negro y los bancos pasaban porque el banco hacia el montaje.

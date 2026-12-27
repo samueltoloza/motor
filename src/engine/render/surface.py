@@ -75,6 +75,10 @@ class RenderSurface:
         self.aspect = 1.0
 
     @property
+    def scene_hdr(self):
+        return self._hdr
+
+    @property
     def render_scale(self):
         return self._scale
 

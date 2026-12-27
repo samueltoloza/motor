@@ -346,7 +346,7 @@ def test_t16_un_paso_no_puede_contar_dos_ciclos_ni_reiniciar(mixto, fallo):
 @pytest.mark.gpu
 @pytest.mark.window
 def test_t16_ventana_real_titulos_imagen_y_json(nivel, monkeypatch, tmp_path):
-    from games.plataformas.__main__ import _Pintor
+    from engine.runtime import Engine
 
     monkeypatch.chdir(tmp_path)
     eventos = iter(
@@ -370,7 +370,7 @@ def test_t16_ventana_real_titulos_imagen_y_json(nivel, monkeypatch, tmp_path):
     titulos = {}
     capturas = {}
     actualizar = Input.update
-    dibujar = _Pintor.frame
+    draw_step = Engine.step
     titular = Window.set_title
 
     def muestra(entrada):
@@ -387,12 +387,19 @@ def test_t16_ventana_real_titulos_imagen_y_json(nivel, monkeypatch, tmp_path):
         titulos[ciclo] = texto
         titular(ventana, texto)
 
-    def frame(pintor, *args, **kwargs):
-        capturar = ciclo in (2, 3, 4)
-        abierta = dibujar(pintor, *args, **kwargs, capturar=capturar)
-        if capturar:
-            capturas[ciclo] = pintor.captura.copy()
-        return abierta
+    def frame(runtime, *args, **kwargs):
+        # La entrada actualiza el índice dentro de step.
+        capture = ciclo + 1 in (2, 3, 4)
+        if capture:
+            width, height = runtime.surface.size
+            runtime.request_backbuffer_read(width=width, height=height)
+        stats = draw_step(runtime, *args, **kwargs)
+        if capture:
+            assert stats.rendered
+            capturas[ciclo] = np.frombuffer(runtime.last_backbuffer, dtype=np.uint8).reshape(
+                height, width, 4
+            )
+        return stats
 
     monkeypatch.setattr(
         juego,
@@ -402,7 +409,7 @@ def test_t16_ventana_real_titulos_imagen_y_json(nivel, monkeypatch, tmp_path):
     monkeypatch.setattr(Input, "_install", lambda *_: None)
     monkeypatch.setattr(Input, "update", muestra)
     monkeypatch.setattr(Window, "set_title", titulo)
-    monkeypatch.setattr(_Pintor, "frame", frame)
+    monkeypatch.setattr(Engine, "step", frame)
     p = juego.jugar(nivel, True, informe=InformeManual())
     assert p.pasos == 8
     assert "0,25x" in titulos[0] and "Paso 5" in titulos[2] and "Paso 6" in titulos[3]

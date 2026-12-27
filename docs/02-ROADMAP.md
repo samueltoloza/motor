@@ -1148,6 +1148,8 @@ código y banco de prueba).
 
 ### Fase 32 — Migración del *Valle del Arco* a `Engine` y validación física
 
+**[Estado de la entrega](fase32-informe.md)** · Ruta de 585 pasos y siete hitos validada en servidor. La prueba física queda preparada para el PC por indicación del director.
+
 **Objetivo:** cerrar el bucle de las Fases 30–31 con un juego real encima y
 validar en hardware físico los pendientes de PC.
 
