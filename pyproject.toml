@@ -19,6 +19,8 @@ dependencies = [
 ]
 
 [dependency-groups]
+# ADR-0001. El lock resuelve el mismo stack gráfico que la instalación normal.
+free-threaded = ["glfw", "numpy", "wgpu"]
 dev = [
     "pytest>=8.3",
     "pytest-cov>=6.0",

@@ -75,7 +75,8 @@ Por tanto, normativo para cualquier agente lanzado aquí:
 - CI local completo: `.\scripts\check.ps1 -Hardware`
 - Remoto: `origin` → `github.com/samueltoloza/motor`. `git push origin main` cierra
   el paso 7, y antes va el CI en verde.
-- `.venv-t` (free-threaded) corre 3.14.3, **prohibida por Constitución §3**: solo
-  valida compatibilidad de ecosistema, nunca comportamiento de GC.
+- `.venv-t` usa CPython 3.14t desde 3.14.5. Se prepara en Windows con
+  `.\scripts\setup_freethreaded.ps1` y solo valida compatibilidad de ecosistema
+  y el ciclo del núcleo, nunca comportamiento de GC (ADR-0001).
 - Medir CPU siempre `--headless`: con la iGPU dibujando, la contención de bus
   multiplica la simulación por ~4 y se mide la plataforma, no el motor.

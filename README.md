@@ -112,6 +112,8 @@ Para jugar con mando, añade `--mando` al comando manual. Deja los controles en 
 Pruébalo: `uv run python examples/visor_glb.py --editar` (WASD para moverte, ratón derecho para mirar; la pirámide se reescribe sola cada 2 s y la verás cambiar sin reiniciar).
 
 Para desarrollar: `uv sync --group dev` y `.\scripts\check.ps1 -Hardware` (CI local).
+
+En Windows, `.\scripts\setup_freethreaded.ps1` prepara y comprueba el entorno opcional `.venv-t` sin cambiar `.venv`. [Prueba sin GIL y alcance](docs/fase37c-informe.md).
 Demos: `uv run python examples/ecs_cubes.py 100000` (motor completo; añade `--headless` para medir CPU sin GPU compitiendo, `--dev` para el modo con validaciones) · `examples/instanced_cubes.py` · `examples/clear_window.py`.
 Benchmarks: `s5_ecs.py` (escenario ECS), `s5_ecs_overhead.py` (coste de la abstracción, medición pareada), `s6_layout.py` (layout CPU vs GPU).
 

@@ -43,3 +43,21 @@ jobs:
           export PYTHONPATH=src
           python -c "from engine.native.rigid_ext import step"
           python -m pytest tests/test_phase37b.py --tb=short -ra
+
+  free-threaded:
+    # Compatibilidad informativa según ADR-0001, aislada del runtime estándar.
+    runs-on: windows-2025
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Preparar uv
+        run: python -m pip install uv==0.14.0
+      - name: Comprobar CPython 3.14t sin forzar el GIL
+        shell: pwsh
+        run: .\scripts\setup_freethreaded.ps1

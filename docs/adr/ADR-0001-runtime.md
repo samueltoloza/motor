@@ -40,3 +40,11 @@ El proyecto exige Python 3.14 exclusivamente y rendimiento prioritario. Python 3
 
 - Medir en la máquina objetivo: coste real del bucle por-entidad, efecto real de `PYTHON_JIT=1`, p99 con la política GC activa.
 - Comprobar wheels `cp314t` de numpy/wgpu-py/glfw en CI (informativo).
+
+## Seguimiento en la fase 37c
+
+La [comprobación de compatibilidad](../fase37c-informe.md) usa un grupo
+aislado del lock y CPython 3.14t de la serie admitida. Verifica el GIL
+al arrancar, tras cada importación, dentro del frame y al detenerse.
+El trabajo independiente de Windows conserva el carácter informativo
+de esta prueba. La base normativa sigue siendo CPython estándar.

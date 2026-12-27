@@ -32,16 +32,18 @@ if ($LASTEXITCODE -ne 0) { exit 1 }
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
 # Smoke free-threaded: informativo, no bloquea (ADR-0001 y Constitución §3).
-if (Test-Path .venv-t) {
-    $env:PYTHONPATH = "src"
-    & .venv-t\Scripts\python.exe scripts\smoke_freethreaded.py
-    $codigo = $LASTEXITCODE
-    Remove-Item Env:\PYTHONPATH
-    if ($codigo -ne 0) {
-        Write-Warning "smoke free-threaded falló (informativo, no bloquea el CI)"
+$freePython = ".\.venv-t\Scripts\python.exe"
+if (Test-Path -LiteralPath $freePython -PathType Leaf) {
+    try {
+        & $freePython -I -X utf8 scripts\smoke_freethreaded.py
+        if ($LASTEXITCODE -ne 0) { throw "código $LASTEXITCODE" }
+    } catch {
+        Write-Warning "Comprobación sin GIL fallida ($_). Revisar con scripts\setup_freethreaded.ps1"
     }
+} else {
+    Write-Warning "Comprobación sin GIL omitida. Preparar con scripts\setup_freethreaded.ps1"
 }
 
-Write-Host "CI local: todo verde" -ForegroundColor Green
+Write-Host "CI local: comprobaciones obligatorias en verde" -ForegroundColor Green
 # El código del smoke informativo no debe propagarse al invocador.
 exit 0

@@ -1296,6 +1296,12 @@ de referencia cumple el presupuesto de 1,5 ms en mediana y p99 con el
 módulo nativo recompilado en el servidor. El banco compara el paso nuevo
 con el solucionador de impulsos de la fase 37 en el mismo proceso.
 
+### Fase 37c — Compatibilidad con CPython sin GIL
+
+[Comprobación de arranque y cierre](fase37c-informe.md). El entorno
+opcional usa las dependencias del archivo de bloqueo y verifica el estado
+del GIL durante un frame del núcleo en Windows.
+
 ---
 
 ## Registro de riesgos vivos

@@ -1,6 +1,10 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-27 · Último informe de [Fase 37b](fase37b-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+**Fecha de revisión** 2026-12-27 · Último informe de [Fase 37c](fase37c-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+
+### [Fase 37c](fase37c-informe.md) · Compatibilidad sin GIL
+
+En Windows, CPython 3.14.11t importó GLFW, NumPy, wgpu y el núcleo sin activar el GIL, ejecutó un frame y cerró la aplicación. El CI repite esta comprobación con un entorno opcional independiente.
 
 ### [Fase 37b](fase37b-informe.md) · Presupuesto de física 3D
 
