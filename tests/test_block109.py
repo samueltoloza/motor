@@ -22,23 +22,27 @@ def level():
 
 
 def display_pitch(camera, positions):
-    return math.degrees(math.atan2(-camera.forward[1], -camera.forward[2]))
+    x, y, z = camera.forward
+    return math.degrees(math.atan2(-y, math.hypot(x, z)))
 
 
 def reference(history, state):
     """Oráculo en grados. Resolver los intervalos de inclinación con sus cotas."""
     camera = state.camara
-    if camera.distance >= 5.0:
+    if not math.isfinite(camera.obstacle_distance):
         return max(BASE, history[-1] - 4)
     _, y, z = camera.eye.astype(float) - state.pos
     head = math.degrees(math.atan2(y - 0.56, z))
-    desired = np.clip(head - 15, BASE, 60) if camera.distance < 2.5 else BASE
+    width = math.degrees(math.asin(0.34 / math.hypot(y - 0.56, z)))
+    margin = np.clip(29.75 - width, 0, 26)
+    target = max(30, head - 15)
+    desired = np.interp(camera.obstacle_distance, [5.5, 6.0], [target, BASE])
     low = history[-1] - 4
     high = history[-1] + 4
     pitch = np.clip(desired, low, high)
-    secured = np.clip(pitch, head - 26, head + 26)
-    ceiling = max(history[-3] + 29.5, head - 29)
-    return float(np.clip(min(secured, ceiling), BASE, 60))
+    secured = np.clip(pitch, head - margin, head + margin)
+    ceiling = max(min(history[-3:]) + 29.5, head - 29)
+    return float(np.clip(min(secured, ceiling), BASE, 62))
 
 
 @pytest.mark.parametrize(
@@ -105,7 +109,7 @@ def test_i15_oblique_entry(level, start, count, forward):
     if start == 496:
         assert 2.5 < session.partida.camara.distance < 2.51
     else:
-        assert pitch - BASE == pytest.approx(29.5)
+        assert pitch == pytest.approx(59.499768 if start == 466 else 57.836175, abs=1e-5)
 
 
 @pytest.mark.parametrize("interpolate", [False, True])
@@ -119,12 +123,12 @@ def test_i16_bookmark_replays_pitch_history(level, interpolate, step):
         assert session.render(display_pitch) == pytest.approx(50.448419, abs=1e-5)
     session.avanzar(0, marcar=True)
     saved = session.render(display_pitch)
-    assert saved == pytest.approx(46.830978 if step == 40 else 47.448419, abs=1e-5)
+    assert saved == pytest.approx(59.345219 if step == 40 else 47.448419, abs=1e-5)
     frames = []
     for _ in range(4):
         assert session.avanzar(0, 1, 0, paso_unico=True) == 1
         frames.append((foto(session), session.render(display_pitch)))
-    assert frames[0][1] == pytest.approx(BASE + 29.5 if step == 40 else saved - 4)
+    assert frames[0][1] == pytest.approx(59.353847 if step == 40 else saved - 4, abs=1e-5)
     session.avanzar(0, pausa=True)
     session.partida.vida = 0
     session.avanzar(DT)
@@ -145,16 +149,17 @@ def test_i16_full_batch_and_discard(level, delay, dropped):
     advance(session, 47, right=True)
     assert session.avanzar(delay, 1, 0) == 8
     assert session.reloj.dropped_steps == dropped
-    expected = 27.448419 if dropped else 29.448419
+    # El brazo permanece acortado y se conserva la preparación para la pared.
+    expected = 30.0 if dropped else 30.7242095
     assert session.render(display_pitch) == pytest.approx(expected, abs=1e-5)
     session.reloj.pause()
-    assert session.render(display_pitch) == pytest.approx(27.448419, abs=1e-5)
+    assert session.render(display_pitch) == pytest.approx(30.0, abs=1e-5)
     session.reloj.resume()
-    assert session.render(display_pitch) == pytest.approx(27.448419, abs=1e-5)
+    assert session.render(display_pitch) == pytest.approx(30.0, abs=1e-5)
     session.avanzar(0, pausa=True)
     for _ in range(3):
         session.avanzar(0, 1, 0, paso_unico=True)
-    assert session.render(display_pitch) == pytest.approx(BASE)
+    assert session.render(display_pitch) == pytest.approx(30.0)
 
 
 @pytest.mark.parametrize("draw_paused", [False, True])

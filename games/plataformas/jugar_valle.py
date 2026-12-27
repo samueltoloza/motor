@@ -31,7 +31,13 @@ from engine.collision import (
 from engine.core import FIXED_DT, GameClock
 from engine.geometry import Solid
 from games.plataformas import valle
-from games.plataformas.valley_view import HEAD_HEIGHT, CloseView, InterpolatedView
+from games.plataformas.valley_view import (
+    HEAD_HEIGHT,
+    HEAD_RADIUS,
+    PROBE_MARGIN,
+    CloseView,
+    InterpolatedView,
+)
 
 DT = FIXED_DT
 CAMARA_LENTA = 0.25
@@ -68,7 +74,7 @@ class Partida:
         self.mundo.add(self.movil, balsa.source, rigid(None, self.origen))
         self.pos = (0.0, BODY_HEIGHT / 2, 21.0)
         self.vel = (0.0, 0.0, 0.0)
-        self.camara = FollowCamera(distance=5.0, min_distance=None)
+        self.camara = FollowCamera(distance=5.0, min_distance=None, probe_margin=PROBE_MARGIN)
         self.camara.reset(self.pos)
         self.pasos = self.hitos = 0
         self.metros = self.transporte = 0.0
@@ -163,10 +169,11 @@ class Partida:
 class MarcaPractica:
     """La copia de referencia nunca se convierte en la partida activa."""
 
-    __slots__ = ("_partida", "escala", "pitch_history")
+    __slots__ = ("_partida", "escala", "pitch_history", "yaw")
     _partida: Partida
     escala: float
     pitch_history: tuple[float, float, float]
+    yaw: float
 
     @property
     def paso(self):
@@ -275,11 +282,13 @@ class SesionValle:
             self.reset_view_history()
             if retorno:
                 self.partida = self.marca.recuperar()
-                self._framing.reset(self.marca.pitch_history)
+                self._framing.reset(self.marca.pitch_history, self.marca.yaw)
                 reloj.restore(self.partida.pasos)
                 reloj.scale = self.marca.escala
             else:
-                self.marca = MarcaPractica(p.copia_practica(), reloj.scale, self._framing.history)
+                self.marca = MarcaPractica(
+                    p.copia_practica(), reloj.scale, self._framing.history, self._framing.yaw
+                )
             self.salto_pendiente = False
             reloj.pause()
             reloj.advance(0.0)
@@ -341,7 +350,7 @@ def pintor_valle(nivel, *, vsync=True):
 
     personaje = Solid.merge(
         Solid.cylinder(0.35, 1.1, 12, material=valle.TEJA),
-        Solid.sphere(0.34, center=(0, HEAD_HEIGHT, 0), material=valle.CAL),
+        Solid.sphere(HEAD_RADIUS, center=(0, HEAD_HEIGHT, 0), material=valle.CAL),
         Solid.box((0.45, 0.52, 0.18), (0, 0.12, 0.33), material=valle.TRONCO),
     )
     return _Pintor(

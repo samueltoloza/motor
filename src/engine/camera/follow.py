@@ -88,6 +88,9 @@ class FollowCamera:
     hasta `skin`, con un tope de la mitad del espacio disponible. Si la cara
     pasa por el foco, el brazo puede medir cero. Usar `forward` para la vista
     incluso cuando el ojo coincide con el foco.
+
+    `probe_margin` prolonga la detección más allá del brazo. Permite
+    anticipar paredes sin adelantar la respuesta física de la cámara.
     """
 
     __slots__ = (
@@ -98,7 +101,9 @@ class FollowCamera:
         "_focus_height",
         "_frames",
         "_min_distance",
+        "_obstacle_distance",
         "_offset",
+        "_probe_limit",
         "_shortened",
         "_shortened_frames",
         "_skin",
@@ -117,6 +122,7 @@ class FollowCamera:
         tau: float = DEFAULT_TAU,
         min_distance: float | None = MIN_DISTANCE,
         skin: float = CONTACT_SKIN,
+        probe_margin: float = 0.0,
     ) -> None:
         if min_distance is None:
             if not 0.0 < distance < math.inf:
@@ -130,6 +136,12 @@ class FollowCamera:
                 "cuerpo mete la cámara dentro de él"
             )
         self._distance = float(distance)
+        self._probe_limit = self._distance + float(probe_margin)
+        if not 0 <= probe_margin < math.inf or (
+            probe_margin and not math.isfinite(self._probe_limit)
+        ):
+            raise ValueError("probe_margin debe definir un alcance finito y no negativo")
+        self._obstacle_distance = math.inf
         self._angles = None
         self._focus_height = float(focus_height)
         self._tau = float(tau)
@@ -171,6 +183,11 @@ class FollowCamera:
         return self._shortened
 
     @property
+    def obstacle_distance(self) -> float:
+        """Distancia al primer impacto del último rayo, o infinito sin detección."""
+        return self._obstacle_distance
+
+    @property
     def frames(self) -> int:
         """Frames actualizados. Es el denominador de los dos observables."""
         return self._frames
@@ -198,6 +215,7 @@ class FollowCamera:
         """
         self._focus = np.asarray(target, dtype=np.float64).copy()
         self._focus[1] += self._focus_height
+        self._obstacle_distance = math.inf
 
     def update(
         self,
@@ -250,16 +268,23 @@ class FollowCamera:
 
         hit = math.inf
         if isinstance(grid, ScalarCollider):
-            hit = grid.ray_distance(self._focus, offset, self._distance)
+            hit = grid.ray_distance(self._focus, offset, self._probe_limit)
+            self._obstacle_distance = hit
+            if hit > self._distance:
+                hit = math.inf
         elif grid is not None:
-            t, _ = raycast(
-                grid,
-                self._focus[None, :],
-                offset[None, :],
-                self._distance,
-                precise=self._min_distance is None,
-            )
-            hit = float(t[0])
+            hit = self._grid_hit(grid, self._probe_limit)
+            self._obstacle_distance = hit
+            if self._probe_limit > self._distance and math.isfinite(hit):
+                # El lote devuelve float32 incluso en modo preciso. Si el
+                # resultado redondea justo al extremo, decidir el contacto
+                # con el límite original antes de retirar el ojo.
+                if hit == float(np.float32(self._distance)):
+                    hit = self._grid_hit(grid, self._distance)
+                elif hit > self._distance:
+                    hit = math.inf
+        else:
+            self._obstacle_distance = math.inf
 
         length = self._distance
         if math.isfinite(hit):
@@ -281,3 +306,13 @@ class FollowCamera:
         # Ya esta normalizado arriba, asi que aqui no se vuelve a normalizar:
         # normalizar dos veces no mejora nada y esconde de donde sale el vector.
         self.forward = np.ascontiguousarray(-offset, dtype=np.float32)
+
+    def _grid_hit(self, grid: TriangleGrid, limit: float) -> float:
+        distances, _ = raycast(
+            grid,
+            self._focus[None, :],
+            self._offset[None, :],
+            limit,
+            precise=self._min_distance is None,
+        )
+        return float(distances[0])

@@ -137,3 +137,62 @@ Los ángulos se eligieron para el valle y su campo vertical de 60°.
 El centro proyectado puede permanecer en cuadro con parte del cuerpo
 recortada. Los [resultados](../fase27-informe.md#bloque-109) delimitan
 las maniobras y frecuencias medidas.
+
+## Decisión de cierre de la fase 27
+
+La [revisión](../fase27-revision.md#cierre-de-la-fase-27) encontró recortes
+con el centro de la cabeza dentro del cuadro. La solución de cierre
+sustituye las reglas de encuadre anteriores. La simulación mantiene
+su paso, el rumbo físico y el origen de los controles. La presentación
+directa sigue siendo la inicial. Su respuesta evita el coste de un paso
+de retraso. Quien priorice la continuidad visual dispone de
+`--interpolar` tanto en la ruta automática con ventana como en manual.
+
+### Aviso de obstáculo
+
+`FollowCamera` acepta `probe_margin`, con valor inicial cero. En el valle
+el [rayo](../../src/engine/camera/follow.py) de 5 m detecta hasta 6 m
+en la misma consulta escalar. `obstacle_distance` da la distancia al
+primer impacto o infinito tras un reinicio, en ausencia de impacto y
+al desactivar la consulta. Solo se retira el ojo si la pared está dentro
+del alcance físico. Los contadores describen el brazo real.
+
+Con `TriangleGrid` la distancia se devuelve en precisión simple. En el
+caso ambiguo que redondea a la longitud nominal se contrasta el límite
+original. La caja de búsqueda del rayo preciso se redondea hacia fuera
+para conservar los extremos en una frontera de celda. La prueba de
+intersección conserva su alcance. El camino escalar aprovecha los límites
+XZ de cada triángulo antes de calcular el impacto.
+
+### Orientación de dibujo
+
+La [vista](../../games/plataformas/valley_view.py) prepara una inclinación
+de 30° al detectar una pared. El peso aumenta linealmente de cero a uno
+entre 6 y 5,5 m. Puede inclinarse más si la cabeza lo requiere. Para el
+campo vertical de 60° se resta al semiángulo de 30° el radio
+angular de la cabeza y un margen de 0,25°. Se conserva además una
+separación máxima de 26° al centro cuando hay espacio.
+
+Se limita el incremento a 29,5° desde el mínimo de las tres
+inclinaciones previas. Si los límites son incompatibles, la prioridad
+es conservar el centro a un grado del borde inferior dentro del máximo
+de 62°. La recuperación habitual es de 4° por paso. Un salto seguido
+de un corte puede exigir una salida más rápida para no recortar la parte
+superior de la cabeza.
+
+En saltos muy próximos a una pared el [panel](../design/fase27-cierre-panel.md)
+encontró posturas para las que ninguna inclinación resuelve el recorte
+lateral. Al alcanzar el borde de la ventana de referencia 16∶9 se permite
+un giro horizontal visual de hasta 20° y se recalcula la profundidad.
+El paso guarda los dos ángulos de giro necesarios para mezclar. Una
+marca conserva el giro actual junto con las tres inclinaciones. Tras el
+retorno se descarta la pareja anterior. El dibujo solo lee estos valores.
+
+### Alcance
+
+No se estrecha el campo de visión ni se desplaza la física al recuperar
+el encuadre. La protección del segmento corresponde al foco y al ojo.
+Que la esfera se proyecte entera no implica que todo el personaje sea
+visible a través del escenario. Las mediciones se refieren a la geometría
+y al formato ensayados. La prueba de comodidad en pantalla y con mando
+físico se describe en la [guía del PC](../fase27-pc.md).

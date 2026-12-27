@@ -1,9 +1,145 @@
 # Fase 27 · Movimiento visual del Valle del Arco
 
-**Apertura local, 26 de diciembre de 2026.** Bloque 106 sobre `0a36c7e`.
-La fase sigue en curso. [Diseño](design/fase27-v1.md) ·
-[Panel](design/fase27-v1-panel.md) · [ADR-0011](adr/ADR-0011-interpolacion-valle.md) ·
-[Revisión y refutación](fase27-revision.md) · [Pruebas en PC](fase27-bloque106-pc.md).
+**Cierre técnico local, 26 de diciembre de 2026.** La fase cubre el
+movimiento del personaje, la balsa y la cámara con y sin interpolación.
+La validación del servidor incluye la ventana sobre D3D12 por CPU. Quedan
+pendientes la evaluación en el PC con gráfica y mando y la publicación.
+
+[Diseño](design/fase27-v1.md) · [Criterios de cierre](design/fase27-cierre.md) ·
+[Panel](design/fase27-cierre-panel.md) · [ADR-0011](adr/ADR-0011-interpolacion-valle.md) ·
+[Revisión y refutación](fase27-revision.md#cierre-de-la-fase-27) ·
+[Guía para el PC](fase27-pc.md).
+
+## Cierre local
+
+La presentación inicial sigue siendo directa. Con `--interpolar` se
+eliminan las 84 repeticiones de postura por segundo a 144 Hz sintéticos,
+129 en cámara lenta, a cambio de un paso de retraso. Equivale a 16,67 ms
+de pared en marcha normal y a 66,67 ms a un cuarto. Se conserva la opción
+para comparar la comodidad y el control en el PC. En ambos modos se
+alcanzan los siete hitos en 585 pasos y se mantiene la física de la ruta.
+
+La cámara detecta obstáculos hasta un metro más allá de su brazo de 5 m.
+El aviso prepara la vista al entrar en una esquina. Solo el alcance
+original decide cuándo acortar el brazo. El dibujo reserva espacio para
+la cabeza completa y permite un giro horizontal limitado al saltar muy
+cerca de una pared. Las marcas conservan la orientación para repetir el
+movimiento. La enmienda final parte de `a6fb2c4`.
+
+### Resultados de encuadre
+
+En vez de contar solamente centros, se contrastó la esfera completa con
+las seis caras del volumen de visión a 16∶9. La columna anterior cuenta
+posturas físicas con algún vértice de la malla fuera. La última comprueba
+la esfera completa durante el dibujo entre pasos. Un corte de seguridad
+presenta la postura actual completa.
+
+| Giros | Posturas | Con recorte antes | Con recorte ahora | Cortes | Dibujos con recorte |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 48, desde pasos pares | 2.592 | 52 | 0 | 49 | 0 de 259.200 |
+| 50, desde pasos impares | 2.700 | 49 | 0 | 50 | 0 de 270.000 |
+
+Los 36 recortes en las 74 posturas más próximas del grupo par se redujeron
+a cero. En 27.261 pasos oblicuos se pasó de 555 a cero. En 10.858 pasos
+con cambios de dirección y saltos, de 963 a cero. En esta última batería
+hubo 147 posturas con giro horizontal de dibujo y ninguna en los 98
+giros de la tabla. Se confirmó la imagen de una marca de salto en ventana.
+
+El [barrido de oclusiones](../benchmarks/phase27_occlusion.py) conservó
+los 22 cortes a la izquierda y los 27 a la derecha en los giros pares.
+Ninguna de esas posturas físicas presentó un cruce del segmento de
+seguimiento. Que la cabeza quepa en la proyección no garantiza que la
+geometría del nivel deje visible cada píxel.
+
+### Cambios de orientación
+
+El máximo por paso de los 98 giros fue de 29,376° al acercarse y 4° al
+salir. La entrada anterior llegaba a 28,496°. La protección de la silueta
+cuesta hasta 0,88° adicionales en el máximo de la muestra. Se repitió el
+cálculo a velocidad normal con 100 desfases por frecuencia y los cortes
+observados en cada pareja. Los valores son los máximos en grados entre
+dos imágenes consecutivas de ambos grupos.
+
+| Hz | Directo, entrada / salida | Interpolado, entrada / salida |
+| ---: | ---: | ---: |
+| 24 | 29,394 / 12,000 | 29,389 / 10,000 |
+| 30 | 29,384 / 8,000 | 29,384 / 8,000 |
+| 60 | 29,376 / 4,000 | 29,376 / 5,120 |
+| 120 | 29,376 / 4,000 | 29,376 / 4,560 |
+| 144 | 29,376 / 4,000 | 29,376 / 4,467 |
+
+Los 4° de vuelta por paso describen la recuperación ordinaria. Tras un
+salto y un cambio repentino de distancia, conservar la cabeza en pantalla
+exigió hasta 8,947° en la batería ampliada. La anticipación también puede
+inclinar la cámara ante paredes que nunca llegan a acortar el brazo.
+La [revisión](fase27-revision.md#cierre-de-la-fase-27) detalla esas
+excepciones y los casos de control negativo.
+
+### Coste del cierre
+
+Windows x64, CPython 3.14.5 con GIL y cámara nativa. CPU sin ventana,
+temperatura sin controlar. Una ronda de calentamiento y cinco rondas
+pareadas AB/BA, con orden invertido entre rondas y perfil aparte. Cada
+columna de tiempo es la mediana de cinco resultados en ms. Los cocientes
+y diferencias se calculan por pareja antes de tomar medianas.
+
+| Medición | p50 A / B | p99 A / B | B−A | Mediana B/A de cada ronda | Suelo p90/p10 |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Encuadre, ruta | 0,00620 / 0,00770 | 0,01832 / 0,01841 | 0,00160 | 1,2131 · 1,2500 · 1,2131 · 1,2727 · 1,2295 | 1,029–1,054 |
+| Encuadre, giros | 0,00650 / 0,00810 | 0,01369 / 0,02941 | 0,00210 | 1,3462 · 1,3390 · 1,3390 · 1,3473 · 1,3500 | 1,029–1,054 |
+| Aviso 1, ruta | 0,04530 / 0,04560 | 0,11883 / 0,11283 | 0,00070 | 1,0154 · 1,0188 · 1,0111 · 1,0170 · 1,0138 | 1,021–1,179 |
+| Aviso 1, giros | 0,06715 / 0,08250 | 0,16081 / 0,20459 | 0,01050 | 1,1249 · 1,1522 · 1,1294 · 1,1317 · 1,1379 | 1,021–1,179 |
+| Aviso 2, ruta | 0,04500 / 0,04560 | 0,11136 / 0,11496 | 0,00060 | 1,0137 · 1,0188 · 1,0133 · 1,0181 · 1,0136 | 1,028–1,226 |
+| Aviso 2, giros | 0,06715 / 0,08385 | 0,16430 / 0,20865 | 0,01040 | 1,1373 · 1,1476 · 1,1337 · 1,1211 · 1,1448 | 1,028–1,226 |
+| Interpolar en ruta | 0,01650 / 0,03345 | 0,78868 / 0,95053 | 0,01690 | 1,9741 · 1,9742 · 2,0000 · 1,9816 · 1,9931 | 1,044–1,160 |
+
+- [Encuadre](../benchmarks/phase27_framing.py) compara la curva de
+  distancia y el controlador de cierre con posiciones ya calculadas.
+  Se incluyeron las tres matrices en 585 parejas de ruta y 2.592 de
+  giros. Las 3.177 actualizaciones acumularon 0,028 s en el perfil y
+  las preparaciones 0,006 s. Se mantuvo el incremento por debajo de
+  0,01 ms por pareja.
+- [Aviso](../benchmarks/phase27_arm.py) contrasta el mismo brazo sin
+  mínimo, con detección de 5 y 6 m. Incluye 585 parejas de ruta y
+  324 de giros. El coste del rayo se investigó por superar 0,01 ms
+  en giros. El alcance mayor elevó los candidatos de 2.464 a 3.958.
+  Comprobar la caja XZ redujo los ensayos de intersección a 543 y
+  1.359 respectivamente. Se separó la caché de última celda de las
+  dos variantes para que no se expulsasen entre sí. En la prueba de
+  diagnóstico con caché compartida el incremento mediano fue 0,02325 ms.
+  Con cachés independientes se midieron 0,01050 y 0,01040 ms en dos
+  series. No se movió el ojo en ninguna pareja. En la segunda serie
+  las 1.818 consultas acumularon 0,099 s en el perfil.
+- [Interpolación](../benchmarks/phase27_view.py) compara dibujo directo
+  y mezclado a 144 Hz con simulación y matrices, 1.404 parejas por
+  ronda. El incremento quedó por debajo de 0,10 ms por ciclo. El perfil
+  contó 1.401 preparaciones de mezcla en 0,035 s acumulados. El p99
+  incluye el coste de los ciclos con física. Estos tiempos no miden
+  la latencia del mando ni la presentación de la GPU.
+
+Los tres bancos tienen alcances diferentes. Sus medianas no se suman
+para predecir el tiempo de un fotograma.
+
+### Integración de la fase
+
+El CI local completo con `.\scripts\check.ps1 -Hardware` terminó con
+código 0. Pasaron Ruff, el formato de 366 archivos, el arranque del ECS y
+**2.589 pruebas en 1.372,90 s**. Hubo una omisión y tres fallos esperados.
+Las 26 pruebas de cierre incluyen la captura del salto junto a la pared.
+El entorno opcional `.venv-t` apunta a un intérprete sin GIL ausente
+del servidor. Su comprobación de compatibilidad queda pendiente.
+
+Se revisaron los identificadores nuevos de los once archivos Python
+respecto a `a6fb2c4`. Las clases, funciones, parámetros y variables
+nuevas están en inglés. Se conserva la interfaz pública previa del valle.
+La entrega local se distribuye en `motor-fase27.zip` sin binarios de
+extensiones. La publicación requiere indicación del director.
+
+## Registro de desarrollo
+
+Las mediciones siguientes conservan las decisiones y límites observados
+en cada versión previa. La referencia para jugar y validar la entrega
+es el [cierre local](#cierre-local).
 
 ## Qué cambia
 
@@ -534,10 +670,5 @@ Se revisaron los nombres añadidos en los siete archivos Python frente
 a `87bb6db`. Las clases, funciones y variables nuevas están en inglés.
 Se mantuvieron los nombres de la interfaz existente del valle.
 
-## Alcance pendiente
-
-El dibujo interpolado queda un paso por detrás del tiempo de juego.
-Equivale a 16,67 ms de pared a velocidad normal y 66,67 ms en cámara
-lenta. Queda evaluar el recorte parcial de la cabeza, la comodidad en
-los cambios bruscos de distancia y la respuesta con GPU y mando físicos.
-La entrega se conserva en local hasta nueva indicación.
+El [cierre de la fase](#cierre-local) sustituye los límites de
+encuadre de esta versión y reúne la verificación final.

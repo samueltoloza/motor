@@ -8,6 +8,11 @@ no se duplican aquí. Este fichero dice **cómo trabajar**, no qué construir.
 
 ## Proceso de fase (obligatorio)
 
+La unidad de trabajo y entrega es la **fase completa**. Por indicación del
+director, se continúa hasta integrar y verificar todo su alcance, sin
+dividir la entrega en bloques ni esperar una orden entre tareas. La
+publicación sigue las indicaciones expresas del director.
+
 Ninguna fase se abre sin cerrar la anterior. Cada fase recorre, en orden:
 
 1. **Diseño** escrito en `docs/design/`, con criterios de salida falsables.

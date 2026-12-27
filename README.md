@@ -2,9 +2,9 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 27 · Movimiento visual del Valle del Arco · en curso.** El juego puede suavizar el dibujo entre los 60 pasos físicos por segundo. En el bloque 109 la cámara sigue la altura de la cabeza al girar junto a una pared y recupera la inclinación normal poco a poco. [Pruebas y resultados](docs/fase27-informe.md#bloque-109) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
+**Fase 27 · Movimiento visual del Valle del Arco · cierre local.** La cámara anticipa las paredes y encuadra la cabeza del personaje al girar y saltar. El movimiento entre los 60 pasos de simulación por segundo se puede suavizar con `--interpolar`. [Pruebas y resultados](docs/fase27-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
 
-La [guía del bloque 109](docs/fase27-bloque109-pc.md) explica cómo repetir un giro desde una marca y comparar la cámara en los dos modos de dibujo.
+La [guía de la fase 27](docs/fase27-pc.md) explica cómo comparar ambos modos, repetir un salto desde una marca y medir la cadencia con GPU y mando.
 
 ### Jugar y comprobar el valle
 
@@ -28,7 +28,9 @@ Para jugar con mando, añade `--mando` al comando manual. Deja los controles en 
 
 | Tarea | Comando con el entorno activado |
 | --- | --- |
-| Probar la interpolación sin ventana | `python -m pytest tests/test_phase27.py tests/test_block107.py -ra` |
+| Probar la fase 27 sin ventana | `python -m pytest tests/test_phase27.py tests/test_block107.py tests/test_block108.py tests/test_block109.py tests/test_phase27_framing.py -ra` |
+| Verificar el encuadre completo en 98 giros | `python -m benchmarks.phase27_framing --headless --auditar` |
+| Medir el coste de anticipar paredes | `python -m benchmarks.phase27_arm --headless --aviso --perfil` |
 | Comprobar las oclusiones en 48 giros | `python -m benchmarks.phase27_occlusion --headless --auditar` |
 | Medir el coste de interpolar y calcular las matrices | `python -m benchmarks.phase27_view --headless --perfil` |
 | Verificar la fase 26 sin GPU | `python -m scripts.verificar_fase26 --headless` |

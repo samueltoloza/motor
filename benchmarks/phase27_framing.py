@@ -1,4 +1,4 @@
-"""Bloque 109. Encuadre del valle frente al control por distancia del bloque 108."""
+"""Fase 27. Encuadre del valle frente al control por distancia del bloque 108."""
 
 import argparse
 import cProfile
@@ -46,6 +46,7 @@ def snapshot(state):
         up=camera.up,
         distance=camera.distance,
         nominal_distance=camera.nominal_distance,
+        obstacle_distance=camera.obstacle_distance,
     )
     return pose, (state.mundo.source_origin(1), state.pos)
 
@@ -73,6 +74,18 @@ def record_paths(level):
 def in_frame(projection):
     x, y, z, w = HEAD @ projection.matrices[2].reshape(4, 4)
     return abs(x) < w and abs(y) < w and 0 < z < w
+
+
+def clipped_heads(matrices):
+    """Contrastar la esfera completa con los seis planos del volumen de visión."""
+    # El pintor multiplica los puntos por la izquierda. Cada plano se
+    # obtiene de las columnas de la matriz, aún sin dividir por w.
+    x, y, z, w = matrices.reshape(-1, 4, 4).transpose(2, 0, 1)
+    clipped = np.zeros(len(x), dtype=bool)
+    for plane in (w - x, w + x, w - y, w + y, z, w - z):
+        radius = 0.34 * np.linalg.norm(plane[:, :3], axis=1)
+        clipped |= plane[:, 1] * 0.56 + plane[:, 3] <= radius
+    return clipped
 
 
 def measure_pair(paths, round_index, sample):
@@ -110,7 +123,8 @@ def measure_pair(paths, round_index, sample):
 
 
 def read_pitch(camera):
-    return math.degrees(math.atan2(-float(camera.forward[1]), -float(camera.forward[2])))
+    x, y, z = camera.forward
+    return math.degrees(math.atan2(-y, math.hypot(x, z)))
 
 
 def audit(level, starts):
@@ -119,6 +133,7 @@ def audit(level, starts):
     old = DistanceView()
     cuts = changes = previous_misses = near_misses = 0
     rise = fall = 0.0
+    matrices = np.empty((54, 101, 16), dtype=np.float64)
     for start in starts:
         for side in (-1, 1):
             session = SesionValle(level, manual=True, interpolate=True)
@@ -130,7 +145,10 @@ def audit(level, starts):
                 interval = DT if step == 1 else DT / 100
                 if session.avanzar(interval, side, 0) != 1:
                     raise RuntimeError("el reloj no entregó el paso lateral")
-                current = read_pitch(session._framing.prepare(state.camara))
+                direct = session._framing.prepare(state.camara)
+                current = read_pitch(direct)
+                projection.draw(direct, (state.mundo.source_origin(1), state.pos))
+                matrices[step - 1, 100] = projection.matrices[2]
                 rise = max(rise, current - last)
                 fall = max(fall, last - current)
                 changes += int(abs(current - last) > 30)
@@ -140,6 +158,7 @@ def audit(level, starts):
                     if weight and session.avanzar(DT / 100, side, 0) != 0:
                         raise RuntimeError("avance inesperado durante la mezcla")
                     session.render(projection.draw)
+                    matrices[step - 1, weight] = projection.matrices[2]
                     if not in_frame(projection):
                         raise RuntimeError(
                             f"pérdida en giro {start}, lado {side}, paso {step}, peso {weight}"
@@ -149,12 +168,21 @@ def audit(level, starts):
                     if not in_frame(projection):
                         previous_misses += 1
                         near_misses += int(pose.distance < 1.1)
+            clipped = clipped_heads(matrices).reshape(54, 101)
+            if clipped.any():
+                index, weight = np.argwhere(clipped)[0]
+                raise RuntimeError(
+                    f"recorte en giro {start}, lado {side}, paso {index + 1}, peso {weight}"
+                )
     pairs = len(starts) * 2 * 54
     print(
         f"Desde {starts.start} · {pairs} pasos, {pairs * 100} dibujos, {cuts} cortes, "
         f"centros fuera {previous_misses} antes ({near_misses} cercanos) y 0 ahora, "
-        f"entrada {rise:.5f}°, salida {fall:.5f}°, {changes} cambios mayores de 30°"
+        f"0 recortes de esfera, entrada {rise:.5f}°, salida {fall:.5f}°, "
+        f"{changes} cambios mayores de 30°"
     )
+    if cuts != (49 if starts == EVEN else 50):
+        raise RuntimeError(f"número de cortes inesperado en los giros desde {starts.start}")
     if changes or fall > 4.00001:
         raise RuntimeError("se superó el cambio de inclinación esperado")
 

@@ -864,33 +864,23 @@ siendo `python -m games.plataformas.jugar_valle --manual`.
 
 Queda pendiente la comprobación con GPU y mando físicos.
 
-## Fase 27 — Movimiento visual del Valle del Arco · en curso
+## Fase 27 — Movimiento visual del Valle del Arco · cierre local
 
-El [bloque 106](fase27-informe.md) añade el dibujo opcional entre pasos
-físicos. Con `--interpolar` el personaje, la balsa y la cámara se muestran
-en el mismo instante. La pausa, la marca, los reinicios y la llegada
-muestran el estado físico exacto.
+El valle sigue a 60 pasos de física por segundo. La opción `--interpolar`
+presenta juntos la cámara, la balsa y el personaje. La mezcla se descarta
+cuando la línea de visión puede cruzar una pared, en pausa, en los cambios
+de partida y al recuperar una marca. La presentación directa sigue siendo
+la predeterminada por el coste de respuesta de un paso.
 
-El [bloque 107](design/fase27-bloque107-v1.md) comprueba la línea de
-visión entre posturas y conserva el dibujo directo por defecto. En los
-48 giros de la auditoría se evitaron los 42 cruces introducidos por la
-mezcla.
+La cámara anticipa paredes, acorta el brazo si hace falta y mantiene en
+cuadro la esfera de la cabeza en los 529.200 dibujos de 98 giros. Se
+reprodujeron los siete hitos en 585 pasos. El cierre del servidor deja
+pendientes la evaluación humana con GPU y mando y la publicación.
 
-El [bloque 108](fase27-informe.md#bloque-108) permite acortar el brazo
-por debajo de 0,8 m. Las 30 obstrucciones físicas de los 48 giros se
-redujeron a cero. El dibujo se inclina para conservar en pantalla la
-cabeza del personaje en los 42 pasos con brazo corto.
-
-El [bloque 109](fase27-informe.md#bloque-109) corrige las ocho posturas
-de transición pendientes. En los 48 giros la inclinación máxima entre
-pasos bajó de 41,67° a 28,50° al acercarse y a 4° al salir. Las marcas
-conservan los tres ángulos necesarios para repetir la recuperación.
-Queda evaluar el recorte parcial de la cabeza, la comodidad del giro y
-la [respuesta del control con GPU y mando en PC](fase27-bloque109-pc.md).
-
-[Diseño](design/fase27-v1.md) · [Panel](design/fase27-v1-panel.md) ·
-[ADR-0011](adr/ADR-0011-interpolacion-valle.md) ·
-[Revisión](fase27-revision.md) · [Prueba en PC](fase27-bloque109-pc.md).
+[Diseño](design/fase27-v1.md) · [Criterios de cierre](design/fase27-cierre.md) ·
+[Panel](design/fase27-cierre-panel.md) · [ADR-0011](adr/ADR-0011-interpolacion-valle.md) ·
+[Revisión](fase27-revision.md) · [Informe](fase27-informe.md) ·
+[Prueba en PC](fase27-pc.md).
 
 ## Registro histórico de pendientes al terminar la fase 22
 

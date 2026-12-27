@@ -193,7 +193,12 @@ def test_i13_display_pitch_is_reversible_and_does_not_change_physics():
     camera.update((0, 0, 0), 0, INCLINACION, dt=0, grid=None)
     original = camera.forward.copy()
     pose = SimpleNamespace(
-        eye=camera.target, forward=camera.forward, up=camera.up, distance=0.0, nominal_distance=5.0
+        eye=camera.target,
+        forward=camera.forward,
+        up=camera.up,
+        distance=0.0,
+        nominal_distance=5.0,
+        obstacle_distance=0.0,
     )
     # El bloque 109 interpola el ángulo en el tiempo, con los dos extremos
     # acotados incluso cuando el ojo coincide con el foco físico.
@@ -202,7 +207,9 @@ def test_i13_display_pitch_is_reversible_and_does_not_change_physics():
     for weight in (*weights, *reversed(weights)):
         view = framing.prepare(pose, weight)
         assert view.eye is pose.eye and view.up is pose.up
-        expected = (1 - weight) * INCLINACION + weight * math.pi / 3
+        # Con brazo nulo el centro queda a 90°. Se conserva un grado
+        # sobre el borde de 30° aun si no cabe la esfera entera.
+        expected = (1 - weight) * INCLINACION + weight * math.radians(61)
         np.testing.assert_allclose(
             view.forward, (0, -math.sin(expected), -math.cos(expected)), atol=1e-7
         )
@@ -252,10 +259,11 @@ def test_i13_window_on_shortest_arm(level):
         corrected = renderer.captura.copy()
         origins = (state.mundo.source_origin(1), state.pos)
         hidden = (origins[0], (0.0, -1000.0, 0.0))
-        # En la entrada más brusca se prioriza que el centro de la cabeza
-        # quede cuatro grados por encima del borde inferior de la imagen.
+        # En la entrada más brusca se reserva un cuarto de grado entre
+        # la tangente inferior de la esfera y el borde de la imagen.
         _, y, z = state.camara.eye.astype(float) - state.pos
-        pitch = math.atan2(y - 0.56, z) - math.radians(26)
+        y -= 0.56
+        pitch = math.atan2(y, z) + math.asin(0.34 / math.hypot(y, z)) - math.radians(29.75)
         expected = SimpleNamespace(
             eye=state.camara.eye,
             forward=(0, -math.sin(pitch), -math.cos(pitch)),

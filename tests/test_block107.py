@@ -9,7 +9,7 @@ import pytest
 from benchmarks.phase27_view import Projection
 from games.plataformas import valle
 from games.plataformas.informe_valle import foto
-from games.plataformas.jugar_valle import DT, INCLINACION, SesionValle, pintor_valle
+from games.plataformas.jugar_valle import DT, SesionValle, pintor_valle
 from tests.test_camera_follow import _segmento_bloqueado as segment_blocked
 
 from engine.collision import CollisionMesh, ScalarCollider, SegmentSweep, TriangleGrid
@@ -194,8 +194,10 @@ def test_i6_window_matches_current_frame_at_wall(level):
         assert renderer.ultimo_frame.draws == 16
         visible = renderer.captura.copy()
         origins = (state.mundo.source_origin(1), state.pos)
-        # Primera inclinación ordinaria de cuatro grados en este giro.
-        pitch = INCLINACION + math.radians(4)
+        # En este corte manda la tangente inferior de la esfera.
+        _, y, z = state.camara.eye.astype(float) - state.pos
+        y -= 0.56
+        pitch = math.atan2(y, z) + math.asin(0.34 / math.hypot(y, z)) - math.radians(29.75)
         current = snapshot(session)
         current.forward = (0, -math.sin(pitch), -math.cos(pitch))
         current.up = state.camara.up

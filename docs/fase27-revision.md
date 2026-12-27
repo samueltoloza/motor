@@ -323,3 +323,107 @@ la misma inclinación en ambos lados de la pared. En la postura de brazo
 nulo se mantiene el límite de 60°. En la entrada más corta se calcula el
 ángulo necesario a partir del ojo y del centro de la cabeza. Se conserva
 el control negativo con la dirección física y sin el personaje.
+
+## Cierre de la fase 27
+
+Se contrastó la [propuesta de cierre](design/fase27-cierre.md) con el
+[panel](design/fase27-cierre-panel.md) y se repitieron los casos que
+cuestionaban la geometría, las pausas y las marcas. Windows x64, CPython
+3.14.5 con GIL. Las pruebas geométricas emplean pasos fijos y tiempos
+sintéticos. Las cifras de coste y dispersión están en el
+[informe](fase27-informe.md#cierre-local).
+
+### El centro no basta
+
+Con la pose tras 442 pasos al frente y 48 a la derecha, la dirección
+anterior de 46,752629° mantenía el centro en cuadro, aunque la esfera
+rebasaba el borde inferior. El [banco](../benchmarks/phase27_framing.py)
+contrasta la esfera con los seis planos de la matriz del personaje. Para
+cada plano se resta al producto del centro por la ecuación del plano
+el radio multiplicado por la norma de su normal. Una distancia no
+positiva señala el recorte. Los ensayos de regresión además proyectan
+los 266 vértices de la malla del pintor y comparan capturas de ventana.
+
+En 447 + 39 y 448 + 40 a la derecha, el primer contacto habría llegado
+tarde. La detección adelantada deja el brazo a 5 m hasta el impacto y
+permite preparar el dibujo. Se confirmó también el coste visual en giros
+sin acortamiento. Ocurrió en cuatro de 42, desde 440 y 441 a ambos lados.
+Después de invertir el movimiento en 441 + 54 derecha, el rayo perdió
+la pared en el paso lateral 61. En directo la inclinación pasó a 26°,
+22° y 18,335°. A 60 Hz interpolados se vio esa secuencia un paso después.
+
+### Maniobras oblicuas y saltos
+
+Se repitió la batería de 27.261 pasos descrita en la revisión anterior.
+El punto de partida `a6fb2c4` recortaba la malla en 555. El nuevo
+encuadre la mantuvo entera. Se conservaron los ojos, las distancias y
+los cortes. Se midieron 29,499768° de entrada máxima en 466 + 53 a la
+derecha con avance −0,75. Se contrastaron 2.684.500 lecturas de los
+pasos posteriores al primero de cada una de las 416 ramas. No hubo
+recortes de esfera. La repetición con la corrección horizontal confirmó
+un giro lateral nulo en los 27.261 pasos.
+
+En otra batería se avanzaron 442, 444, 446, 450, 452, 456, 460, 464, 466
+y 470 pasos. Desde cada inicio se caminaron 34, 38, 42, 46, 50 o 54
+pasos a cada lado. Desde cada una de esas 120 posiciones se probaron
+seis ramas de hasta 17 pasos, con parada al perder la partida.
+
+- Con salto inicial, caminar al frente, hacia atrás, invertir el lado
+  o seguir en la misma dirección lateral.
+- Sin salto, combinar el mismo lado con retroceso o invertirlo y avanzar.
+
+En 10.858 pasos medidos, las posturas con algún vértice fuera pasaron
+de 963 a 132 al modificar solo la inclinación. En 128 casos la anchura
+mínima proyectada de un vértice ya sobrepasaba el borde aun usando la
+profundidad máxima posible en YZ. Por eso se incorporó el giro lateral
+de dibujo y se repitió la batería completa. El resultado final fue de
+cero recortes de vértices y cero de esfera, con 147 giros laterales y
+un máximo de 19,056635°. En las 141 parejas admitidas con giro lateral
+en al menos un extremo se repitieron 100 pesos por pareja. Las 14.100
+proyecciones mantuvieron todos los vértices dentro. Los máximos absolutos
+normalizados fueron 0,977942 en X y 0,990309 en Y, con límite 1.
+
+**Límite de recuperación.** En siete pasos se sobrepasaron los 4° de
+salida, todos con corte de la mezcla. El máximo fue 8,947443° al avanzar
+444 pasos, desplazarse 34 a la derecha y retroceder 16 saltando al
+principio del retroceso. La variación máxima entre dos direcciones de
+dibujo consecutivas por paso en las 720 ramas fue de 29,396272°.
+
+### Reloj, marcas y repetición
+
+Antes de la enmienda horizontal se ensayaron 360 inversiones. En 16 se
+anticipó una pared sin llegar a acortar el brazo. Se midieron dos salidas
+de 4,04854° y 4,00133° por el margen superior. En 80 combinaciones de
+cuatro inversiones, cinco frecuencias, dos velocidades y ambos modos se
+repitieron 6.576 entregas, incluidas 2.692 interpoladas. No se encontraron
+diferencias de estado, orientación o matrices al volver a una marca.
+
+Tras la enmienda se guardó una marca en el salto de 444 + 34 + 11 a la
+derecha, con el mayor giro lateral registrado. Se contrastaron 18 pasos
+tras el retorno en cada modo y se recuperó la imagen inicial píxel por
+píxel en ventana. Forzar el rumbo recto recorta la esfera. El reinicio
+borra la corrección lateral y la marca.
+
+### Límites de celda del rayo
+
+Un revisor encontró que prolongar el rayo podía cambiar una colisión
+ya existente en `TriangleGrid`. Partiendo de una cara en Z igual a cero,
+con altura de foco cero, rumbo 2,7 rad y orientación vertical cero, el
+brazo medía cero a 5 m de alcance y 5 m al detectar hasta 6 m. A 2,8 rad
+se invertía el resultado. Se reprodujeron 94 discrepancias entre 181
+direcciones con origen en la cara y 97 desplazando el origen 10⁻⁸ m.
+El radio de búsqueda en doble precisión se redondeaba a la baja al
+entrar en la rejilla. Tras redondear hacia el exterior se repitieron
+los 362 pares sin ninguna diferencia ni omisión.
+
+En trece planos se ensayaron 3.001 rumbos por plano entre 2,4 y 3,1
+radianes. En los 39.013 pares se pasó de 18.850 diferencias a cero.
+En otros 3.168 pares se confirmó la igualdad de ojo, brazo y contadores
+con reinicios y alternancia de consultas. El filtro de cajas del camino
+escalar conservó los resultados en 85.239 rayos frente a la referencia,
+incluidos 13.500 sobre geometría desplazada a 10⁴, 10⁶ y 10⁷ m.
+
+Los [casos de regresión](../tests/test_phase27_framing.py) incluyen el
+límite de precisión simple que podría convertir una pared de aviso en
+un contacto físico, las fronteras de celda, el retorno de la cámara y
+la comparación negativa de centro y esfera.

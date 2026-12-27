@@ -4,29 +4,60 @@ import math
 
 import numpy as np
 
-from engine.camera import CLOSE_FRACTION
 from engine.collision import SegmentSweep
 
 HEAD_HEIGHT = 0.56
+HEAD_RADIUS = 0.34
+PROBE_MARGIN = 1.0
+READY_PITCH = math.radians(30.0)
+FRAME_LIMIT = math.radians(29.75)
 HEAD_OFFSET = math.radians(15.0)
 HEAD_LIMIT = math.radians(26.0)
 HEAD_EDGE = math.radians(29.0)
-CLOSE_PITCH = math.radians(60.0)
+CLOSE_PITCH = math.radians(62.0)
 PITCH_STEP = math.radians(4.0)
 THREE_STEP_LIMIT = math.radians(29.5)
+SIDE_RADIUS = HEAD_RADIUS + 0.02
+HALF_WIDTH = math.atan(math.tan(math.radians(30.0)) * 16 / 9)
+SIDE_SIN = math.sin(HALF_WIDTH)
+SIDE_COS = math.cos(HALF_WIDTH)
+YAW_LIMIT = math.radians(20.0)
+
+
+def _side_yaw(x, y, z):
+    """Giro mínimo hacia el personaje cuando la cabeza rebasa un lado."""
+    # Límite lateral de la esfera al centrarla verticalmente. Se reservan
+    # dos centímetros porque la vista no siempre alcanza esa inclinación.
+    tangent = math.sqrt(max(0.0, x * x + y * y + z * z - SIDE_RADIUS * SIDE_RADIUS))
+    limit = SIDE_SIN * tangent - SIDE_COS * SIDE_RADIUS
+    if abs(x) <= limit or x == 0.0:
+        return 0.0
+    angle = math.atan2(abs(x), z) - math.asin(max(0.0, limit) / math.hypot(x, z))
+    return math.copysign(min(YAW_LIMIT, angle), x)
 
 
 class CloseView:
-    """Inclinación visual por paso de juego. El pintor solo lee su historial."""
+    """Orientación visual por paso de juego. El pintor solo lee su historial."""
 
-    __slots__ = ("_normal", "_older", "_previous", "eye", "forward", "pitch", "up")
+    __slots__ = (
+        "_normal",
+        "_older",
+        "_previous",
+        "_previous_yaw",
+        "eye",
+        "forward",
+        "pitch",
+        "up",
+        "yaw",
+    )
 
     def __init__(self, pitch):
         self._normal = pitch
         self.forward = [0.0, 0.0, -1.0]
         self.reset()
 
-    def reset(self, history=None):
+    def reset(self, history=None, yaw=0.0):
+        self._previous_yaw = self.yaw = yaw
         if history is None:
             self._older = self._previous = self.pitch = self._normal
         else:
@@ -34,28 +65,43 @@ class CloseView:
 
     @property
     def history(self):
-        """Copiar los tres ángulos por valor solo al guardar una marca."""
+        """Copiar las tres inclinaciones por valor solo al guardar una marca."""
         return self._older, self._previous, self.pitch
 
     def advance(self, camera, player):
-        if camera.distance >= camera.nominal_distance:
+        hit = camera.obstacle_distance
+        self._previous_yaw = self.yaw
+        self.yaw = 0.0
+        if not math.isfinite(hit):
             if self.pitch == self._normal and self._older == self._previous == self._normal:
                 return
             pitch = max(self._normal, self.pitch - PITCH_STEP)
         else:
-            # El rumbo del valle es -Z. El límite vertical de la imagen
-            # depende de Y y de Z, no de la distancia oblicua al personaje.
-            _, y, z = map(float, camera.eye)
-            head = math.atan2(y - player[1] - HEAD_HEIGHT, z - player[2])
-            goal = self._normal
-            if camera.distance < camera.nominal_distance * CLOSE_FRACTION:
-                goal = min(CLOSE_PITCH, max(self._normal, head - HEAD_OFFSET))
+            # El brazo apunta hacia -Z. Al saltar junto a una pared puede
+            # faltar espacio lateral incluso con la altura bien encuadrada.
+            x, y, z = map(float, camera.eye)
+            x = player[0] - x
+            y -= player[1] + HEAD_HEIGHT
+            z -= player[2]
+            self.yaw = _side_yaw(x, y, z)
+            if self.yaw:
+                z = z * math.cos(self.yaw) + x * math.sin(self.yaw)
+            head = math.atan2(y, z)
+            # Reservar espacio para la esfera entera, también al recuperar
+            # la vista. Con el ojo dentro de la esfera solo cabe centrarla.
+            radius = math.asin(HEAD_RADIUS / max(HEAD_RADIUS, math.hypot(y, z)))
+            span = max(0.0, min(HEAD_LIMIT, FRAME_LIMIT - radius))
+            # Preparación progresiva en la mitad exterior del margen.
+            gap = max(0.0, hit - camera.nominal_distance)
+            weight = max(0.0, min(1.0, 2.0 * (1.0 - gap / PROBE_MARGIN)))
+            goal = max(READY_PITCH, head - HEAD_OFFSET)
+            goal = self._normal + (goal - self._normal) * weight
             pitch = min(self.pitch + PITCH_STEP, max(self.pitch - PITCH_STEP, goal))
-            # Proteger el encuadre con cualquier acortamiento del brazo.
-            pitch = min(head + HEAD_LIMIT, max(head - HEAD_LIMIT, pitch))
-            # Un dibujo a 24 Hz puede consumir tres pasos. En una entrada
-            # brusca ceder hasta tres grados de margen, reservando uno.
-            pitch = min(pitch, self._older + THREE_STEP_LIMIT)
+            pitch = min(head + span, max(head - span, pitch))
+            # Un dibujo a 24 Hz puede consumir tres pasos. Proteger también
+            # los intervalos de uno o dos si se acaba de invertir el giro.
+            floor = min(self._older, self._previous, self.pitch)
+            pitch = min(pitch, floor + THREE_STEP_LIMIT)
             pitch = max(head - HEAD_EDGE, pitch)
             pitch = min(CLOSE_PITCH, max(self._normal, pitch))
         self._older = self._previous
@@ -64,14 +110,18 @@ class CloseView:
 
     def prepare(self, camera, weight=1.0):
         pitch = self.pitch
+        yaw = self.yaw
         if weight != 1.0:
             pitch = self._previous + (pitch - self._previous) * weight
-        if pitch == self._normal:
+            yaw = self._previous_yaw + (yaw - self._previous_yaw) * weight
+        if pitch == self._normal and yaw == 0.0:
             return camera
         self.eye = camera.eye
         self.up = camera.up
+        horizontal = math.cos(pitch)
+        self.forward[0] = horizontal * math.sin(yaw)
         self.forward[1] = -math.sin(pitch)
-        self.forward[2] = -math.cos(pitch)
+        self.forward[2] = -horizontal * math.cos(yaw)
         return self
 
 

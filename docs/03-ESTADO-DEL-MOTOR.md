@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-26 · **Fases 0–26 cerradas** · [Fase 27 en curso](fase27-informe.md). Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la [prueba del PC y del mando físico](fase26-bloque105-pc.md).
+**Fecha de revisión** 2026-12-26 · **Fases 0–26 cerradas** · [Fase 27 verificada en local](fase27-informe.md). Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la [prueba del PC y del mando físico](fase27-pc.md).
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -669,31 +669,23 @@ las 5.265 matrices del valle y los cinco pares de capturas por software.
 
 ### Movimiento visual del valle ([Fase 27](fase27-informe.md))
 
-El bloque 106 incorpora `--interpolar`. En un segundo en marcha a 144 Hz
-sintéticos, cada una de las tres posiciones pasó de 84 repeticiones a cero
-a velocidad normal. En cámara lenta pasaron de 129 a cero. Se mantienen
-los 585 pasos físicos hasta la llegada. El coste adicional mediano del
-dibujo sin rasterización fue 0,0146 ms por ciclo en el servidor.
+La sesión mantiene los 585 pasos físicos hasta la llegada. Con
+`--interpolar`, en un segundo a 144 Hz sintéticos se pasó de 84 a cero
+posturas repetidas en marcha normal y de 129 a cero a un cuarto de
+velocidad. El coste adicional mediano en el servidor fue de 0,0169 ms
+por ciclo de simulación y dibujo de matrices. El retraso de un paso
+mantiene la interpolación como opción.
 
-El [bloque 107](fase27-informe.md#bloque-107) descarta la mezcla ante
-una posible oclusión. Entre 2.592 parejas de posturas se detectaron los
-42 cruces con extremos despejados. El recorrido automático de 585 pasos
-conservó todas las parejas aptas. En 30 pasos de los giros la cámara
-física ya estaba detrás de la pared al alcanzar su distancia mínima.
+Una consulta por pareja descarta mezclas que podrían cruzar una pared.
+La cámara del valle detecta hasta 6 m con un brazo de 5 m y usa
+`min_distance=None`. El pintor ajusta la inclinación y, en saltos muy
+próximos a una pared, puede orientar la vista hacia un lado. Las marcas
+recuperan también esa orientación. No se altera la dirección de control.
 
-El [bloque 108](fase27-informe.md#bloque-108) resuelve esos 30 casos.
-El valle usa `FollowCamera(min_distance=None)` y conserva un margen de
-contacto de hasta 0,15 m. La vista se inclina al acercarse a menos de
-1,10 m del foco. El centro de la cabeza quedó en pantalla en los 42
-pasos con el brazo por debajo de 0,8 m y en 24 de los 32 pasos de
-transición.
-
-El [bloque 109](fase27-informe.md#bloque-109) mantiene el centro de la
-cabeza en pantalla en las ocho posturas restantes. En 98 giros y 529.200
-dibujos no se perdió el centro ni hubo cambios de inclinación de más
-de 30° entre pasos. En 36 de las 74 posturas cercanas del grupo original
-se recorta parte de la cabeza. La [guía de PC](fase27-bloque109-pc.md)
-explica cómo comprobar las esquinas y las marcas de práctica.
+A 16∶9 no se recortó la esfera de la cabeza en las 5.292 posturas y
+529.200 dibujos de 98 giros. Tampoco hubo recortes en 27.261 pasos
+oblicuos ni en otros 10.858 con cambios de dirección y saltos. Queda
+comprobar la comodidad, el mando y la GPU en el [PC](fase27-pc.md).
 
 ### Plataforma y contenido
 

@@ -1,11 +1,11 @@
-"""Bloque 108. Repetir los mismos pasos de seguimiento con y sin mínimo rígido."""
+"""Fase 27. Contrastar el brazo y el coste del aviso anticipado en el valle."""
 
 import argparse
 import cProfile
 import pstats
 import statistics
 import time
-from copy import deepcopy
+from copy import copy, deepcopy
 
 import numpy as np
 from games.plataformas import valle
@@ -18,10 +18,15 @@ from engine.camera import MIN_DISTANCE, FollowCamera
 TURNS = ((442, 1), (444, 1), (446, 1), (448, 1), (450, 1), (444, -1))
 
 
-def record_paths(level):
+def record_paths(level, probe=False):
     """Conservar los objetivos reales y el estado inicial de cada brazo."""
     state = Partida(level)
-    rigid = FollowCamera(distance=state.camara.nominal_distance)
+    if not probe:
+        state.camara = FollowCamera(distance=state.camara.nominal_distance, min_distance=None)
+        state.camara.reset(state.pos)
+    rigid = FollowCamera(
+        distance=state.camara.nominal_distance, min_distance=None if probe else MIN_DISTANCE
+    )
     rigid.reset(state.pos)
     route = []
     paths = [(deepcopy(rigid), deepcopy(state.camara), route)]
@@ -42,7 +47,11 @@ def record_paths(level):
     return paths, state.consultas
 
 
-def measure_pair(paths, grid, round_index, sample):
+def measure_pair(paths, grid, round_index, sample, probe=False):
+    # Cada brazo conserva su última caja de celdas. Compartir el mismo
+    # colisionador haría que el rayo de 6 m expulsase la caja del de 5 m
+    # en cada pareja. La copia superficial comparte malla y listas de datos.
+    grids = copy(grid), copy(grid)
     samples = np.empty((2, sum(len(points) for _, _, points in paths)))
     baseline = []
     index = changed = 0
@@ -55,11 +64,15 @@ def measure_pair(paths, grid, round_index, sample):
             for i in (0, 1) if (round_index + index) % 2 else (1, 0):
                 update = updates[i]
                 start = time.perf_counter_ns()
-                update(point, 0.0, PITCH, dt=DT, grid=grid)
+                update(point, 0.0, PITCH, dt=DT, grid=grids[i])
                 samples[i, index] = (time.perf_counter_ns() - start) * 1e-6
             a, b = cameras
             if a.focus != b.focus:
                 raise RuntimeError("las cámaras no siguieron el mismo foco")
+            if probe:
+                if a.distance != b.distance or not np.array_equal(a.eye, b.eye):
+                    raise RuntimeError(f"el aviso movió el ojo en la pareja {index}")
+                changed += int(b.distance < MIN_DISTANCE)
             if a.distance != b.distance:
                 if (
                     path_index == 0
@@ -79,6 +92,12 @@ def main():
     parser.add_argument("--headless", required=True, action="store_true")
     parser.add_argument("--rondas", dest="rounds", type=int, default=5)
     parser.add_argument("--perfil", dest="profile", action="store_true")
+    parser.add_argument(
+        "--aviso",
+        dest="probe",
+        action="store_true",
+        help="comparar el mismo brazo con detección a 5 y 6 m",
+    )
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("se requiere al menos una ronda")
@@ -86,12 +105,13 @@ def main():
     from tests.suelo_fijo import dispersion as spread
     from tests.suelo_fijo import muestrear as sample
 
-    paths, grid = record_paths(valle.cargar())
+    paths, grid = record_paths(valle.cargar(), args.probe)
     route_size = len(paths[0][2])
-    print("Sin ventana, temperatura sin controlar, A mínimo rígido y B sin mínimo, AB/BA")
-    measure_pair(paths, grid, 0, sample)
+    modes = "A alcance de 5 m y B de 6 m" if args.probe else "A mínimo rígido y B sin mínimo"
+    print(f"Sin ventana, temperatura sin controlar, {modes}, AB/BA")
+    measure_pair(paths, grid, 0, sample, args.probe)
     for round_index in range(1, args.rounds + 1):
-        times, baseline = measure_pair(paths, grid, round_index, sample)
+        times, baseline = measure_pair(paths, grid, round_index, sample, args.probe)
         print(
             f"Ronda {round_index} · suelo {statistics.median(baseline):.4f} ms, "
             f"p90/p10 {spread(baseline):.3f}"
@@ -107,7 +127,7 @@ def main():
     print("42 brazos bajo 0,8 m en los giros y cero en la ruta")
     if args.profile:
         with cProfile.Profile() as profile:
-            measure_pair(paths, grid, 0, lambda _: [])
+            measure_pair(paths, grid, 0, lambda _: [], args.probe)
         pstats.Stats(profile).strip_dirs().sort_stats("cumulative").print_stats(
             "follow.py.*update|resolve.py.*ray_distance"
         )

@@ -269,6 +269,11 @@ def raycast(
     center_x = (origins[:, 0] + ends[:, 0]) * 0.5
     center_z = (origins[:, 2] + ends[:, 2]) * 0.5
     half = np.maximum(np.abs(ends[:, 0] - origins[:, 0]), np.abs(ends[:, 2] - origins[:, 2])) * 0.5
+    if precise:
+        # La rejilla guarda el radio en float32. Redondear la caja hacia
+        # fuera para conservar la celda del origen y la del extremo. El
+        # límite del impacto sigue comprobándose con su valor original.
+        half = np.nextafter(half.astype(np.float32), np.float32(np.inf))
 
     pairs, tri = grid.candidates_in_box(center_x, center_z, half)
     if stats is not None:

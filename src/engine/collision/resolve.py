@@ -455,16 +455,29 @@ class ScalarCollider:
         half = limit * 0.5
         # Dilatar cada eje por separado. Un rayo que mira al frente no
         # necesita examinar una banda lateral del largo de la cámara.
+        center_x = x + half * dx
+        center_z = z + half * dz
+        reach_x = abs(dx) * half + 1e-6
+        reach_z = abs(dz) * half + 1e-6
         hits = self._candidates(
-            x + half * dx,
-            z + half * dz,
+            center_x,
+            center_z,
             y + half * dy,
-            abs(dx) * half + 1e-6,
+            reach_x,
             abs(dy) * half + 1e-6,
-            z_reach=abs(dz) * half + 1e-6,
+            z_reach=reach_z,
         )
+        if not hits:
+            return math.inf
+        left, right = center_x - reach_x, center_x + reach_x
+        front, back = center_z - reach_z, center_z + reach_z
         best = math.inf
         for tri in hits:
+            # Compartir celda no implica que el triángulo alcance siquiera
+            # la caja del segmento. Usar la misma holgura que en la rejilla.
+            x0, z0, x1, z1 = self._bounds[tri]
+            if x0 > right or x1 < left or z0 > back or z1 < front:
+                continue
             ax, ay, az = self._v0[tri]
             b, c = self._v1[tri], self._v2[tri]
             ex, ey, ez = b[0] - ax, b[1] - ay, b[2] - az
