@@ -1,6 +1,10 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-27 · Fases 0–31 integradas. Último informe de [Fase 32](fase32-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+**Fecha de revisión** 2026-12-27 · Fases 0–31 integradas. Último informe de [Fase 33](fase33-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+
+### [Fase 33](fase33-informe.md) · PNG nativo y colisión por instancias
+
+El desfiltrado PNG opcional en C libera el GIL. DynamicWorld comparte la consulta entre instancias de una rejilla y permite hornear transformaciones afines. 15 recargas de 2048² por debajo de 1 s en el servidor. La referencia Python sigue disponible.
 
 ### [Fase 32](fase32-informe.md) · El Valle sobre Engine
 

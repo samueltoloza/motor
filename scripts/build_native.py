@@ -186,58 +186,72 @@ def construir(*, verboso: bool = True, destino: Path | None = None) -> int:
         print(f"flags: {' '.join(FLAGS)} /link {' '.join(FLAGS_ENLAZADO)}")
         print(f"construido en {ms:.0f} ms")
     if destino is None:
-        rc_cam = construir_camera_ext(entorno=entorno, cl=cl, verboso=verboso)
-        if rc_cam != 0:
-            return rc_cam
+        for module in ("camera_ext", "kernels"):
+            result = build_extension(module, environment=entorno, compiler=cl, verbose=verboso)
+            if result:
+                return result
     return 0
 
 
-def construir_camera_ext(*, entorno: dict[str, str], cl: str, verboso: bool = True) -> int:
-    """Construye la extensión CPython `camera_ext` (METH_FASTCALL) junto al Nivel C."""
-    fuente = RAIZ / "src" / "engine" / "native" / "camera_ext.c"
-    if not fuente.exists():
-        return 0
+def build_extension(
+    module: str, *, environment: dict[str, str], compiler: str, verbose: bool = True
+) -> int:
+    """Construye la extensión CPython seleccionada (METH_FASTCALL) junto al Nivel C."""
+    source = RAIZ / "src" / "engine" / "native" / f"{module}.c"
+    if not source.exists():
+        print(f"No existe el código de la extensión {module}", file=sys.stderr)
+        return 1
     ext = sysconfig.get_config_var("EXT_SUFFIX") or ".pyd"
-    salida = fuente.with_name(f"camera_ext{ext}")
+    output = source.with_name(f"{module}{ext}")
     include = Path(sysconfig.get_path("include"))
     libs = Path(sys.base_prefix) / "libs"
     if not include.exists() or not libs.exists():
-        if verboso:
-            print(f"camera_ext omitido: faltan cabeceras/libs en {sys.base_prefix}")
-        return 0
+        if verbose:
+            print(f"{module} omitido: faltan cabeceras/libs en {sys.base_prefix}")
+        return 1
 
     cmd = [
-        cl,
+        compiler,
         "/nologo",
         "/O2",
-        "/arch:AVX2",
+        *(["/arch:AVX2"] if module == "camera_ext" else []),
         "/LD",
         f"/I{include}",
-        str(fuente),
-        f"/Fe:{salida}",
-        f"/Fo:{salida.parent}\\",
+        str(source),
+        f"/Fe:{output}",
+        f"/Fo:{output.parent}\\",
         "/link",
         f"/LIBPATH:{libs}",
         *FLAGS_ENLAZADO,
     ]
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=entorno, cwd=str(salida.parent))
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, env=environment, cwd=str(output.parent)
+    )
     ms = (time.perf_counter() - t0) * 1000.0
     if proc.returncode != 0:
         print((proc.stdout + proc.stderr)[-4000:], file=sys.stderr)
         return 1
-    for patron in ("*.obj", "*.exp", "*.lib"):
-        for basura in salida.parent.glob(patron):
-            basura.unlink(missing_ok=True)
-    if verboso:
-        digest = hashlib.blake2b(salida.read_bytes(), digest_size=8).hexdigest()
-        print(f"{salida.name}: {salida.stat().st_size} B · blake2b {digest}")
+    for pattern in ("*.obj", "*.exp", "*.lib"):
+        for artifact in output.parent.glob(pattern):
+            artifact.unlink(missing_ok=True)
+    if verbose:
+        digest = hashlib.blake2b(output.read_bytes(), digest_size=8).hexdigest()
+        print(f"{output.name}: {output.stat().st_size} B · blake2b {digest}")
         print(f"construido en {ms:.0f} ms")
     return 0
 
 
 def limpiar() -> int:
-    for patron in ("motor_native.dll", "camera_ext*.pyd", "*.obj", "*.exp", "*.lib", "*.pdb"):
+    for patron in (
+        "motor_native.dll",
+        "camera_ext*.pyd",
+        "kernels*.pyd",
+        "*.obj",
+        "*.exp",
+        "*.lib",
+        "*.pdb",
+    ):
         for fichero in DESTINO.parent.glob(patron):
             fichero.unlink(missing_ok=True)
             print(f"borrado {fichero.name}")

@@ -91,6 +91,7 @@ import numpy as np
 
 from engine.collision.brute import closest_point_triangle
 from engine.collision.grid import TriangleGrid
+from engine.collision.mesh import CollisionMesh
 from engine.collision.resolve import (
     BODY_RADIUS,
     RESOLVE_PASSES,
@@ -294,6 +295,8 @@ def _require_rigid(m: np.ndarray | None, *, tolerance: float = 1e-6) -> None:
     m = np.asarray(m, dtype=np.float64)
     if m.shape != (4, 4):
         raise NotRigid(f"la transformada debe ser 4x4, no {m.shape}")
+    if not np.isfinite(m).all() or not np.array_equal(m[3], (0, 0, 0, 1)):
+        raise NotRigid("la matriz debe ser finita y afín")
     r = m[:3, :3]
     residuo = float(np.max(np.abs(r @ r.T - np.eye(3))))
     if residuo > tolerance:
@@ -363,6 +366,38 @@ class DynamicMesh:
     @property
     def transform(self) -> np.ndarray:
         return self._transform
+
+    @classmethod
+    def bake_affine(cls, grid: TriangleGrid, source_id: int, matrix):
+        """Hornear escala y cizalla una vez. Los movimientos siguientes son rígidos."""
+        affine = np.asarray(matrix, dtype=np.float64)
+        if (
+            affine.shape != (4, 4)
+            or not np.isfinite(affine).all()
+            or not np.array_equal(affine[3], (0, 0, 0, 1))
+        ):
+            raise ValueError("se requiere una matriz afín finita")
+        linear = affine[:3, :3]
+        if np.linalg.matrix_rank(linear) != 3:
+            raise ValueError("transformación singular")
+        mesh = grid.mesh
+        vertices = np.stack((mesh.v0, mesh.v1, mesh.v2), axis=1).reshape(-1, 3)
+        vertices = (vertices @ linear.T).astype(np.float32)
+        if not np.isfinite(vertices).all():
+            raise ValueError("vértices fuera de rango")
+        faces = np.arange(len(vertices)).reshape(-1, 3)
+        if np.linalg.slogdet(linear)[0] < 0:
+            faces = faces[:, ::-1]
+        with np.errstate(over="ignore", invalid="ignore", under="ignore", divide="ignore"):
+            baked = CollisionMesh(
+                vertices, faces, surface_ids=mesh.surface_ids, surface_params=mesh.surface_params
+            )
+        lengths = np.linalg.norm(baked.normal.astype(np.float64), axis=1)
+        if not np.allclose(lengths, 1, rtol=1e-6, atol=0):
+            raise ValueError("escala fuera del rango de las normales de la malla")
+        if baked.count != mesh.count:
+            raise ValueError("la transformación colapsa triángulos")
+        return cls(TriangleGrid(baked), source_id, rigid(translation=affine[:3, 3]))
 
     def set_transform(self, matrix: np.ndarray) -> None:
         """Mueve la plataforma. La anterior se guarda para el delta del frame."""
@@ -469,6 +504,38 @@ def _contacts_against(
     return _Contacts(rows, tri, q_world, n_world, dist2, source)
 
 
+# Límite de posiciones locales. Un cuerpo conserva el orden de sus candidatos.
+_BATCH_POINTS = 16384
+
+
+def _instance_contacts(grid, instances, positions, reach):
+    """Una consulta para el producto instancias por cuerpos, en orden de instancia."""
+    count = len(positions)
+    transforms = np.stack([item.transform for item in instances])
+    rotations = transforms[:, :3, :3]
+    offsets = transforms[:, :3, 3]
+    # El mismo orden aritmético que invert_rigid y _apply, incluidos los
+    # intermedios dobles para las traslaciones grandes.
+    translations = -rotations.transpose(0, 2, 1) @ offsets[:, :, None]
+    local = (positions.astype(np.float64) @ rotations + translations.transpose(0, 2, 1)).astype(
+        np.float32
+    )
+    contacts = _contacts_against(
+        grid, local.reshape(-1, 3), reach, to_local=None, to_world=None, source=STATIC_SOURCE
+    )
+    if contacts is None:
+        return None
+    owner, contacts.rows = np.divmod(contacts.rows, count)
+    ids = np.fromiter((item.source_id for item in instances), dtype=np.int64, count=len(instances))
+    contacts.source = ids[owner]
+    matrices = rotations[owner]
+    contacts.point = ((matrices @ contacts.point[:, :, None])[:, :, 0] + offsets[owner]).astype(
+        np.float32
+    )
+    contacts.normal = (matrices @ contacts.normal[:, :, None])[:, :, 0].astype(np.float32)
+    return contacts
+
+
 class DynamicWorld:
     """Mundo estático más plataformas, con resolución unificada y transporte.
 
@@ -481,6 +548,7 @@ class DynamicWorld:
 
     __slots__ = (
         "_dynamic",
+        "_groups",
         "_holding",
         "_static",
         "_support",
@@ -504,6 +572,7 @@ class DynamicWorld:
         self._support_ny = SUPPORT_NY if support_ny is None else float(support_ny)
         self._static = static_grid
         self._dynamic: list[DynamicMesh] = []
+        self._groups: dict[TriangleGrid, list[DynamicMesh]] = {}
         self._support: np.ndarray | None = None
         #: Qué fuentes sostienen a cada cuerpo, no solo la elegida. Lo usa
         #: `transport` con las políticas de acumulación, que existen **solo
@@ -521,6 +590,7 @@ class DynamicWorld:
                 "depender del orden de la lista"
             )
         self._dynamic.append(mesh)
+        self._groups.setdefault(mesh.grid, []).append(mesh)
 
     @property
     def support(self) -> np.ndarray | None:
@@ -588,20 +658,26 @@ class DynamicWorld:
             if c is not None:
                 found.append(c)
 
-        n = len(positions)
-        owner = np.arange(n)
-        for instance in self._dynamic:
-            c = _contacts_against(
-                instance.grid,
-                positions,
-                reach,
-                to_local=invert_rigid(instance.transform),
-                to_world=instance.transform,
-                source=instance.source_id,
-                owner=owner,
-            )
-            if c is not None:
-                found.append(c)
+        if not len(positions):
+            return found
+        limit = max(1, _BATCH_POINTS // len(positions))
+        for grid, group in self._groups.items():
+            for start in range(0, len(group), limit):
+                if len(group) - start == 1 or limit == 1:
+                    instance = group[start]
+                    c = _contacts_against(
+                        grid,
+                        positions,
+                        reach,
+                        to_local=invert_rigid(instance.transform),
+                        to_world=instance.transform,
+                        source=instance.source_id,
+                    )
+                else:
+                    batch = group if len(group) <= limit else group[start : start + limit]
+                    c = _instance_contacts(grid, batch, positions, reach)
+                if c is not None:
+                    found.append(c)
         return found
 
     def _deepest(self, contacts: list[_Contacts], radius: float | None):
@@ -628,7 +704,7 @@ class DynamicWorld:
         dist2 = np.concatenate([c.dist2 for c in contacts])
         point = np.concatenate([c.point for c in contacts])
         normal = np.concatenate([c.normal for c in contacts])
-        source = np.concatenate([np.full(len(c.rows), c.source, dtype=np.int64) for c in contacts])
+        source = np.concatenate([np.broadcast_to(c.source, c.rows.shape) for c in contacts])
         tri = np.concatenate([c.tri for c in contacts])
 
         if radius is not None:
@@ -669,7 +745,7 @@ class DynamicWorld:
 
         rows = np.concatenate([c.rows for c in contacts])
         point = np.concatenate([c.point for c in contacts])
-        source = np.concatenate([np.full(len(c.rows), c.source, dtype=np.int64) for c in contacts])
+        source = np.concatenate([np.broadcast_to(c.source, c.rows.shape) for c in contacts])
         dist2 = np.concatenate([c.dist2 for c in contacts])
 
         out = positions[rows] - point

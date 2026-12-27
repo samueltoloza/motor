@@ -26,6 +26,13 @@ import numpy as np
 
 from engine.assets.errors import AssetError
 
+try:
+    from engine.native.kernels import unfilter as _native_unfilter
+except ModuleNotFoundError as error:
+    if error.name != "engine.native.kernels":
+        raise
+    _native_unfilter = None
+
 # Cabecera del cocinado de textura.
 #   magic(8) version(u32) width(u32) height(u32) mips(u32) formato(u32)
 _TEX_MAGIC = b"MOTORTEX"
@@ -153,12 +160,21 @@ def decode_png(data: bytes) -> np.ndarray:
     if canales is None:
         raise AssetError(f"PNG con tipo de color {color} desconocido")
 
-    cruda = np.frombuffer(zlib.decompress(b"".join(trozos)), dtype=np.uint8)
+    raw = zlib.decompress(b"".join(trozos))
+    cruda = np.frombuffer(raw, dtype=np.uint8)
     esperado = alto * (1 + ancho * canales)
     if cruda.size < esperado:
         raise AssetError(f"PNG truncado: {cruda.size} B de {esperado} tras descomprimir")
 
-    planos = _desfiltrar(cruda, alto, ancho, canales).reshape(alto, ancho, canales)
+    if _native_unfilter is None:
+        planos = _desfiltrar(cruda, alto, ancho, canales)
+    else:
+        try:
+            reconstructed = _native_unfilter(raw, alto, ancho, canales)
+        except ValueError as error:
+            raise AssetError(str(error)) from error
+        planos = np.frombuffer(reconstructed, dtype=np.uint8)
+    planos = planos.reshape(alto, ancho, canales)
     return _a_rgba(planos, color, paleta)
 
 

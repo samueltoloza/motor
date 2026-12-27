@@ -11,6 +11,8 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Añadido
 
+- [PNG nativo y colisión por instancias](docs/fase33-informe.md). El desfiltrado PNG opcional en C libera el GIL. DynamicWorld comparte la consulta entre instancias de una rejilla y permite hornear transformaciones afines.
+
 - [El Valle sobre Engine](docs/fase32-informe.md). El Valle del Arco comparte el reloj, la presentación y la escala interna del motor. La cadencia separa CPU activa y espera de envío.
 
 - [Simulación fija en el núcleo](docs/fase31-informe.md) mediante el

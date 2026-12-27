@@ -1168,6 +1168,8 @@ validación en GPU y mando físicos.
 
 ### Fase 33 — Rendimiento nativo y colisión (C o Rust, `METH_FASTCALL`)
 
+**[Estado de la entrega](fase33-informe.md)** · 15 recargas de 2048² por debajo de 1 s en el servidor. La referencia Python sigue disponible.
+
 **Objetivo:** atacar en un solo bloque los cuellos de botella de CPU buscando
 explícitamente la optimización en **C o Rust** (extensión nativa CPython con
 `METH_FASTCALL`, evitando `ctypes`), donde la ganancia real está entre 10× y 100×.

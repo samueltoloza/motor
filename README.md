@@ -2,7 +2,7 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 32 · El Valle sobre Engine.** El Valle del Arco comparte el reloj, la presentación y la escala interna del motor. La cadencia separa CPU activa y espera de envío. [Resultados](docs/fase32-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Pruebas en PC](docs/fase32-pc.md).
+**Fase 33 · PNG nativo y colisión por instancias.** El desfiltrado PNG opcional en C libera el GIL. DynamicWorld comparte la consulta entre instancias de una rejilla y permite hornear transformaciones afines. [Resultados](docs/fase33-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Pruebas en PC](docs/fase32-pc.md).
 
 ### Probar el motor
 
