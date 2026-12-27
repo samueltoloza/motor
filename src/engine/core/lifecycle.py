@@ -34,8 +34,10 @@ class Application:
     """Instancia raíz del motor: config, eventos, reloj, plugins y bucle."""
 
     __slots__ = (
+        "_activation_context",
         "_gc_frozen",
         "_gc_managed",
+        "_starting",
         "_state",
         "_stop_requested",
         "clock",
@@ -51,6 +53,8 @@ class Application:
         self.clock = FrameClock(max_dt=self.config.max_frame_dt)
         self.stats = FrameStats(capacity=self.config.stats_window)
         self.plugins = PluginRegistry()
+        self._activation_context = None
+        self._starting = False
         self._state = AppState.CREATED
         self._stop_requested = False
         self._gc_managed = False
@@ -68,9 +72,14 @@ class Application:
         schedule, gfx): sin este parámetro un plugin de L3 solo veía la
         Application y nunca el mundo — hallazgo del panel de Fase 4.
         """
-        if self._state is not AppState.CREATED:
+        if self._state is not AppState.CREATED or self._starting:
             raise RuntimeError(f"start() en estado {self._state.name}")
-        self.plugins.activate_all(context if context is not None else self)
+        self._starting = True
+        try:
+            self.plugins.activate_all(context if context is not None else self)
+        finally:
+            self._starting = False
+        self._activation_context = context
         self._state = AppState.STARTED
 
     def begin_frame_loop(self) -> None:
@@ -97,6 +106,11 @@ class Application:
 
     def shutdown(self) -> None:
         """Apagado explícito e idempotente para anfitriones con bucle propio."""
+        if self._starting:
+            raise RuntimeError("no se puede cerrar durante la activación de plugins")
+        if self._state is AppState.RUNNING:
+            self.request_stop()
+            return
         if self._state is AppState.STOPPED:
             return
         self.end_frame_loop()
@@ -114,7 +128,7 @@ class Application:
         if self.config.gc_policy is not GcPolicy.ENGINE:
             return
         gc.collect()
-        if self.config.mode is RunMode.PERF and not self._gc_frozen:
+        if self.config.mode is RunMode.PERF and not self._gc_frozen and not gc.get_freeze_count():
             gc.freeze()
             self._gc_frozen = True
         _log.info(
@@ -127,19 +141,27 @@ class Application:
     def request_stop(self) -> None:
         self._stop_requested = True
 
-    def run(self, frame_fn: Callable[[float], None]) -> None:
-        """Bucle principal: llama ``frame_fn(dt)`` hasta ``request_stop()``."""
+    @staticmethod
+    def validate_frames(frames: int | None) -> None:
+        if frames is not None and (type(frames) is not int or frames < 0):
+            raise ValueError("frames debe ser un entero no negativo")
+
+    def run(self, frame_fn: Callable[[float], None], *, frames: int | None = None) -> None:
+        """Ejecutar como máximo `frames` ciclos desde esta llamada, sin un tick de salida."""
+        self.validate_frames(frames)
         if self._state is AppState.CREATED:
             self.start()
         if self._state is not AppState.STARTED:
             raise RuntimeError(f"run() en estado {self._state.name}")
         self._state = AppState.RUNNING
-        self.begin_frame_loop()
         clock = self.clock
         stats = self.stats
-        clock.resync()  # descarta el tiempo transcurrido entre start() y run()
         try:
-            while not self._stop_requested:
+            self.begin_frame_loop()
+            clock.resync()
+            while not self._stop_requested and frames != 0:
+                if frames is not None:
+                    frames -= 1
                 dt = clock.tick()
                 frame_fn(dt)
                 # Telemetría con el dt real, jamás el clampeado: el p99
@@ -158,13 +180,16 @@ class Application:
         return gc.collect(generation)
 
     def _shutdown(self) -> None:
+        # Un plugin que llame a shutdown al desactivarse ya no puede entrar otra vez.
+        self._state = AppState.STOPPED
         try:
-            self.plugins.deactivate_all(self)
+            context = self._activation_context
+            self._activation_context = None
+            self.plugins.deactivate_all(self if context is None else context)
         finally:
             if self._gc_frozen:
                 gc.unfreeze()
                 self._gc_frozen = False
-            self._state = AppState.STOPPED
         _log.info(
             "%s detenida tras %d frames (p50=%.2f ms, p99=%.2f ms)",
             self.config.app_name,

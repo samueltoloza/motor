@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-26 · **Fases 0–26 cerradas** · Fases [27](fase27-informe.md), [28](fase28-informe.md) y [29](fase29-informe.md) verificadas en local. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md) y la [prueba de escalas, ventana y mando en PC](fase29-pc.md).
+**Fecha de revisión** 2026-12-27 · **Fases 0–26 cerradas** · Fases [27](fase27-informe.md), [28](fase28-informe.md), [29](fase29-informe.md) y [30](fase30-informe.md) verificadas en local. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md), la [prueba de escalas, ventana y mando](fase29-pc.md) y la [prueba del núcleo en PC](fase30-pc.md).
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -708,6 +708,15 @@ banco fuerza la terminación de ambas variantes con una lectura de
 cuatro bytes. El juego normal evita esa lectura.
 [ADR-0013](adr/ADR-0013-resolucion-valle.md).
 
+### Ciclo y presentación del núcleo ([Fase 30](fase30-informe.md))
+
+`Application.run` limita las iteraciones sin adelantar el reloj al salir.
+`Engine.run` y `step` comparten el camino de actualización y render.
+`FramePhaseStats` identifica el paso, sus tamaños y el resultado gráfico.
+`RenderSurface` admite escala de 25 a 100 % y mantiene el destino HDR
+a escala completa. Una captura se consume en un solo intento. La
+[sonda](fase30-pc.md) ejercita el motor sin contenido de juego.
+
 ### Plataforma y contenido
 
 | Pieza | Qué se garantiza | El número |
@@ -972,7 +981,7 @@ exactamente lo que esta lista existe para impedir.
 | 57 | **El hueco de 1,73 contra 1,5**: `MOVIMIENTO_MS` 1,0 más `CONSULTA_MS` 0,73 pasan del techo de gameplay del §4. Los dos brazos miden escalas distintas y el banco no los suma, así que **no es una puerta que falte: es un hueco declarado**. De dónde sale la diferencia es decisión de dirección | Fase 21 |
 | 58 | **`base_vertex` no se puede acotar desde la capa RHI**: es el único de los cinco parámetros de `draw_indexed` que ni la RHI ni el driver validan —`base_vertex=4` dibuja otra banda y `1000` no dibuja nada, **las dos con éxito**—. Acotarlo necesita el stride y `WgpuPipeline` solo guarda los layouts. **Declarado en el docstring en vez de prometido** | Fase 21 |
 | 59 | ~~**El nodo dinámico se aplana como estático**~~ | **cerrada en la Fase 22 por arreglo** (subsistemas 78 y 79 + `U8`, `U9`): sale como nodo propio, con su malla en local, su transformada y sus `extras`. **Y su posición es dato vivo**: desplazarla en el `.glb` mueve observables, comprobado con `source_origin`, que el motor no publicaba |
-| 60 | **El slice no corre sobre el bucle de `Engine`**: `correr()` conduce el suyo | Fase 21 |
+| 60 | **Resuelta en la [fase 30](fase30-informe.md).** `correr()` usa `Engine.run` tanto sin ventana como con presentación. Se verifica la llamada a cada paso y se conserva la ruta de referencia. | Fase 21 |
 | 61 | **Resuelta en la [fase 28](fase28-informe.md).** `read_texture_region` y `_read_backbuffer` conservan la región lógica y delegan la alineación de cada fila en la cola. | Fase 21 |
 | 62 | **El guardián de puertas por absoluto tiene su alcance declarado**: cierra el punto ciego de `TestN1` sobre `tests/` —cero puertas, sin excepciones— pero solo mira `assert` con comparación. Una puerta con `pytest.approx` o dentro de un helper que lanza es invisible, un umbral que sea una **llamada** lo descarta por no-constante, y no ve tiempos leídos de un JSON | Fase 21 |
 | 63 | **Pendiente repetir C14 en el portátil de referencia.** En la fase 22 hubo un `XPASS(strict)` en el CI y cinco fallos aislados con 119 %, 126 %, 116 %, 109 % y 127 % del umbral. La dispersión entre 2,06 y 3,04 superó la referencia de 1,30. Las ocho ejecuciones de la nueva caché del bloque 104 corresponden al servidor. | Fase 22. [Procedimiento de repetición](fase26-bloque104-pc.md) |

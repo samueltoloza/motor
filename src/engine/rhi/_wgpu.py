@@ -587,6 +587,7 @@ def _read_region(x, y, width, height, limit_x, limit_y, *, surface=False):
 class WgpuFrame(Frame):
     __slots__ = (
         "_acquire_wait",
+        "_acquired",
         "_backbuffer_request",
         "_ctx",
         "_encoder",
@@ -610,6 +611,7 @@ class WgpuFrame(Frame):
     def __init__(self, ctx: WgpuGraphicsContext) -> None:
         self._ctx = ctx
         self._encoder = ctx._device.create_command_encoder()
+        self._acquired = False
         self._surface_view = None
         self._backbuffer_request = None
         self.backbuffer_pixels = None
@@ -670,11 +672,17 @@ class WgpuFrame(Frame):
 
     @property
     def backbuffer(self) -> BackbufferTarget:
+        self._check_frame_open()
         # Adquisición perezosa: un frame offscreen no toca el swapchain.
         if self._surface_view is None:
             t0 = time.perf_counter()
             texture = self._ctx._canvas.get_current_texture()
-            self._surface_view = texture.create_view()
+            self._acquired = True
+            try:
+                self._surface_view = texture.create_view()
+            except BaseException:
+                self.abort()
+                raise
             self._acquire_wait += time.perf_counter() - t0
             self.calls += 2
         return _BACKBUFFER
@@ -686,6 +694,7 @@ class WgpuFrame(Frame):
         depth: DepthAttachment | None = None,
         label: str = "",
     ) -> WgpuRenderPass:
+        self._check_frame_open()
         if not colors and depth is None:
             raise RhiValidationError("render_pass sin attachments")
         if label:
@@ -760,6 +769,7 @@ class WgpuFrame(Frame):
         Medirlo en otro sitio sería exactamente el agujero que la Fase 10 vino a
         tapar en el instrumento.
         """
+        self._check_frame_open()
         if label:
             if label in self._labels:
                 raise RhiValidationError(f"label de pass duplicado en el frame: {label!r}")
@@ -782,7 +792,12 @@ class WgpuFrame(Frame):
         self.passes += 1
         return WgpuComputePass(native, self)
 
+    def abort(self) -> None:
+        if self._ctx._frame is self:
+            self._ctx._abandon_frame()
+
     def finish(self) -> RhiFrameStats:
+        self._check_frame_open()
         # Un fallo aquí NO puede envenenar el contexto: pase lo que pase, el
         # frame deja de estar abierto (hallazgo alto de la revisión de fase).
         try:
@@ -819,12 +834,15 @@ class WgpuFrame(Frame):
         # lleva el intérprete. Es la única ventana válida, y por eso la lectura
         # vive aquí dentro y no en un método que alguien pueda llamar cuando le
         # parezca (subsistema 29).
+        pixels = None
         if self._backbuffer_request is not None:
-            self.backbuffer_pixels = ctx._read_backbuffer(self._backbuffer_request)
+            pixels = ctx._read_backbuffer(self._backbuffer_request)
             self.calls += 1
 
         present_wait = 0.0
-        if self._surface_view is not None:
+        if self._acquired:
+            # Presentar una sola vez, incluso si present() o el mapeo posterior fallan.
+            self._acquired = False
             t0 = time.perf_counter()
             ctx._canvas.present()
             present_wait = time.perf_counter() - t0
@@ -856,6 +874,7 @@ class WgpuFrame(Frame):
             draws_indirect=self.draws_indirect,
         )
         ctx._end_frame(stats)
+        self.backbuffer_pixels = pixels
         return stats
 
 
@@ -1482,7 +1501,8 @@ class WgpuGraphicsContext(GraphicsContext):
         if frame is None:
             return
         self._frame_index += 1
-        if frame._surface_view is not None and self._canvas is not None:
+        if frame._acquired and self._canvas is not None:
+            frame._acquired = False
             try:
                 self._canvas.present()
             except Exception:

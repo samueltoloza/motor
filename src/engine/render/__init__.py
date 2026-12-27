@@ -89,6 +89,7 @@ from engine.render.skinning import (
     normal_matrices,
     skin_cpu,
 )
+from engine.render.surface import RenderSurface, scaled_extent, validate_render_scale
 from engine.render.texto import TextOverlayFeature
 from engine.render.transform import DEFAULT_SCALE, IDENTITY
 from engine.render.vertex import (
@@ -143,6 +144,7 @@ __all__ = [
     "RenderDestination",
     "RenderFeature",
     "RenderStage",
+    "RenderSurface",
     "SequenceStep",
     "ShadowMap",
     "ShadowMapFeature",
@@ -168,11 +170,13 @@ __all__ = [
     "plan_size_classes",
     "reference_for",
     "register_gltf_materials",
+    "scaled_extent",
     "shadow_wgsl",
     "skin_cpu",
     "sphere_mesh",
     "srgb_encode",
     "tonemap_reference",
     "tonemap_wgsl",
+    "validate_render_scale",
     "wgsl_pbr",
 ]

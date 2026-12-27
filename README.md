@@ -2,9 +2,18 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 29 · Resolución interna del Valle del Arco · cierre local.** Puedes reducir el detalle de la escena para aligerar el dibujo sin cambiar el tamaño de la ventana ni el encuadre. El juego mantiene el 100 % de resolución por omisión. [Pruebas y resultados](docs/fase29-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Formato del nivel](docs/adr/ADR-0008-niveles.md).
+**Fase 30 · Núcleo del motor · cierre local.** `Engine` dirige la simulación, la presentación y el cierre. Cada paso informa del estado de la superficie, la resolución de escena, los pases, los dibujos y las lecturas. [Pruebas y resultados](docs/fase30-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Contrato del ciclo](docs/adr/ADR-0014-ciclo-motor.md).
 
-La [guía para PC](docs/fase29-pc.md) explica cómo comparar escalas de dibujo con tu GPU, comprobar los controles y medir la cadencia.
+### Probar el motor
+
+Desde la raíz del proyecto, con el entorno instalado, ejecuta la sonda de diagnóstico sin ventana o con tu GPU.
+
+```powershell
+.venv\Scripts\python.exe -m examples.runtime_diagnostics --headless --frames 1200
+.venv\Scripts\python.exe -m examples.runtime_diagnostics --ventana --escala-render 50 --frames 600
+```
+
+La [guía de pruebas para PC](docs/fase30-pc.md) detalla los contadores esperados y las pruebas de recuperación. Para probar el juego, consulta la [guía del valle](docs/fase29-pc.md) y el [formato del nivel](docs/adr/ADR-0008-niveles.md).
 
 ### Jugar y comprobar el valle
 

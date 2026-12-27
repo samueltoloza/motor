@@ -6,10 +6,19 @@ cronometradas siempre, escalera de GC y modos dev/perf con paridad testeable.
 """
 
 import gc
+import math
 import time
 from dataclasses import dataclass, field
 
-from engine.core import Application, EngineConfig, FrameStats, GcPolicy, RunMode, get_logger
+from engine.core import (
+    Application,
+    AppState,
+    EngineConfig,
+    FrameStats,
+    GcPolicy,
+    RunMode,
+    get_logger,
+)
 from engine.ecs import World
 from engine.jobs import Schedule
 
@@ -67,6 +76,18 @@ class FramePhaseStats:
     # en no-op —0 draws, 0 instancias, pantalla en el color de limpieza— porque
     # nadie miraba este número.
     draws: int = 0
+    frame_index: int = 0
+    status: str = "idle"
+    surface_size: tuple[int, int] | None = None
+    render_size: tuple[int, int] | None = None
+    passes: int = 0
+    creations_in_frame: int = 0
+    readback_bytes: int = 0
+
+    @property
+    def rendered(self) -> bool:
+        """Se terminó un frame gráfico, aunque la escena solo contuviera un borrado."""
+        return self.status == "rendered"
 
     @property
     def poll_ms(self) -> float:
@@ -112,6 +133,10 @@ class EngineContext:
     input: object | None
     config: EngineConfig
     features: list = field(default_factory=list)
+    surface: object | None = None
+
+
+_IDLE = FramePhaseStats()
 
 
 class Engine:
@@ -126,6 +151,7 @@ class Engine:
 
     __slots__ = (
         "_backbuffer_request",
+        "_busy",
         "_closed",
         "_executed_passes",
         "_features",
@@ -133,7 +159,9 @@ class Engine:
         "_gc_ladder",
         "_headless",
         "_last_phase",
+        "_notified_size",
         "_quarantine",
+        "_recorded_passes",
         "_scene_clear",
         "_scene_hdr",
         "_scene_loaded",
@@ -141,13 +169,12 @@ class Engine:
         "app",
         "assets",
         "context",
-        "depth",
         "gfx",
         "input",
         "last_backbuffer",
         "phase_stats",
-        "scene_target",
         "schedule",
+        "surface",
         "window",
         "world",
     )
@@ -162,8 +189,13 @@ class Engine:
         gc_ladder: GcLadderConfig | None = None,
         assets_root=None,
         scene_hdr: bool = False,
+        render_scale: int = 100,
         scene_clear: tuple[float, float, float, float] = (0.02, 0.02, 0.04, 1.0),
     ) -> None:
+        if type(render_scale) is not int or not 25 <= render_scale <= 100:
+            raise ValueError("la escala de dibujo debe ser un entero entre 25 y 100")
+        if scene_hdr and render_scale != 100:
+            raise ValueError("la escala reducida requiere una escena sin HDR")
         config = config if config is not None else EngineConfig()
         self.app = Application(config)
         self._quarantine: tuple | None = None
@@ -179,14 +211,13 @@ class Engine:
         self._closed = False
         self._features: list = []
         self.phase_stats = FrameStats(capacity=config.stats_window)
-        self._last_phase = FramePhaseStats()
-        self.depth = None
-        # Subsistema 0: el pase de escena deja de ser fijo. `escena` es el
-        # target offscreen HDR cuando se pide; con `None`, la escena va directa
-        # al backbuffer y el motor se comporta como antes de la Fase 10.
+        self._last_phase = _IDLE
+        self._busy = False
+        self._recorded_passes = ()
+        self._notified_size = None
+        self.surface = None
         self._scene_hdr = scene_hdr
         self._scene_clear = scene_clear
-        self.scene_target = None
         self._sequence = None
         self._executed_passes: tuple[tuple[str, int], ...] = ()
         self._backbuffer_request: dict | None = None
@@ -199,34 +230,24 @@ class Engine:
         self.world = World(debug=config.mode is RunMode.DEV)
         self.schedule = Schedule(executor=executor)
 
-        if headless:
-            self.window = None
-            self.gfx = None
-            self.input = None
-        else:
+        self.window = self.gfx = self.input = None
+        if not headless:
             from engine.platform import Input, Window, WindowConfig
+            from engine.render import RenderSurface
             from engine.rhi import create_graphics_context
 
-            self.window = Window(window_config if window_config is not None else WindowConfig())
-            self.gfx = create_graphics_context(self.window)
-            self.window.on_resize = self._on_resize
-            self.input = Input(self.window)
-            width, height = self.window.framebuffer_size
-            self._create_depth(max(width, 1), max(height, 1))
-            if scene_hdr:
-                # Se crea AQUÍ y no en `start()` a propósito: una feature de POST
-                # tiene que muestrear este target, así que necesita existir antes
-                # de que nadie construya la feature y la registre.
-                from engine.render.fullscreen import OffscreenTarget
-                from engine.rhi import TextureFormat
-
-                self.scene_target = OffscreenTarget(
-                    self.gfx,
-                    width=max(width, 1),
-                    height=max(height, 1),
-                    format=TextureFormat.RGBA16_FLOAT,
-                    label="scene-hdr",
+            try:
+                self.window = Window(window_config if window_config is not None else WindowConfig())
+                self.gfx = create_graphics_context(self.window)
+                self.input = Input(self.window)
+                self.surface = RenderSurface(
+                    self.gfx, render_scale=render_scale, scene_hdr=scene_hdr
                 )
+                # El destino HDR debe estar disponible antes de registrar el POST.
+                self.surface.sync(self.window.framebuffer_size)
+            except BaseException:
+                self.close()
+                raise
 
         self.context = EngineContext(
             app=self.app,
@@ -237,6 +258,7 @@ class Engine:
             input=self.input,
             config=config,
             features=self._features,
+            surface=self.surface,
         )
 
     # -- composición -------------------------------------------------------
@@ -249,35 +271,43 @@ class Engine:
             raise RuntimeError("un Engine headless no admite features de render")
         self._features.append(feature)
 
-    def _on_resize(self, width: int, height: int) -> None:
-        self.gfx.resize(width, height)
-        if width > 0 and height > 0:
-            self._create_depth(width, height)
-            if self.scene_target is not None:
-                self.scene_target.resize(width, height)
-            # Las features que poseen targets propios (shadow maps, buffers de
-            # ids, el bind group que muestrea la escena) tienen que enterarse:
-            # sin esto, el post seguiría leyendo la textura destruida.
+    @property
+    def depth(self):
+        return self.surface.depth if self.surface is not None else None
+
+    @property
+    def scene_target(self):
+        return self.surface.scene_target if self.surface is not None else None
+
+    def _sync_surface(self):
+        """Consumir una vez el último tamaño tras el sondeo, fuera de callbacks nativos."""
+        surface = self.surface
+        try:
+            ready = surface.sync(self.window.framebuffer_size)
+        except BaseException:
+            # Los destinos pueden haber cambiado antes de fallar la liberación anterior.
+            self._notified_size = None
+            raise
+        if not ready:
+            return False
+        if self._notified_size != surface.size:
+            from engine.render.passes import RenderStage
+
+            # Una notificación parcial invalida también el tamaño previo.
+            self._notified_size = None
             for feature in self._features:
-                feature.resize(width, height)
-
-    def _create_depth(self, width: int, height: int) -> None:
-        from engine.rhi import TextureFormat, TextureUsage
-
-        self.depth = self.gfx.create_texture(
-            width=width,
-            height=height,
-            format=TextureFormat.DEPTH32_FLOAT,
-            usage=TextureUsage.RENDER_TARGET,
-            label="depth",
-        )
+                size = surface.render_size if feature.stage is RenderStage.SCENE else surface.size
+                feature.resize(*size)
+            # Si un enlace no aceptó el cambio, reintentar antes del próximo dibujo.
+            self._notified_size = surface.size
+        return True
 
     # -- subsistema 0: secuencia declarada de pases -------------------------
 
     def destination_for(self, stage, width: int, height: int):
         """El `RenderDestination` de una etapa. Es lo que se hornea en el pipeline.
 
-        La SCENE va al target HDR cuando se pidió y al backbuffer cuando no;
+        La escena usa el formato físico salvo al pedir HDR.
         POST va siempre al backbuffer y **sin profundidad**, porque un tone
         mapping de pantalla completa no tiene nada que testear contra el z.
         """
@@ -285,11 +315,7 @@ class Engine:
         from engine.rhi import TextureFormat
 
         if stage is RenderStage.SCENE:
-            fmt = (
-                TextureFormat.RGBA16_FLOAT
-                if self.scene_target is not None
-                else self.gfx.surface_format
-            )
+            fmt = TextureFormat.RGBA16_FLOAT if self._scene_hdr else self.gfx.surface_format
             return RenderDestination.of_color(fmt, width=width, height=height)
         if stage is RenderStage.POST:
             return RenderDestination.of_color(
@@ -315,14 +341,20 @@ class Engine:
                         f"{type(feature).__name__} declara etapa PRE_SCENE y no "
                         f"declara destino propio: no hay dónde abrirle el pase"
                     )
+            elif feature.stage is RenderStage.SCENE and self.surface.render_size is not None:
+                destination = self.destination_for(feature.stage, *self.surface.render_size)
             else:
                 destination = self.destination_for(feature.stage, width, height)
             feature.build(self.world, destination)
 
-        self._sequence = compose_sequence(self._features)
-        if self.scene_target is not None and not any(
-            step.stage is RenderStage.POST for step in self._sequence
-        ):
+        features = self._features
+        if self.surface.render_scale < 100:
+            from engine.render.surface import SurfaceUpscale
+
+            # La escena se amplía antes de superponer la interfaz a resolución física.
+            features = [SurfaceUpscale(self.surface), *features]
+        self._sequence = compose_sequence(features)
+        if self._scene_hdr and not any(step.stage is RenderStage.POST for step in self._sequence):
             # Sin una etapa POST, la escena se dibuja en el target HDR y nadie
             # lo lleva al backbuffer: pantalla negra, cero draws en el
             # backbuffer y ningún error. Es exactamente el fallo silencioso que
@@ -368,6 +400,12 @@ class Engine:
         frame convierte el bucle en un readback bloqueante, que es exactamente
         lo que el subsistema 30 existe para quitar del picking.
         """
+        if self._closed:
+            raise RuntimeError("no se puede solicitar una captura tras cerrar el motor")
+        if self._backbuffer_request is not None:
+            from engine.rhi import RhiValidationError
+
+            raise RhiValidationError("ya hay una captura pendiente para el siguiente paso")
         self._backbuffer_request = {"x": x, "y": y, "width": width, "height": height}
 
     def save_game(self, path) -> int:
@@ -408,6 +446,18 @@ class Engine:
         el diseño declara normativo no se podía obtener sin pilotear el
         arranque a mano (hallazgo del panel).
         """
+        if self._closed or self._busy or self.app.state is not AppState.CREATED:
+            raise RuntimeError("el motor ya se inició o se cerró")
+        self._busy = True
+        try:
+            self._start(scene)
+        except BaseException:
+            self._busy = False
+            self.close()
+            raise
+        self._busy = False
+
+    def _start(self, scene):
         self.app.start(context=self.context)
         if self.assets is not None:
             self.assets.start()  # antes de poblar: la escena puede pedir assets
@@ -415,17 +465,21 @@ class Engine:
         if scene is not None:
             self.load_scene(scene)
         if not self._headless:
-            width, height = self.window.framebuffer_size
-            self._create_depth(max(width, 1), max(height, 1))
+            size = self.window.framebuffer_size
+            self.surface.sync(size)
+            width, height = size
+            self._notified_size = self.surface.size if width and height else None
             self._compose_sequence(max(width, 1), max(height, 1))
         # Freeze con la escena ya cargada (Constitución §6.1).
+        if self.app.state is not AppState.STARTED:
+            raise RuntimeError("la aplicación se cerró durante el arranque")
         self.app.apply_gc_policy()
         self.app.begin_frame_loop()
         self.app.clock.resync()
 
     # -- frame -------------------------------------------------------------
 
-    def step(self, dt: float, *, tick: bool = False) -> FramePhaseStats:
+    def step(self, dt: float, *, tick: bool = False, update=None) -> FramePhaseStats:
         """Un frame completo. Público para que los tests puedan pilotarlo.
 
         ``tick=True`` avanza además el reloj de frames. Existe porque ``step()``
@@ -445,13 +499,40 @@ class Engine:
         # STOPPED — ni excepción ni aviso.
         if self._closed:
             raise RuntimeError("step() sobre un Engine ya cerrado")
+        if self._busy:
+            raise RuntimeError("step() no admite una llamada recursiva")
+        if self.app.state is not AppState.RUNNING and self.app.state is not AppState.STARTED:
+            raise RuntimeError("step() requiere una aplicación iniciada")
+        self._busy = True
+        self._executed_passes = ()
+        self._last_phase = _IDLE
+        self.last_backbuffer = None
+        request = self._backbuffer_request
+        self._backbuffer_request = None
+        try:
+            return self._step(dt, tick, update, request)
+        finally:
+            self._busy = False
+
+    def _step(self, dt, tick, update, request):
         if tick:
             self.app.clock.tick()
+        ready = False
+        before = self.gfx.readback_bytes if self.gfx is not None else 0
         poll_ms = 0.0
         input_ms = 0.0
         if self.window is not None:
             t0 = time.perf_counter()
             self.window.poll_events()
+            if self.window.should_close:
+                self.app.request_stop()
+                self._last_phase = FramePhaseStats(
+                    status="closed",
+                    frame_index=self.app.clock.frame_index,
+                    events_ms=(time.perf_counter() - t0) * 1e3,
+                )
+                return self._last_phase
+            ready = self._sync_surface()
             poll_ms = (time.perf_counter() - t0) * 1e3
             # Consolidar DESPUÉS del bombeo y antes de la simulación: los
             # callbacks acaban de anotar y los sistemas van a leer el estado.
@@ -466,6 +547,8 @@ class Engine:
             assets_ms = (time.perf_counter() - t0) * 1e3
 
         t0 = time.perf_counter()
+        if update is not None:
+            update(self.context, dt)
         try:
             self.schedule.run(self.world, dt, self.app.clock.frame_index)
         except BaseException as exc:
@@ -478,40 +561,33 @@ class Engine:
         sim_ms = (time.perf_counter() - t0) * 1e3
 
         extract_ms = render_wall_ms = render_cpu_ms = 0.0
-        draws = 0
-        # Se vacía AQUÍ, no al final del bucle de pases. Si `begin_frame()`
-        # devuelve `None` —ventana minimizada— no se abre ningún pase y el
-        # observable conservaba el del frame anterior: el criterio C0 comparaba
-        # `executed == declared` y daba **verde sobre un frame que no ocurrió**.
-        self._executed_passes = ()
         written = instances = tables = 0
-        if self.gfx is not None:
+        rhi_stats = None
+        status = "headless" if self.gfx is None else "suspended"
+        if ready:
+            status = "unavailable"
             frame = self.gfx.begin_frame()
             if frame is not None:
-                t0 = time.perf_counter()
-                for feature in self._features:
-                    written += feature.extract(frame)
-                    instances += getattr(feature, "instances", 0)
-                    tables += getattr(feature, "tables", 0)
-                extract_ms = (time.perf_counter() - t0) * 1e3
-
-                t0 = time.perf_counter()
-                self._execute_sequence(frame)
-                # La petición de imagen final se traslada al frame DESPUÉS de
-                # componer los pases: pedirla antes obligaría a que el motor
-                # supiera si la secuencia acabará dibujando a pantalla, y un
-                # frame sin backbuffer devolvería el swapchain anterior — que
-                # es plausible y falso (subsistema 29).
-                if self._backbuffer_request is not None:
-                    frame.request_backbuffer_read(**self._backbuffer_request)
-                    self._backbuffer_request = None
-                rhi_stats = frame.finish()
-                self.last_backbuffer = frame.backbuffer_pixels
-                draws = rhi_stats.draws
+                try:
+                    t0 = time.perf_counter()
+                    for feature in self._features:
+                        written += feature.extract(frame)
+                        instances += getattr(feature, "instances", 0)
+                        tables += getattr(feature, "tables", 0)
+                    extract_ms = (time.perf_counter() - t0) * 1e3
+                    t0 = time.perf_counter()
+                    self._execute_sequence(frame)
+                    if request is not None:
+                        frame.request_backbuffer_read(**request)
+                    rhi_stats = frame.finish()
+                except BaseException:
+                    frame.abort()
+                    raise
                 render_wall_ms = (time.perf_counter() - t0) * 1e3
-                # La partida presupuestaria es el ENCODE, no el reloj de pared:
-                # este último incluye la espera de vsync (medido en Fase 2).
                 render_cpu_ms = rhi_stats.encode_ms
+                status = "rendered"
+                self.last_backbuffer = frame.backbuffer_pixels
+                self._executed_passes = self._recorded_passes
 
         gc_ms = self._maybe_collect()
         stats = FramePhaseStats(
@@ -526,7 +602,14 @@ class Engine:
             bytes_extracted=written,
             instances=instances,
             tables=tables,
-            draws=draws,
+            draws=rhi_stats.draws if rhi_stats is not None else 0,
+            frame_index=self.app.clock.frame_index,
+            status=status,
+            surface_size=self.surface.size if self.surface is not None else None,
+            render_size=self.surface.render_size if ready else None,
+            passes=rhi_stats.passes if rhi_stats is not None else 0,
+            creations_in_frame=rhi_stats.creations_in_frame if rhi_stats is not None else 0,
+            readback_bytes=self.gfx.readback_bytes - before if self.gfx is not None else 0,
         )
         self._last_phase = stats
         self.phase_stats.record(stats.python_total_ms / 1e3)
@@ -543,7 +626,9 @@ class Engine:
         from engine.render.passes import RenderStage, StageMismatch
         from engine.rhi import ColorAttachment, DepthAttachment, StoreOp
 
-        executed: list[tuple[str, int]] = []
+        recorded = self._recorded_passes
+        first = [] if not recorded else None
+        count = 0
         for step in self._sequence:
             if step.stage is RenderStage.PRE_SCENE:
                 feature = step.features[0]
@@ -586,8 +671,21 @@ class Engine:
             for feature in step.features:
                 feature.render_in(render_pass, step.stage)
             render_pass.end()
-            executed.append(step.signature)
-        self._executed_passes = tuple(executed)
+            # Solo registrar una etapa después de cerrarla. La primera ejecución
+            # fija la secuencia observada. Las siguientes verifican cada entrada.
+            if first is not None:
+                first.append(step.signature)
+            elif (
+                count >= len(recorded)
+                or recorded[count][0] != step.label
+                or recorded[count][1] != step.stage
+            ):
+                raise StageMismatch("cambió el orden de ejecución de los pases")
+            count += 1
+        if first is not None:
+            self._recorded_passes = tuple(first)
+        elif count != len(recorded):
+            raise StageMismatch("faltan pases en la ejecución")
 
     def _maybe_collect(self) -> float:
         """Peldaño 0 de la escalera: oportunista, con puerta por ESTADO.
@@ -711,22 +809,47 @@ class Engine:
         gc.collect(generation)
         return (time.perf_counter() - t0) * 1e3
 
-    def run(self, frames: int | None = None) -> None:
-        """Bucle principal hasta cierre de ventana o ``frames`` iteraciones."""
-        if self.app.state.name == "CREATED":
-            self.start()
+    def run(
+        self, frames: int | None = None, *, update=None, after_frame=None, fixed_dt=None
+    ) -> None:
+        """Conducir y cerrar una sesión, con un máximo relativo de iteraciones.
+
+        `update(context, dt)` se ejecuta una vez antes del plan de sistemas.
+        `after_frame(context, stats)` observa cada paso completado. El intervalo
+        fijo sustituye solo el dt de simulación. El reloj mide el tiempo real.
+        """
+        if self._closed or self._busy or self.app.state not in (AppState.CREATED, AppState.STARTED):
+            raise RuntimeError("el motor ya está ejecutándose o se cerró")
 
         def frame_fn(dt: float) -> None:
+            stats = self.step(dt if fixed_dt is None else fixed_dt, update=update)
+            if stats.status == "closed":
+                return
+            if after_frame is not None:
+                self._busy = True
+                try:
+                    after_frame(self.context, stats)
+                finally:
+                    self._busy = False
             if self.window is not None and self.window.should_close:
                 self.app.request_stop()
-                return
-            if frames is not None and self.app.clock.frame_index > frames:
-                self.app.request_stop()
-                return
-            self.step(dt)
 
         try:
-            self.app.run(frame_fn)
+            self.app.validate_frames(frames)
+            if fixed_dt is not None:
+                if type(fixed_dt) not in (float, int) or fixed_dt <= 0:
+                    raise ValueError("fixed_dt debe ser positivo y finito")
+                try:
+                    fixed_dt = float(fixed_dt)
+                except OverflowError as error:
+                    raise ValueError("fixed_dt fuera del rango de float") from error
+                if not math.isfinite(fixed_dt):
+                    raise ValueError("fixed_dt debe ser positivo y finito")
+            if self.app.state is AppState.CREATED:
+                self.start()
+            if self.window is not None and self.window.should_close:
+                self.app.request_stop()
+            self.app.run(frame_fn, frames=frames)
         finally:
             self.close()
 
@@ -761,7 +884,13 @@ class Engine:
         """
         if self._closed:
             return
+        if self._busy:
+            raise RuntimeError("para detener el motor desde un callback usa app.request_stop()")
         self._closed = True
+        self._backbuffer_request = None
+        # También en el cierre manual, los plugins dejan de usar los recursos
+        # antes de destruir la superficie, el dispositivo o el plan de sistemas.
+        self._paso("application", self.app.shutdown)
         self._paso("schedule", self.schedule.shutdown)
         # El schedule en cuarentena también: dos recargas seguidas dejaban el
         # anterior inalcanzable y sus hilos sobrevivían al cierre del motor.
@@ -776,6 +905,8 @@ class Engine:
         features, self._features = list(self._features), []
         for feature in features:
             self._paso(type(feature).__name__, feature.close)
+        if self.surface is not None:
+            self._paso("surface", self.surface.close)
         # gfx antes que window: contrato de vida de Fase 2.
         if self.gfx is not None:
             gfx, self.gfx = self.gfx, None
@@ -788,4 +919,3 @@ class Engine:
         if self.window is not None:
             window, self.window = self.window, None
             self._paso("window", window.destroy)
-        self._paso("application", self.app.shutdown)

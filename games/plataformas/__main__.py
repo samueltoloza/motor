@@ -27,12 +27,10 @@ iGPU dibujando, la contención de bus multiplica la simulación por ~4 y los sie
 observables de física medirían la plataforma. Con `--ventana` se abre la ventana
 y se ve el nivel con sus tres materiales.
 
-## Lo que este slice NO hace, y por qué
+## Ciclo de ejecución
 
-**No usa el bucle del `Engine`.** Dibuja dentro de su propio bucle, que arrastra
-desde la Fase 20 con su ruta guionizada y sus observables recogidos en línea.
-Portarlo a los sistemas del `Engine` sería reescribirlo entero con los siete
-observables de física en el aire. Queda como deuda declarada de esta fase.
+El motor conduce la entrada, la simulación a intervalo fijo, el dibujo
+y el cierre. El ejemplo aporta la ruta, la cámara y la mezcla de audio.
 
 ## Corre por el camino ESCALAR, y ésa es la razón de la Fase 22
 
@@ -82,6 +80,8 @@ from engine.collision import (
     TriangleGrid,
     rigid,
 )
+from engine.render import RenderFeature
+from engine.runtime import Engine
 from games.plataformas.nivel import EXTENT
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -245,20 +245,8 @@ def _nivel_del_glb():
     return malla, gltf, binario, import_materials(gltf), moviles
 
 
-class _Pintor:
-    """Dibuja el nivel en una ventana. Subsistema 74 de la Fase 21.
-
-    **Dibuja dentro del bucle del slice y no con `Engine`**, y eso es una
-    limitacion declarada, no un descuido. El slice lleva su propio bucle de
-    simulacion desde la Fase 20 -ruta guionizada, observables recogidos en
-    linea-, y portarlo a los sistemas del `Engine` seria reescribirlo entero con
-    los siete observables de fisica en el aire. Mover el slice al camino oficial
-    queda como deuda de esta fase.
-
-    Lo que si es el camino oficial: la malla, los materiales y el dibujo por
-    submalla salen de los subsistemas 70, 71 y 72 sin nada a mano, y la matriz de
-    vista de `follow_view_proj`, que es el 73.
-    """
+class _Pintor(RenderFeature):
+    """Escena del ejemplo. El valle interactivo también puede dirigirla desde fuera."""
 
     def __init__(
         self,
@@ -271,17 +259,37 @@ class _Pintor:
         vsync=True,
         size=None,
         render_scale=100,
+        runtime=None,
     ) -> None:
         # Si falla la creación de una tubería, la ventana y las piezas ya
         # abiertas deben liberarse aunque el juego nunca reciba el pintor.
         with ExitStack() as recursos:
             self.montar(
-                recursos, malla, gltf, binario, materiales, extras, vsync, size, render_scale
+                recursos,
+                malla,
+                gltf,
+                binario,
+                materiales,
+                extras,
+                vsync,
+                size,
+                render_scale,
+                runtime,
             )
             self._recursos = recursos.pop_all()
 
     def montar(
-        self, recursos, malla, gltf, binario, materiales, extras, vsync, size=None, render_scale=100
+        self,
+        recursos,
+        malla,
+        gltf,
+        binario,
+        materiales,
+        extras,
+        vsync,
+        size=None,
+        render_scale=100,
+        runtime=None,
     ):
         #: La malla que le dieron. Se guarda para que `R5` pueda comprobar que
         #: es **el mismo objeto** que usa la colision, y no una copia igual.
@@ -297,18 +305,22 @@ class _Pintor:
         from engine.rhi import create_graphics_context
         from games.plataformas.viewport import DEFAULT_SIZE, LevelSurface
 
-        width, height = DEFAULT_SIZE if size is None else size
-        self.ventana = Window(
-            WindowConfig(
-                title="Motor - Valle del Arco" if extras else "Motor - plataformas",
-                width=width,
-                height=height,
-                resizable=True,
-                vsync=vsync,
+        if runtime is None:
+            width, height = DEFAULT_SIZE if size is None else size
+            self.ventana = Window(
+                WindowConfig(
+                    title="Motor - Valle del Arco" if extras else "Motor - plataformas",
+                    width=width,
+                    height=height,
+                    resizable=True,
+                    vsync=vsync,
+                )
             )
-        )
-        recursos.enter_context(self.ventana)
-        self.gfx = recursos.enter_context(create_graphics_context(self.ventana))
+            recursos.enter_context(self.ventana)
+            self.gfx = recursos.enter_context(create_graphics_context(self.ventana))
+        else:
+            self.ventana = runtime.window
+            self.gfx = runtime.gfx
 
         self.tabla = MaterialTable(self.gfx)
         recursos.callback(self.tabla.close)
@@ -322,17 +334,22 @@ class _Pintor:
         slots = register_gltf_materials(self.tabla, materiales, used=usados, textures=texturas)
         self.feature = LevelFeature(self.gfx, malla, self.tabla, slots)
         recursos.callback(self.feature.close)
-        self.feature.build(None, RenderDestination.of_color(self.gfx.surface_format))
+        if runtime is None:
+            self.feature.build(None, RenderDestination.of_color(self.gfx.surface_format))
         self.moviles = []
         for extra in extras:
             pieza = LevelFeature(self.gfx, extra, self.tabla, slots)
             recursos.callback(pieza.close)
-            pieza.build(None, RenderDestination.of_color(self.gfx.surface_format))
+            if runtime is None:
+                pieza.build(None, RenderDestination.of_color(self.gfx.surface_format))
             self.moviles.append(pieza)
         self.captura = None
-        self.surface = LevelSurface(self.gfx, adaptive=bool(extras), render_scale=render_scale)
-        recursos.callback(self.surface.close)
-        self.surface.sync(self.ventana.framebuffer_size)
+        if runtime is None:
+            self.surface = LevelSurface(self.gfx, adaptive=bool(extras), render_scale=render_scale)
+            recursos.callback(self.surface.close)
+            self.surface.sync(self.ventana.framebuffer_size)
+        else:
+            self.surface = runtime.surface
         self.frames_dibujados = 0
         self.ultimo_frame = None
         self._traslacion = np.eye(4, dtype=np.float32)
@@ -340,6 +357,31 @@ class _Pintor:
         self._vp_base_view = memoryview(self._vp_base)
         self._vp_moviles = tuple(np.zeros(16, dtype=np.float32) for _ in self.moviles)
         self._vp_moviles_views = tuple(memoryview(m) for m in self._vp_moviles)
+
+    def build(self, world, destination):
+        self.feature.build(world, destination)
+        for part in self.moviles:
+            part.build(world, destination)
+
+    def extract(self, frame):
+        written = self.feature.extract(frame)
+        for part in self.moviles:
+            written += part.extract(frame, sync_materials=False)
+        return written
+
+    def render(self, render_pass):
+        self.feature.render(render_pass)
+        for part in self.moviles:
+            part.render(render_pass)
+
+    def close(self):
+        self.cerrar()
+
+    def set_camera(self, camera):
+        from engine.render import fill_follow_view_proj_batch
+
+        fill_follow_view_proj_batch(camera, self.surface.aspect, self._vp_base_view, (), ())
+        self.feature.set_camera(self._vp_base)
 
     def frame(self, camara, posiciones=(), *, capturar=False, sondear=True) -> bool:
         """Dibuja. Si el juego ya bombeó antes de leer la entrada, omite el sondeo."""
@@ -373,10 +415,7 @@ class _Pintor:
             # La superficie no esta lista -minimizada, redimensionando-. No es
             # un error: se salta el frame y la simulacion sigue.
             return True
-        self.feature.extract(frame)
-        for pieza in self.moviles:
-            # Las piezas móviles comparten `self.tabla`: una sola sincronización por frame.
-            pieza.extract(frame, sync_materials=False)
+        self.extract(frame)
         upscale = self.surface.upscale
         target = frame.backbuffer if upscale is None else upscale.source.texture
         rp = frame.render_pass(
@@ -384,9 +423,7 @@ class _Pintor:
             depth=DepthAttachment(texture=self.surface.depth),
             label="slice-nivel",
         )
-        self.feature.render(rp)
-        for pieza in self.moviles:
-            pieza.render(rp)
+        self.render(rp)
         rp.end()
         if upscale is not None:
             # Adquirir la pantalla solo al presentar la escena ya dibujada.
@@ -459,112 +496,122 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
     """
     mundo_del_nivel = construir_mundo()
     malla_del_nivel = mundo_del_nivel["malla"]
-    pintor = (
-        _Pintor(
-            malla_del_nivel,
-            mundo_del_nivel["gltf"],
-            mundo_del_nivel["binario"],
-            mundo_del_nivel["materiales"],
+    with ExitStack() as resources:
+        runtime = Engine(headless=not dibujar, scene_clear=(0.05, 0.07, 0.1, 1.0))
+        resources.callback(runtime.close)
+        pintor = (
+            _Pintor(
+                malla_del_nivel,
+                mundo_del_nivel["gltf"],
+                mundo_del_nivel["binario"],
+                mundo_del_nivel["materiales"],
+                runtime=runtime,
+            )
+            if dibujar
+            else None
         )
-        if dibujar
-        else None
-    )
-    mundo_estatico = mundo_del_nivel["grid"]
-    if inspector is not None:
-        # **La malla que se reporta es la de `construir_mundo()`, no la local.**
+        if pintor is not None:
+            runtime.add_feature(pintor)
+        mundo_estatico = mundo_del_nivel["grid"]
+        if inspector is not None:
+            # **La malla que se reporta es la de `construir_mundo()`, no la local.**
+            #
+            # La primera versión pasaba `malla_del_nivel`, y eso volvía el brazo (c)
+            # tautológico otra vez: una mutación que reasigne esa variable antes de
+            # construir el pintor mueve las DOS puntas de la comparación a la vez.
+            # Comprobado sembrándola — el criterio salió verde con la mutación
+            # cargada y los seis tests corridos.
+            #
+            # `mundo_del_nivel["malla"]` es la que alimentó la rejilla de colisión, y
+            # un defecto en el camino de render no la puede tocar. Ésa es la punta
+            # fija contra la que (c) tiene sentido.
+            inspector(
+                {
+                    "malla": mundo_del_nivel["malla"],
+                    "grid": mundo_estatico,
+                    "pintor": pintor,
+                    "engine": runtime,
+                }
+            )
+        # **La plataforma sale del `.glb`, no de `build_platform()`.** Es el
+        # subsistema 79: hasta la Fase 22 el cocinado la aplanaba, asi que habia que
+        # construirla en Python al lado de un nivel que si venia del fichero.
         #
-        # La primera versión pasaba `malla_del_nivel`, y eso volvía el brazo (c)
-        # tautológico otra vez: una mutación que reasigne esa variable antes de
-        # construir el pintor mueve las DOS puntas de la comparación a la vez.
-        # Comprobado sembrándola — el criterio salió verde con la mutación
-        # cargada y los seis tests corridos.
+        # **Y su POSICION tambien sale del `.glb`.** Hasta la revision no salia: el
+        # bucle escribia `PLATAFORMA_CENTRO`, una constante de Python, encima de la
+        # transformada en cada frame, asi que la del fichero solo vivia el frame
+        # cero. Medido: desplazar el nodo dinamico **24 m** en el `.glb` no movia
+        # NINGUNO de los siete observables de fisica. Es el modo de fallo del
+        # subsistema 48 -- codigo con llamante y sin efecto-- con la forma de un
+        # dato cocinado que el producto ignora.
         #
-        # `mundo_del_nivel["malla"]` es la que alimentó la rejilla de colisión, y
-        # un defecto en el camino de render no la puede tocar. Ésa es la punta
-        # fija contra la que (c) tiene sentido.
-        inspector(
-            {
-                "malla": mundo_del_nivel["malla"],
-                "grid": mundo_estatico,
-                "pintor": pintor,
-            }
-        )
-    # **La plataforma sale del `.glb`, no de `build_platform()`.** Es el
-    # subsistema 79: hasta la Fase 22 el cocinado la aplanaba, asi que habia que
-    # construirla en Python al lado de un nivel que si venia del fichero.
-    #
-    # **Y su POSICION tambien sale del `.glb`.** Hasta la revision no salia: el
-    # bucle escribia `PLATAFORMA_CENTRO`, una constante de Python, encima de la
-    # transformada en cada frame, asi que la del fichero solo vivia el frame
-    # cero. Medido: desplazar el nodo dinamico **24 m** en el `.glb` no movia
-    # NINGUNO de los siete observables de fisica. Es el modo de fallo del
-    # subsistema 48 -- codigo con llamante y sin efecto-- con la forma de un
-    # dato cocinado que el producto ignora.
-    #
-    # **Y se consumen TODAS**, no `moviles[0]`. Coger la primera y callar las
-    # demas es un recorte silencioso: quien anadiera una segunda plataforma al
-    # `.glb` la veria dibujada por el importador y atravesable por el motor, sin
-    # un mensaje. Hoy el nivel trae una; el bucle no depende de eso.
-    mundo = ScalarDynamicWorld(mundo_estatico)
-    plataformas = []
-    for malla_movil, centro_movil, marca in mundo_del_nivel["moviles"]:
-        grid = TriangleGrid(
-            CollisionMesh(malla_movil.vertices, malla_movil.indices), cell_size=1.25
-        )
-        fuente = int(marca["source_id"])
-        casa = tuple(float(c) for c in centro_movil)
-        mundo.add(grid, source_id=fuente, transform=rigid(None, casa))
-        plataformas.append((fuente, casa))
-    if not plataformas:
-        raise SystemExit(
-            "el .glb no trae ningun nodo marcado como dinamico: sin plataforma "
-            "movil el observable 66 sale 0,0 y el slice no ejerce el transporte"
-        )
+        # **Y se consumen TODAS**, no `moviles[0]`. Coger la primera y callar las
+        # demas es un recorte silencioso: quien anadiera una segunda plataforma al
+        # `.glb` la veria dibujada por el importador y atravesable por el motor, sin
+        # un mensaje. Hoy el nivel trae una; el bucle no depende de eso.
+        mundo = ScalarDynamicWorld(mundo_estatico)
+        plataformas = []
+        for malla_movil, centro_movil, marca in mundo_del_nivel["moviles"]:
+            grid = TriangleGrid(
+                CollisionMesh(malla_movil.vertices, malla_movil.indices), cell_size=1.25
+            )
+            fuente = int(marca["source_id"])
+            casa = tuple(float(c) for c in centro_movil)
+            mundo.add(grid, source_id=fuente, transform=rigid(None, casa))
+            plataformas.append((fuente, casa))
+        if not plataformas:
+            raise SystemExit(
+                "el .glb no trae ningun nodo marcado como dinamico: sin plataforma "
+                "movil el observable 66 sale 0,0 y el slice no ejerce el transporte"
+            )
 
-    consultas = ScalarCollider(mundo_estatico)
-    # La casa de la plataforma que el guion persigue, y donde esta AHORA. El
-    # camino vectorizado guardaba un `DynamicMesh` y el guion leia
-    # `plataforma.transform[0, 3]`; el escalar no expone la matriz porque guarda
-    # doce floats, asi que el llamante lleva la cuenta de lo que el mismo
-    # escribe. Se actualiza junto al `set_transform` para que el guion siga
-    # leyendo la posicion del frame ANTERIOR, como antes.
-    _fuente_perseguida, casa_perseguida = plataformas[0]
-    plataforma_x = casa_perseguida[0]
+        consultas = ScalarCollider(mundo_estatico)
+        # La casa de la plataforma que el guion persigue, y donde esta AHORA. El
+        # camino vectorizado guardaba un `DynamicMesh` y el guion leia
+        # `plataforma.transform[0, 3]`; el escalar no expone la matriz porque guarda
+        # doce floats, asi que el llamante lleva la cuenta de lo que el mismo
+        # escribe. Se actualiza junto al `set_transform` para que el guion siga
+        # leyendo la posicion del frame ANTERIOR, como antes.
+        _fuente_perseguida, casa_perseguida = plataformas[0]
+        plataforma_x = casa_perseguida[0]
 
-    camara = FollowCamera(distance=6.0)
-    p = [(6.0, 1.0, 10.0)]
-    v = [(0.0, 0.0, 0.0)]
-    camara.reset(p[0])
+        camara = FollowCamera(distance=6.0)
+        p = [(6.0, 1.0, 10.0)]
+        v = [(0.0, 0.0, 0.0)]
+        camara.reset(p[0])
 
-    with tempfile.TemporaryDirectory() as tmp:
-        onda = _pista_de_audio(pathlib.Path(tmp))
-    anillo = AudioRing()
-    dispositivo = NullDevice(anillo)
-    mezclador = Mixer()
-    voz = Voice(onda, azimut=0.0, bucle=True)
-    mezclador.add(voz)
+        with tempfile.TemporaryDirectory() as tmp:
+            onda = _pista_de_audio(pathlib.Path(tmp))
+        anillo = AudioRing()
+        dispositivo = NullDevice(anillo)
+        mezclador = Mixer()
+        voz = Voice(onda, azimut=0.0, bucle=True)
+        mezclador.add(voz)
 
-    obs = {k: 0 for k in UMBRALES}
-    obs["66_metros_transportados"] = 0.0
-    stats_mov: dict = {}
-    tramo = 0
-    frames_en_tramo = 0
-    suelo_min, suelo_max = float("inf"), float("-inf")
-    # Metros que el cuerpo recorre de verdad, sumados frame a frame desde su
-    # posicion. No es `frames x velocidad`: eso lo escribe el guion y saldria
-    # igual con el cuerpo clavado contra una pared.
-    metros_recorridos = 0.0
-    posicion_previa = p[0]
+        obs = {k: 0 for k in UMBRALES}
+        obs["66_metros_transportados"] = 0.0
+        stats_mov: dict = {}
+        tramo = 0
+        frames_en_tramo = 0
+        suelo_min, suelo_max = float("inf"), float("-inf")
+        # Metros que el cuerpo recorre de verdad, sumados frame a frame desde su
+        # posicion. No es `frames x velocidad`: eso lo escribe el guion y saldria
+        # igual con el cuerpo clavado contra una pared.
+        metros_recorridos = 0.0
+        posicion_previa = p[0]
 
-    # Cebar el anillo antes de abrir el flujo: sin esto los primeros underruns
-    # miden el arranque y no el motor. Medido en la Fase 10: 4 de 225 bloques.
-    while anillo.push(mezclador.mezclar()):
-        pass
+        # Cebar el anillo antes de abrir el flujo: sin esto los primeros underruns
+        # miden el arranque y no el motor. Medido en la Fase 10: 4 de 225 bloques.
+        while anillo.push(mezclador.mezclar()):
+            pass
 
-    dispositivo.start()
-    try:
-        for frame in range(frames):
-            t = frame * DT
+        completed = 0
+
+        def update(context, dt):
+            nonlocal p, v, tramo, frames_en_tramo, plataforma_x
+            nonlocal metros_recorridos, posicion_previa, suelo_min, suelo_max
+            frame = context.app.clock.frame_index - 1
+            t = frame * dt
 
             # --- guion de movimiento -------------------------------------
             # El último objetivo **persigue a la plataforma**: es una diana que
@@ -633,7 +680,7 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
             p, v = mundo.step(
                 p,
                 v,
-                dt=DT,
+                dt=dt,
                 gravity=GRAVEDAD,
                 height=BODY_HEIGHT,
                 friction=ROZAMIENTO,
@@ -664,16 +711,18 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
             posicion_previa = p[0]
 
             # --- cámara ---------------------------------------------------
-            camara.update(p[0], yaw=t * 0.35, pitch=0.3, dt=DT, grid=mundo_estatico)
+            camara.update(p[0], yaw=t * 0.35, pitch=0.3, dt=dt, grid=mundo_estatico)
 
-            # --- dibujo, si hay ventana -----------------------------------
-            # Va **después** de la cámara y antes del audio: la matriz de vista
-            # sale de la cámara de este frame, no de la del anterior. Con el
-            # orden al revés el nivel se dibuja un frame por detrás del cuerpo,
-            # que se lee como cámara con retardo y no como bug de orden.
-            if pintor is not None and not pintor.frame(camara):
-                frames = frame + 1
-                break
+            if pintor is not None:
+                pintor.set_camera(camara)
+            if not all(math.isfinite(c) for c in p[0]):
+                raise SystemExit(f"frame {frame}: la posición dejó de ser finita ({p})")
+
+        def after_frame(context, stats):
+            nonlocal completed
+            completed += 1
+            if stats.rendered:
+                pintor.frames_dibujados += 1
 
             # --- audio ----------------------------------------------------
             # **Energía, no empujes.** Contar `push` con hueco medía ocupación
@@ -684,16 +733,13 @@ def correr(frames: int, *, verbose: bool = True, dibujar: bool = False, inspecto
                 obs["68_bloques_con_audio"] += 1
             anillo.push(bloque)
 
-            if not all(math.isfinite(c) for c in p[0]):
-                raise SystemExit(f"frame {frame}: la posición dejó de ser finita ({p})")
-    finally:
-        dispositivo.stop()
-        if pintor is not None:
-            pintor.cerrar()
+        resources.callback(dispositivo.stop)
+        dispositivo.start()
+        runtime.run(frames, update=update, after_frame=after_frame, fixed_dt=DT)
 
     obs["_frames_dibujados"] = pintor.frames_dibujados if pintor is not None else 0
     obs["67_frames_camara_acortada"] = camara.shortened_frames
-    obs["_frames"] = frames
+    obs["_frames"] = completed
     obs["_posicion_final"] = tuple(float(c) for c in p[0])
     # **Donde acabo la plataforma, y lo dice el MOTOR.** No `casa[0] + offset`,
     # que es lo que este bucle escribio: un observable que el guion calcula no

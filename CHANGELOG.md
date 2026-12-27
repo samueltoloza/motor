@@ -11,6 +11,12 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Añadido
 
+- [Ciclo de aplicación del motor](docs/fase30-informe.md) con actualización,
+  observación posterior, intervalo de simulación opcional y diagnóstico
+  de cada paso. `RenderSurface` administra los destinos y la resolución
+  de escena. La [sonda de diagnóstico](docs/fase30-pc.md) funciona sin
+  juego, con ventana o sin ella.
+
 - [Resolución interna del valle](docs/fase29-informe.md) elegible con
   `--escala-render` en partida manual y recorrido con ventana. La cadencia
   distingue las dimensiones de escena y de presentación. El nuevo banco
@@ -40,6 +46,12 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 - `LICENSE` (MIT) y `py.typed` (PEP 561).
 
 ### Corregido
+
+- El límite de `Engine.run` se cuenta desde cada arranque del bucle,
+  incluso tras restaurar el reloj. Se evita el tick adicional de salida,
+  se libera la profundidad sustituida y se preserva el estado previo
+  del GC. Una captura fallida o suspendida deja de aparecer en pasos
+  posteriores. La RHI incorpora `Frame.abort()` para cancelar la grabación.
 
 - Un fallo al enlazar una nueva textura conserva el origen que realmente
   dibuja `Upscale`. La RHI libera la textura si falla su primera vista y

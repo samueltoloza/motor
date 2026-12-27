@@ -373,6 +373,10 @@ class Frame(ABC):
     @abstractmethod
     def finish(self) -> RhiFrameStats: ...
 
+    @abstractmethod
+    def abort(self) -> None:
+        """Abandonar la grabación actual tras un error. Idempotente tras el cierre."""
+
 
 class GraphicsContext(ABC):
     """Contexto gráfico ligado a una ventana: device + superficie + recursos.

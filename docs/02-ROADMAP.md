@@ -912,6 +912,19 @@ queda para la comprobación en PC.
 [ADR-0013](adr/ADR-0013-resolucion-valle.md) · [Revisión](fase29-revision.md) ·
 [Informe](fase29-informe.md) · [Prueba en PC](fase29-pc.md).
 
+## Fase 30 — Ciclo y presentación del núcleo · cierre local
+
+El motor conduce el paso completo, acepta un intervalo fijo opcional y
+conserva la telemetría del reloj real. El presupuesto de iteraciones es
+relativo, también tras cargar una partida. La superficie de escena se
+gestiona en render. Se distinguen simulación, suspensión y presentación
+y se cancelan las grabaciones fallidas. La integración de referencia
+de 1.200 pasos usa el ciclo público de `Engine` y cierra la deuda 60.
+
+[Diseño](design/fase30-v1.md) · [Panel](design/fase30-panel.md) ·
+[ADR-0014](adr/ADR-0014-ciclo-motor.md) · [Revisión](fase30-revision.md) ·
+[Informe](fase30-informe.md) · [Pruebas en PC](fase30-pc.md).
+
 ## Registro histórico de pendientes al terminar la fase 22
 
 Tres bloques: lo que deja la Fase 21, lo que dejó la Fase 20 —con **tres entradas
