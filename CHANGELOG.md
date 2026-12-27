@@ -11,6 +11,12 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 
 ### Añadido
 
+- [Simulación fija en el núcleo](docs/fase31-informe.md) mediante el
+  parámetro opcional `game_clock` de `Engine`. Los sistemas de presentación
+  reciben el peso de interpolación. El motor informa de los pasos
+  confirmados y descartados por iteración. La [sonda](docs/fase31-pc.md)
+  compara visualmente ambas cadencias.
+
 - [Ciclo de aplicación del motor](docs/fase30-informe.md) con actualización,
   observación posterior, intervalo de simulación opcional y diagnóstico
   de cada paso. `RenderSurface` administra los destinos y la resolución
@@ -46,6 +52,11 @@ versiones, la última la 3.7.1), así que `pip install motor` **no** instala est
 - `LICENSE` (MIT) y `py.typed` (PEP 561).
 
 ### Corregido
+
+- El planificador conserva las barreras de cada fase y aísla los sistemas
+  de hilo principal. El guardado integrado conserva el índice de simulación
+  y rechaza índices negativos antes de instalar las tablas. La recuperación
+  de una recarga fallida restaura los símbolos de módulo anteriores.
 
 - El límite de `Engine.run` se cuenta desde cada arranque del bucle,
   incluso tras restaurar el reloj. Se evita el tick adicional de salida,

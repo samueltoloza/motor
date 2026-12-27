@@ -15,11 +15,12 @@ from engine.core import (
     AppState,
     EngineConfig,
     FrameStats,
+    GameClock,
     GcPolicy,
     RunMode,
     get_logger,
 )
-from engine.ecs import World
+from engine.ecs import SystemPhase, World
 from engine.jobs import Schedule
 
 _log = get_logger("runtime")
@@ -83,6 +84,12 @@ class FramePhaseStats:
     passes: int = 0
     creations_in_frame: int = 0
     readback_bytes: int = 0
+    wall_frame: int = 0
+    simulation_frame: int = 0
+    simulation_steps: int = 0
+    dropped_steps: int = 0
+    interpolation_fraction: float = 1.0
+    presentation_ms: float = 0.0
 
     @property
     def rendered(self) -> bool:
@@ -109,6 +116,7 @@ class FramePhaseStats:
             + self.input_ms
             + self.assets_ms
             + self.sim_ms
+            + self.presentation_ms
             + self.extract_ms
             + self.render_cpu_ms
             + self.gc_ms
@@ -134,6 +142,13 @@ class EngineContext:
     config: EngineConfig
     features: list = field(default_factory=list)
     surface: object | None = None
+    _game_clock: GameClock | None = field(default=None, repr=False)
+    simulation_frame: int = 0
+
+    @property
+    def game_clock(self) -> GameClock | None:
+        """El reloj asignado al arrancar. Se controla sin sustituir su identidad."""
+        return self._game_clock
 
 
 _IDLE = FramePhaseStats()
@@ -166,6 +181,7 @@ class Engine:
         "_scene_hdr",
         "_scene_loaded",
         "_sequence",
+        "_time_driver",
         "app",
         "assets",
         "context",
@@ -186,12 +202,17 @@ class Engine:
         window_config=None,
         headless: bool = False,
         executor=None,
+        game_clock: GameClock | None = None,
         gc_ladder: GcLadderConfig | None = None,
         assets_root=None,
         scene_hdr: bool = False,
         render_scale: int = 100,
         scene_clear: tuple[float, float, float, float] = (0.02, 0.02, 0.04, 1.0),
     ) -> None:
+        if game_clock is not None and (
+            not isinstance(game_clock, GameClock) or game_clock.in_frame
+        ):
+            raise ValueError("se requiere un GameClock sin iteraciones en curso")
         if type(render_scale) is not int or not 25 <= render_scale <= 100:
             raise ValueError("la escala de dibujo debe ser un entero entre 25 y 100")
         if scene_hdr and render_scale != 100:
@@ -199,6 +220,7 @@ class Engine:
         config = config if config is not None else EngineConfig()
         self.app = Application(config)
         self._quarantine: tuple | None = None
+        self._time_driver = None
         self.assets = None
         if assets_root is not None:
             from engine.assets import AssetServer
@@ -259,7 +281,14 @@ class Engine:
             config=config,
             features=self._features,
             surface=self.surface,
+            _game_clock=game_clock,
+            simulation_frame=game_clock.sim_frame if game_clock is not None else 0,
         )
+
+    @property
+    def game_clock(self) -> GameClock | None:
+        """Reloj opcional. Sin él se conserva un paso por iteración."""
+        return self.context.game_clock
 
     # -- composición -------------------------------------------------------
 
@@ -417,7 +446,11 @@ class Engine:
         """
         from engine.serial import save
 
-        return save(self.world, path, frame_index=self.app.clock.frame_index)
+        clock = self.game_clock
+        if clock is not None and clock.in_frame:
+            raise RuntimeError("guarda entre iteraciones, después de confirmar la simulación")
+        index = clock.sim_frame if clock is not None else self.app.clock.frame_index
+        return save(self.world, path, frame_index=index)
 
     def load_game(self, path):
         """Carga el mundo y **restaura el contador de frames**. Devuelve `SaveInfo`.
@@ -432,8 +465,15 @@ class Engine:
         """
         from engine.serial import load
 
+        clock = self.game_clock
+        if clock is not None and clock.in_frame:
+            raise RuntimeError("carga entre iteraciones, fuera de la simulación")
         info = load(self.world, path)
-        self.app.clock.restore(info.frame_index)
+        if clock is None:
+            self.app.clock.restore(info.frame_index)
+        else:
+            clock.restore(info.frame_index, reset_pending=True)
+        self.context.simulation_frame = info.frame_index
         return info
 
     def start(self, scene=None) -> None:
@@ -458,6 +498,9 @@ class Engine:
         self._busy = False
 
     def _start(self, scene):
+        if self.game_clock is not None:
+            self._time_driver = self.game_clock.acquire()
+            self.context.simulation_frame = self.game_clock.sim_frame
         self.app.start(context=self.context)
         if self.assets is not None:
             self.assets.start()  # antes de poblar: la escena puede pedir assets
@@ -479,7 +522,9 @@ class Engine:
 
     # -- frame -------------------------------------------------------------
 
-    def step(self, dt: float, *, tick: bool = False, update=None) -> FramePhaseStats:
+    def step(
+        self, dt: float, *, tick: bool = False, update=None, before_frame=None
+    ) -> FramePhaseStats:
         """Un frame completo. Público para que los tests puedan pilotarlo.
 
         ``tick=True`` avanza además el reloj de frames. Existe porque ``step()``
@@ -509,12 +554,20 @@ class Engine:
         self.last_backbuffer = None
         request = self._backbuffer_request
         self._backbuffer_request = None
+        manual = self.app.state is AppState.STARTED
         try:
-            return self._step(dt, tick, update, request)
+            if manual:
+                self.app.begin_manual_step()
+            return self._step(dt, tick, update, request, before_frame)
         finally:
+            if manual:
+                self.app.end_manual_step()
             self._busy = False
 
-    def _step(self, dt, tick, update, request):
+    def _step(self, dt, tick, update, request, before_frame):
+        clock = self.context.game_clock
+        if clock is not None:
+            dt = clock.wall_interval(dt)
         if tick:
             self.app.clock.tick()
         ready = False
@@ -529,6 +582,12 @@ class Engine:
                 self._last_phase = FramePhaseStats(
                     status="closed",
                     frame_index=self.app.clock.frame_index,
+                    simulation_frame=clock.sim_frame
+                    if clock is not None
+                    else self.context.simulation_frame,
+                    wall_frame=clock.wall_frame
+                    if clock is not None
+                    else self.app.clock.frame_index,
                     events_ms=(time.perf_counter() - t0) * 1e3,
                 )
                 return self._last_phase
@@ -547,24 +606,83 @@ class Engine:
             assets_ms = (time.perf_counter() - t0) * 1e3
 
         t0 = time.perf_counter()
-        if update is not None:
-            update(self.context, dt)
-        try:
-            self.schedule.run(self.world, dt, self.app.clock.frame_index)
-        except BaseException as exc:
-            if self._quarantine is not None:
-                self._quarantine_failed(exc)
+        elapsed = dt
+        if before_frame is not None:
+            if clock is not None:
+                self.context.simulation_frame = clock.sim_frame
+                stopped = clock.paused or clock.scale == 0
+                resumes = clock.resume_count
+            before_frame(self.context, dt)
+            if clock is not None and (stopped or clock.resume_count != resumes):
+                # Este intervalo transcurrió con el reloj anterior detenido.
+                elapsed = 0.0
+        presentation_ms = 0.0
+        dropped = 0
+        fraction = 1.0
+        recovered = False
+        if clock is None:
+            wall_frame = self.app.clock.frame_index
+            self.context.simulation_frame = wall_frame
+            steps = 1
+            if update is not None:
+                update(self.context, dt)
+            try:
+                self.schedule.run(self.world, dt, wall_frame)
+            except BaseException as exc:
+                if self._quarantine is not None:
+                    self._quarantine_failed(exc)
+                    steps = 0
+                else:
+                    raise
             else:
-                raise
+                self._quarantine_tick()
+            sim_ms = (time.perf_counter() - t0) * 1e3
         else:
-            self._quarantine_tick()
-        sim_ms = (time.perf_counter() - t0) * 1e3
+            initial = clock.sim_frame
+            self.context.simulation_frame = initial
+            discarded = clock.dropped_steps
+            driver = self._time_driver
+            budget = driver.begin_frame(elapsed)
+            wall_frame = clock.wall_frame
+            try:
+                recovered = not self._simulate(clock, budget, update)
+                steps = clock.sim_frame - initial
+                fraction = driver.presentation_fraction
+                boundary = time.perf_counter()
+                sim_ms = (boundary - t0) * 1e3
+                if not recovered:
+                    try:
+                        self.schedule.run(
+                            self.world,
+                            dt,
+                            wall_frame,
+                            phases=SystemPhase.PRESENTATION,
+                            simulation_frame=clock.sim_frame,
+                            interpolation_fraction=fraction,
+                        )
+                    except BaseException as exc:
+                        if self._quarantine is None:
+                            raise
+                        self._quarantine_failed(exc)
+                        recovered = True
+                    else:
+                        # La recarga debe sobrevivir a ambas fases, sin gastar
+                        # su margen al presentar en pausa o al recuperar tiempo.
+                        if steps:
+                            self._quarantine_tick()
+                presentation_ms = (time.perf_counter() - boundary) * 1e3
+            finally:
+                driver.end_frame()
+                self.context.simulation_frame = clock.sim_frame
+            dropped = clock.dropped_steps - discarded
 
         extract_ms = render_wall_ms = render_cpu_ms = 0.0
         written = instances = tables = 0
         rhi_stats = None
         status = "headless" if self.gfx is None else "suspended"
-        if ready:
+        if recovered:
+            status = "recovered"
+        elif ready:
             status = "unavailable"
             frame = self.gfx.begin_frame()
             if frame is not None:
@@ -595,6 +713,12 @@ class Engine:
             input_ms=input_ms,
             assets_ms=assets_ms,
             sim_ms=sim_ms,
+            presentation_ms=presentation_ms,
+            wall_frame=wall_frame,
+            simulation_frame=self.context.simulation_frame,
+            simulation_steps=steps,
+            dropped_steps=dropped,
+            interpolation_fraction=fraction,
             extract_ms=extract_ms,
             render_cpu_ms=render_cpu_ms,
             render_wall_ms=render_wall_ms,
@@ -614,6 +738,34 @@ class Engine:
         self._last_phase = stats
         self.phase_stats.record(stats.python_total_ms / 1e3)
         return stats
+
+    def _simulate(self, clock, budget, update):
+        """Confirmar cada paso al terminar su barrera, sin repetir escrituras fallidas."""
+        interval = float(clock.fixed_dt)
+        for _ in range(budget):
+            if self.app.stop_requested:
+                break
+            index = clock.sim_frame + 1
+            self.context.simulation_frame = index
+            if update is not None:
+                update(self.context, interval)
+            try:
+                self.schedule.run(
+                    self.world,
+                    interval,
+                    index,
+                    phases=SystemPhase.SIMULATION,
+                    wall_frame=clock.wall_frame,
+                )
+            except BaseException as exc:
+                if self._quarantine is None:
+                    raise
+                self._quarantine_failed(exc)
+                return False
+            self._time_driver.commit_step()
+            if clock.paused or clock.scale == 0:
+                break
+        return True
 
     def _execute_sequence(self, frame) -> None:
         """Recorre el plan y abre exactamente los pases que declara.
@@ -723,8 +875,10 @@ class Engine:
         autorizada a exceder el presupuesto de frame** (medido: p50 17 ms,
         máximo 252 ms con 12 módulos): es una herramienta de desarrollo.
         """
-        from engine.assets.reload import ReloadError, reload_modules
+        from engine.assets.reload import ReloadCheckpoint, ReloadError, reload_modules
 
+        if self.game_clock is not None and self.game_clock.in_frame:
+            raise ReloadError("la recarga solo es posible entre iteraciones de simulación")
         if self.app.config.mode is not RunMode.DEV:
             raise ReloadError("la recarga en caliente solo existe en RunMode.DEV")
 
@@ -750,8 +904,9 @@ class Engine:
             fresh.build(self.world)
             return fresh
 
+        checkpoint = ReloadCheckpoint()
         report, schedule = reload_modules(
-            tuple(modules), world=self.world, build_schedule=build_schedule
+            tuple(modules), world=self.world, build_schedule=build_schedule, checkpoint=checkpoint
         )
         if schedule is not None:
             # El intercambio es lo ÚLTIMO: hasta aquí nada se ha tocado.
@@ -769,7 +924,7 @@ class Engine:
             # `engine.close()`.
             if self._quarantine is not None:
                 self._quarantine[0].shutdown()
-            self._quarantine = (previous, modules, QUARANTINE_FRAMES)
+            self._quarantine = (previous, checkpoint, QUARANTINE_FRAMES)
             _log.info(
                 "gameplay recargado: %d sistemas en %.1f ms (cuarentena de %d frames)",
                 report.systems_resolved,
@@ -780,9 +935,10 @@ class Engine:
 
     def _quarantine_failed(self, exc: BaseException) -> None:
         """El schedule recién cargado falló en cuarentena: se vuelve atrás."""
-        previous, _modules, _frames = self._quarantine
+        previous, checkpoint, _frames = self._quarantine
         self._quarantine = None
         self.schedule.shutdown()
+        checkpoint.restore()
         self.schedule = previous
         self.context.schedule = previous
         _log.error(
@@ -796,9 +952,9 @@ class Engine:
         """Un frame más superado: si se agota la cuarentena, se confirma."""
         if self._quarantine is None:
             return
-        previous, modules, frames = self._quarantine
+        previous, checkpoint, frames = self._quarantine
         if frames > 1:
-            self._quarantine = (previous, modules, frames - 1)
+            self._quarantine = (previous, checkpoint, frames - 1)
             return
         self._quarantine = None
         previous.shutdown()  # ahora sí: la versión nueva se ha ganado su sitio
@@ -810,19 +966,34 @@ class Engine:
         return (time.perf_counter() - t0) * 1e3
 
     def run(
-        self, frames: int | None = None, *, update=None, after_frame=None, fixed_dt=None
+        self,
+        frames: int | None = None,
+        *,
+        update=None,
+        after_frame=None,
+        fixed_dt=None,
+        before_frame=None,
     ) -> None:
         """Conducir y cerrar una sesión, con un máximo relativo de iteraciones.
 
-        `update(context, dt)` se ejecuta una vez antes del plan de sistemas.
-        `after_frame(context, stats)` observa cada paso completado. El intervalo
-        fijo sustituye solo el dt de simulación. El reloj mide el tiempo real.
+        `before_frame(context, dt)` procesa controles una vez tras la entrada.
+        `update(context, dt)` se invoca antes de cada paso de simulación.
+        `after_frame(context, stats)` observa la iteración completa. Sin reloj
+        adicional hay un paso por iteración. Con `game_clock`, `fixed_dt`
+        sustituye la entrada de pared y el reloj decide cuántos pasos ejecutar.
+        La telemetría de la aplicación siempre mide el intervalo real.
         """
         if self._closed or self._busy or self.app.state not in (AppState.CREATED, AppState.STARTED):
             raise RuntimeError("el motor ya está ejecutándose o se cerró")
 
         def frame_fn(dt: float) -> None:
-            stats = self.step(dt if fixed_dt is None else fixed_dt, update=update)
+            if fixed_dt is not None:
+                dt = fixed_dt
+            elif self.context.game_clock is not None:
+                # La cota de GameClock ya protege del exceso. Usar aquí el
+                # intervalo limitado ocultaría parte de los pasos descartados.
+                dt = self.app.clock.last_raw_dt
+            stats = self.step(dt, update=update, before_frame=before_frame)
             if stats.status == "closed":
                 return
             if after_frame is not None:
@@ -891,6 +1062,9 @@ class Engine:
         # También en el cierre manual, los plugins dejan de usar los recursos
         # antes de destruir la superficie, el dispositivo o el plan de sistemas.
         self._paso("application", self.app.shutdown)
+        if self._time_driver is not None:
+            self._time_driver.close()
+            self._time_driver = None
         self._paso("schedule", self.schedule.shutdown)
         # El schedule en cuarentena también: dos recargas seguidas dejaban el
         # anterior inalcanzable y sus hilos sobrevivían al cierre del motor.

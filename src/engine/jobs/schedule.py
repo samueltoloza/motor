@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from engine.core.log import get_logger
 from engine.ecs import CommandBuffer, World
 from engine.ecs.components import ComponentId, meta_of
-from engine.ecs.systems import SystemSpec
+from engine.ecs.systems import SystemPhase, SystemSpec
 
 _log = get_logger("jobs")
 
@@ -56,7 +56,16 @@ class SystemContext:
     extracción es una fase del Engine, no un sistema (docs/design/frame-v1.md §2).
     """
 
-    __slots__ = ("commands", "dt", "frame", "queries", "world")
+    __slots__ = (
+        "commands",
+        "dt",
+        "frame",
+        "interpolation_fraction",
+        "queries",
+        "simulation_frame",
+        "wall_frame",
+        "world",
+    )
 
     def __init__(self, world: World, queries: list) -> None:
         self.world = world
@@ -64,6 +73,8 @@ class SystemContext:
         self.commands = CommandBuffer(world)
         self.dt = 0.0
         self.frame = 0
+        self.simulation_frame = self.wall_frame = 0
+        self.interpolation_fraction = 1.0
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -111,6 +122,10 @@ class _Entry:
         )
 
     def conflicts_with(self, other: _Entry) -> bool:
+        # Un recurso de hilo principal debe aislarse también de los trabajos
+        # ordinarios para que el ejecutor no lo envíe a un hilo auxiliar.
+        if self.spec.main_thread or other.spec.main_thread:
+            return True
         # Simétrico: cubre RAW, WAR y WAW.
         return bool(self.writes & (other.reads | other.writes)) or bool(
             other.writes & (self.reads | self.writes)
@@ -124,7 +139,15 @@ def _ids(components: tuple[type, ...]) -> frozenset[ComponentId]:
 class Schedule:
     """Registra sistemas, calcula etapas y los ejecuta con el ejecutor dado."""
 
-    __slots__ = ("_built", "_entries", "_stages", "_stats", "executor")
+    __slots__ = (
+        "_built",
+        "_entries",
+        "_presentation",
+        "_simulation",
+        "_stages",
+        "_stats",
+        "executor",
+    )
 
     def __init__(self, executor=None) -> None:
         from engine.jobs.executors import SequentialExecutor
@@ -132,6 +155,7 @@ class Schedule:
         self.executor = executor if executor is not None else SequentialExecutor()
         self._entries: list[_Entry] = []
         self._stages: list[list[_Entry]] = []
+        self._simulation = self._presentation = ()
         self._built = False
         self._stats = ScheduleStats()
 
@@ -179,6 +203,8 @@ class Schedule:
         for entry in self._entries:
             self._prepare(entry, world)
         self._compute_stages()
+        self._simulation = self._select(SystemPhase.SIMULATION)
+        self._presentation = self._select(SystemPhase.PRESENTATION)
         self._built = True
         self.executor.prepare(self._stages)
         self._stats = ScheduleStats(
@@ -196,6 +222,8 @@ class Schedule:
 
     def _prepare(self, entry: _Entry, world: World) -> None:
         spec = entry.spec
+        if not isinstance(spec.phase, SystemPhase):
+            raise ScheduleError(f"fase desconocida en {entry.name}: {spec.phase!r}")
         reads = set(_ids(spec.reads))
         writes = set(_ids(spec.writes))
         queries = []
@@ -250,11 +278,49 @@ class Schedule:
         for entry in self._entries:
             self._stages[entry.stage].append(entry)
 
-    def run(self, world: World, dt: float, frame: int = 0, *, phases=None) -> ScheduleStats:
+    def _select(self, phase):
+        """Conservar las barreras del plan completo al preparar cada selección."""
+        stages = []
+        for stage in self._stages:
+            selected = [entry for entry in stage if entry.spec.phase is phase]
+            if selected:
+                stages.append(stage if len(selected) == len(stage) else selected)
+        return tuple(stages)
+
+    def _plan_for(self, phases):
+        if phases is SystemPhase.SIMULATION:
+            return self._simulation
+        if phases is SystemPhase.PRESENTATION:
+            return self._presentation
+        simulation = presentation = False
+        for phase in phases:
+            if phase is SystemPhase.SIMULATION:
+                simulation = True
+            elif phase is SystemPhase.PRESENTATION:
+                presentation = True
+            else:
+                raise ScheduleError(f"fase desconocida: {phase!r}")
+        if simulation and presentation:
+            return self._stages
+        if simulation:
+            return self._simulation
+        return self._presentation if presentation else ()
+
+    def run(
+        self,
+        world: World,
+        dt: float,
+        frame: int = 0,
+        *,
+        phases=None,
+        simulation_frame=None,
+        wall_frame=None,
+        interpolation_fraction: float = 1.0,
+    ) -> ScheduleStats:
         """Ejecuta una pasada: etapas en orden, comandos aplicados en la barrera
         de cada etapa (el MISMO punto en ambos ejecutores).
 
-        `phases` restringe qué sistemas corren (subsistema 28). `None` es todos.
+        `phases` admite una fase o un iterable de fases. `None` es todos.
         **Se filtra por entrada y no se recalculan etapas**, y eso es correcto
         por construcción: un subconjunto de una etapa sin conflictos tampoco
         los tiene. Recalcular etapas por combinación de fases sería multiplicar
@@ -269,19 +335,18 @@ class Schedule:
             raise ScheduleError("run() sin build()")
         debug = world.debug
         applied = 0
-        timings: dict[str, float] = {}
-        for full_stage in self._stages:
-            stage = (
-                full_stage if phases is None else [e for e in full_stage if e.spec.phase in phases]
-            )
-            if not stage:
-                continue
+        timings = {} if debug else None
+        stages = self._stages if phases is None else self._plan_for(phases)
+        for stage in stages:
             for entry in stage:
                 ctx = entry.ctx
                 ctx.dt = dt
                 ctx.frame = frame
+                ctx.simulation_frame = frame if simulation_frame is None else simulation_frame
+                ctx.wall_frame = frame if wall_frame is None else wall_frame
+                ctx.interpolation_fraction = interpolation_fraction
             try:
-                self.executor.run_stage(stage, world, timings if debug else None)
+                self.executor.run_stage(stage, world, timings)
             except BaseException:
                 # Etapa abortada: se descartan los buffers de TODOS sus
                 # sistemas, no solo el del que lanzó. Los comandos de los
@@ -297,13 +362,16 @@ class Schedule:
                 if len(buffer):
                     applied += len(buffer)
                     world.apply(buffer)
-        self._stats = ScheduleStats(
-            systems=self._stats.systems,
-            stages=self._stats.stages,
-            stage_widths=self._stats.stage_widths,
-            commands_applied=applied,
-            ms_por_sistema=timings,
-        )
+        # En PERF no hay tiempos por sistema. Si tampoco cambió el recuento,
+        # la pasada tiene exactamente el mismo registro que la anterior.
+        if debug or applied != self._stats.commands_applied or self._stats.ms_por_sistema:
+            self._stats = ScheduleStats(
+                systems=self._stats.systems,
+                stages=self._stats.stages,
+                stage_widths=self._stats.stage_widths,
+                commands_applied=applied,
+                ms_por_sistema=timings if debug else {},
+            )
         return self._stats
 
     @property

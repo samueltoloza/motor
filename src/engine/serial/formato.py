@@ -22,6 +22,7 @@ checksum solo no lo ve.
 """
 
 import hashlib
+import operator
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -138,8 +139,14 @@ def save(world: World, ruta, *, frame_index: int = 0) -> int:
     no puede exigir un adaptador gráfico. Quien tenga el motor delante usa
     `Engine.save_game()`, que lo rellena solo.
     """
-    if frame_index < 0:
-        raise ValueError("frame_index no puede ser negativo")
+    if isinstance(frame_index, bool):
+        raise ValueError("frame_index debe ser entero")
+    try:
+        frame_index = operator.index(frame_index)
+    except TypeError as error:
+        raise ValueError("frame_index debe ser entero") from error
+    if not 0 <= frame_index < 1 << 63:
+        raise ValueError("frame_index debe ser un entero no negativo de 63 bits")
     foto = world.snapshot()
     ruta = Path(ruta)
     with ruta.open("wb") as salida:
@@ -240,6 +247,8 @@ def load(world: World, ruta) -> SaveInfo:
             raise SaveError(f"{ruta}: fichero W02 truncado, falta el índice de frame")
         else:
             (frame_index,) = struct.unpack("<q", cola)
+            if frame_index < 0:
+                raise SaveError("el índice de simulación guardado es negativo")
         # W03: el scratch de módulo. Un W01/W02 no lo trae, y eso NO es un
         # error: es exactamente el estado que C5(d) medía en 15 de 400.
         pieces_: dict[str, dict[str, np.ndarray]] = {}

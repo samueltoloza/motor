@@ -925,6 +925,18 @@ de 1.200 pasos usa el ciclo público de `Engine` y cierra la deuda 60.
 [ADR-0014](adr/ADR-0014-ciclo-motor.md) · [Revisión](fase30-revision.md) ·
 [Informe](fase30-informe.md) · [Pruebas en PC](fase30-pc.md).
 
+## Fase 31 — Simulación fija y presentación independiente · cierre local
+
+Integración opcional de `GameClock` y `SystemPhase` en el ciclo de
+`Engine`. El núcleo permite cero o varios pasos fijos y una presentación
+por iteración. El índice persistido identifica la última simulación
+confirmada. Se comprueban pausa, escala temporal, avance suelto, cambio
+de cadencia, restauración y fallos de recarga con el mundo ECS real.
+
+[Diseño](design/fase31-v1.md) · [Panel](design/fase31-panel.md) ·
+[ADR-0015](adr/ADR-0015-simulacion-fija.md) · [Revisión](fase31-revision.md) ·
+[Informe](fase31-informe.md) · [Pruebas en PC](fase31-pc.md).
+
 ## Registro histórico de pendientes al terminar la fase 22
 
 Tres bloques: lo que deja la Fase 21, lo que dejó la Fase 20 —con **tres entradas

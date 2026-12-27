@@ -173,11 +173,48 @@ def orphan_components(reloaded_modules: tuple[str, ...], world) -> tuple[str, ..
     return tuple(huérfanos)
 
 
+class ReloadCheckpoint:
+    """Conservar símbolos y clases anteriores mientras se prueba el nuevo plan."""
+
+    __slots__ = ("_bindings", "_modules", "_snapshot")
+
+    def __init__(self):
+        self._modules = ()
+        self._snapshot = {}
+        self._bindings = ()
+
+    def capture(self, modules, snapshot, previous):
+        from engine.ecs.components import snapshot_registry
+
+        self._modules = modules
+        self._snapshot = snapshot
+        current = snapshot_registry()[0]
+        self._bindings = tuple(
+            (old, current[name])
+            for name, old in previous.items()
+            if name in current and current[name] is not old
+        )
+
+    def restore(self):
+        from engine.ecs.components import restore_registry, snapshot_registry
+
+        _restore(self._modules, self._snapshot)
+        if self._bindings:
+            # Después de arrancar puede haber tablas nuevas. Nunca reciclar sus
+            # identificadores ni deshacer registros ajenos a esta recarga.
+            by_name, by_id, next_id = snapshot_registry()
+            for old, replacement in self._bindings:
+                if by_name.get(old.qualified_name) is replacement:
+                    by_name[old.qualified_name] = by_id[old.id] = old
+            restore_registry((by_name, by_id, next_id))
+
+
 def reload_modules(
     modules: tuple[ModuleType, ...],
     *,
     world,
     build_schedule,
+    checkpoint: ReloadCheckpoint | None = None,
 ) -> tuple[ReloadReport, object | None]:
     """Recarga módulos y devuelve un schedule nuevo, o restaura todo.
 
@@ -257,6 +294,8 @@ def reload_modules(
             ", ".join(report.systems_added) or "ninguno",
             ", ".join(report.systems_removed) or "ninguno",
         )
+    if checkpoint is not None:
+        checkpoint.capture(modules, snapshot, registry_state[0])
     return report, schedule
 
 

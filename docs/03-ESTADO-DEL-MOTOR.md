@@ -1,6 +1,6 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-27 · **Fases 0–26 cerradas** · Fases [27](fase27-informe.md), [28](fase28-informe.md), [29](fase29-informe.md) y [30](fase30-informe.md) verificadas en local. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md), la [prueba de escalas, ventana y mando](fase29-pc.md) y la [prueba del núcleo en PC](fase30-pc.md).
+**Fecha de revisión** 2026-12-27 · **Fases 0–26 cerradas** · Fases [27](fase27-informe.md), [28](fase28-informe.md), [29](fase29-informe.md), [30](fase30-informe.md) y [31](fase31-informe.md) verificadas en local. Pendientes la [medición en frío con GPU física](fase25-prueba-pc.md), la [prueba de escalas, ventana y mando](fase29-pc.md), la [prueba de superficie](fase30-pc.md) y la [interpolación con GPU física](fase31-pc.md).
 
 > **Este documento llegó a estar dos fases atrasado.** Decía «Fases 0–19 · 1.668
 > tests» con la 20 y la 21 cerradas, y nadie lo notó hasta que la Fase 21 se
@@ -716,6 +716,15 @@ cuatro bytes. El juego normal evita esa lectura.
 `RenderSurface` admite escala de 25 a 100 % y mantiene el destino HDR
 a escala completa. Una captura se consume en un solo intento. La
 [sonda](fase30-pc.md) ejercita el motor sin contenido de juego.
+
+### Tiempo de simulación ([Fase 31](fase31-informe.md))
+
+Con `GameClock` integrado, `Engine` confirma hasta ocho pasos fijos por
+iteración y presenta una vez. A 30, 60, 120 y 144 Hz de entrada se
+comprobaron las mismas 60 simulaciones y la misma huella del mundo en
+un segundo. La pausa preserva la simulación mientras la presentación
+respete el estado ECS. El guardado conserva el índice confirmado. El
+planificador prepara las selecciones sin reconstruirlas en cada paso.
 
 ### Plataforma y contenido
 

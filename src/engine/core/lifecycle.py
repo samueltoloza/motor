@@ -37,6 +37,7 @@ class Application:
         "_activation_context",
         "_gc_frozen",
         "_gc_managed",
+        "_manual_step",
         "_starting",
         "_state",
         "_stop_requested",
@@ -55,6 +56,7 @@ class Application:
         self.plugins = PluginRegistry()
         self._activation_context = None
         self._starting = False
+        self._manual_step = False
         self._state = AppState.CREATED
         self._stop_requested = False
         self._gc_managed = False
@@ -104,11 +106,20 @@ class Application:
             gc.enable()
             self._gc_managed = False
 
+    def begin_manual_step(self) -> None:
+        """Diferir la parada hasta la barrera de un paso dirigido por el anfitrión."""
+        if self._manual_step or self._state is not AppState.STARTED:
+            raise RuntimeError("no se puede iniciar otro paso manual")
+        self._manual_step = True
+
+    def end_manual_step(self) -> None:
+        self._manual_step = False
+
     def shutdown(self) -> None:
         """Apagado explícito e idempotente para anfitriones con bucle propio."""
         if self._starting:
             raise RuntimeError("no se puede cerrar durante la activación de plugins")
-        if self._state is AppState.RUNNING:
+        if self._state is AppState.RUNNING or self._manual_step:
             self.request_stop()
             return
         if self._state is AppState.STOPPED:
@@ -141,6 +152,11 @@ class Application:
     def request_stop(self) -> None:
         self._stop_requested = True
 
+    @property
+    def stop_requested(self) -> bool:
+        """Permite terminar el paso actual sin iniciar otro en la misma iteración."""
+        return self._stop_requested
+
     @staticmethod
     def validate_frames(frames: int | None) -> None:
         if frames is not None and (type(frames) is not int or frames < 0):
@@ -151,7 +167,7 @@ class Application:
         self.validate_frames(frames)
         if self._state is AppState.CREATED:
             self.start()
-        if self._state is not AppState.STARTED:
+        if self._manual_step or self._state is not AppState.STARTED:
             raise RuntimeError(f"run() en estado {self._state.name}")
         self._state = AppState.RUNNING
         clock = self.clock

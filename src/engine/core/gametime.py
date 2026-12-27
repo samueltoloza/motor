@@ -40,7 +40,9 @@ pared reintroduciría esa divergencia con otro nombre.
 """
 
 import math
+import operator
 from dataclasses import dataclass, field
+from numbers import Real
 
 #: Paso de simulación por omisión. El mismo que fija el criterio C12 para la
 #: caída libre: dos pasos fijos distintos en el mismo motor serían dos físicas.
@@ -52,6 +54,27 @@ FIXED_DT = 1.0 / 60.0
 #: y realimenta el problema. Es la «espiral de la muerte» clásica, y la salida
 #: es admitir que el tiempo se perdió en vez de fingir que se recupera.
 MAX_STEPS = 8
+
+
+def _interval(value) -> float:
+    if type(value) is float:
+        return value
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ValueError("el intervalo debe ser numérico")
+    try:
+        return float(value)
+    except (OverflowError, TypeError, ValueError) as error:
+        raise ValueError("intervalo fuera de rango") from error
+
+
+def _counter(value) -> int:
+    try:
+        index = operator.index(value)
+    except TypeError as error:
+        raise ValueError("se esperaba un índice entero") from error
+    if isinstance(value, bool) or index < 0:
+        raise ValueError("el índice debe ser un entero no negativo")
+    return index
 
 
 @dataclass(slots=True)
@@ -78,8 +101,15 @@ class GameClock:
     #: detectar una pausa completa aunque no se dibujara durante ella.
     resume_count: int = field(default=0, init=False, repr=False, compare=False)
     _acc: float = field(default=0.0, repr=False)
+    _pending_step: bool = field(default=False, init=False, repr=False)
+    _managed: bool = field(default=False, init=False, repr=False, compare=False)
+    _remaining: int = field(default=-1, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        self.sim_frame = _counter(self.sim_frame)
+        self.wall_frame = _counter(self.wall_frame)
+        self.dropped_steps = _counter(self.dropped_steps)
+        self.fixed_dt = _interval(self.fixed_dt)
         if not math.isfinite(self.fixed_dt) or self.fixed_dt <= 0.0:
             raise ValueError(f"fixed_dt={self.fixed_dt}: el paso debe ser positivo y finito")
 
@@ -102,13 +132,42 @@ class GameClock:
         de golpe al reanudar es el otro fallo clásico: el juego da un salto
         proporcional a lo que duró el menú.
         """
+        if self._managed:
+            raise RuntimeError("el motor conduce este reloj, usa request_step() durante la pausa")
+        steps = self._plan(wall_dt)
+        self.sim_frame += steps
+        return steps
+
+    @property
+    def in_frame(self) -> bool:
+        return self._remaining >= 0
+
+    def request_step(self) -> None:
+        """Solicitar exactamente un paso para la próxima iteración en pausa."""
+        if not self.paused or self._pending_step:
+            raise ValueError("se requiere una pausa sin otro paso pendiente")
+        self._pending_step = True
+
+    def acquire(self) -> _ClockDriver:
+        """Reservar la conducción hasta el cierre. Pausa y escala siguen disponibles."""
+        return _ClockDriver(self)
+
+    @staticmethod
+    def wall_interval(value: float) -> float:
+        """Validar el intervalo antes de sondear la ventana o despachar controles."""
+        interval = _interval(value)
+        if not math.isfinite(interval) or interval < 0.0:
+            raise ValueError("el intervalo de pared debe ser finito y no negativo")
+        return interval
+
+    def _plan(self, wall_dt: float) -> int:
+        if self.in_frame:
+            raise RuntimeError("ya hay una iteración de simulación en curso")
         # Los escalares de NumPy pueden reducir la precisión del acumulador
         # completo incluso al multiplicar por una escala de 1.
-        wall_dt = float(wall_dt)
-        scale = float(self.scale)
-        fixed_dt = float(self.fixed_dt)
-        if not math.isfinite(wall_dt) or wall_dt < 0.0:
-            raise ValueError(f"wall_dt={wall_dt}: el intervalo debe ser finito y no negativo")
+        wall_dt = self.wall_interval(wall_dt)
+        scale = _interval(self.scale)
+        fixed_dt = _interval(self.fixed_dt)
         if not math.isfinite(fixed_dt) or fixed_dt <= 0.0:
             raise ValueError(f"fixed_dt={self.fixed_dt}: el paso debe ser positivo y finito")
         if not math.isfinite(scale):
@@ -128,6 +187,12 @@ class GameClock:
                 f"scale={self.scale}: la escala de tiempo no puede ser negativa. "
                 "Para detener la simulación, usa `pause()` o `scale = 0`"
             )
+        if self._pending_step:
+            if not self.paused:
+                raise ValueError("hay un paso pendiente fuera de pausa")
+            self._pending_step = False
+            self.wall_frame += 1
+            return 1
         if self.paused or scale == 0.0:
             self.wall_frame += 1
             return 0
@@ -149,7 +214,6 @@ class GameClock:
             self._acc = 0.0
         else:
             self._acc = max(0.0, accumulated - steps * fixed_dt)
-        self.sim_frame += steps
         return steps
 
     def step_once(self) -> int:
@@ -160,6 +224,8 @@ class GameClock:
         """
         if not self.paused:
             raise ValueError("sólo se permite un paso suelto con el reloj en pausa")
+        if self._pending_step:
+            raise ValueError("ya hay un paso pendiente")
         self.advance(0.0)
         self.sim_frame += 1
         return 1
@@ -170,17 +236,78 @@ class GameClock:
     def resume(self) -> None:
         """Reanuda **sin deuda**: lo que pasó durante la pausa no se recupera."""
         self.paused = False
+        self._pending_step = False
         self._acc = 0.0
         self.resume_count += 1
 
-    def restore(self, sim_frame: int) -> None:
+    def restore(self, sim_frame: int, *, reset_pending: bool = False) -> None:
         """Restaura el contador de simulación de una partida cargada.
 
-        No toca el de pared ni el acumulador: el de pared es de esta sesión y
-        el acumulador es una fracción de frame que no significa nada fuera del
-        instante en que se midió.
+        Conserva el índice de pared. Al cargar una partida, `reset_pending`
+        descarta la fracción y las solicitudes de la sesión anterior.
         """
-        self.sim_frame = int(sim_frame)
+        if self.in_frame:
+            raise RuntimeError("no se puede restaurar durante la simulación")
+        self.sim_frame = _counter(sim_frame)
+        if reset_pending:
+            self._acc = 0.0
+            self._pending_step = False
+
+
+class _ClockDriver:
+    """Reserva exclusiva del reloj durante la sesión del motor."""
+
+    __slots__ = ("_clock", "_hold", "_resume_count")
+
+    def __init__(self, clock: GameClock) -> None:
+        if clock._managed:
+            raise RuntimeError("el reloj ya tiene un conductor")
+        clock._managed = True
+        self._clock = clock
+        self._hold = clock.paused or clock.scale == 0
+        self._resume_count = clock.resume_count
+
+    def begin_frame(self, wall_dt: float) -> int:
+        """Calcular cuántos pasos admite la iteración sin acreditarlos."""
+        clock = self._clock
+        if clock is None:
+            raise RuntimeError("el conductor ya se cerró")
+        clock._remaining = clock._plan(wall_dt)
+        if self._resume_count != clock.resume_count:
+            self._hold = True
+            self._resume_count = clock.resume_count
+        return clock._remaining
+
+    def commit_step(self) -> None:
+        """Solo el conductor confirma la barrera de cada paso completado."""
+        clock = self._clock
+        if clock is None or clock._remaining <= 0:
+            raise RuntimeError("no quedan pasos de simulación por confirmar")
+        clock._remaining -= 1
+        clock.sim_frame += 1
+        self._hold = False
+
+    @property
+    def presentation_fraction(self) -> float:
+        """Mantener la muestra actual al salir de pausa hasta tener otra nueva."""
+        clock = self._clock
+        if clock.paused or clock.scale == 0:
+            self._hold = True
+        return 1.0 if self._hold else clock.interpolation_fraction
+
+    def end_frame(self) -> None:
+        clock = self._clock
+        if clock is None or not clock.in_frame:
+            raise RuntimeError("no hay una iteración de simulación abierta")
+        clock.dropped_steps += clock._remaining
+        clock._remaining = -1
+
+    def close(self) -> None:
+        if self._clock is not None:
+            if self._clock.in_frame:
+                self.end_frame()
+            self._clock._managed = False
+            self._clock = None
 
 
 __all__ = ["FIXED_DT", "MAX_STEPS", "GameClock"]

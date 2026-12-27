@@ -60,8 +60,8 @@ class SystemPhase(enum.Enum):
     darla por supuesta — un criterio cuyo veredicto depende de qué sistema eligió
     su banco no es un criterio.
 
-    Hoy es 100 % latente: **0 apariciones de `SystemPhase.PRESENTATION` y 0 de
-    `records_commands=True`** en `src/`, `games/` y `benchmarks/`.
+    Con reloj de simulación integrado, el motor ejecuta PRESENTATION una vez
+    por iteración, incluso cuando todavía no se ha acumulado un paso completo.
     """
 
     SIMULATION = "simulation"
