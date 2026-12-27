@@ -1139,6 +1139,131 @@ Cada subsistema abre con su propio ADR y cierra con benchmarks contra los presup
 
 ---
 
+## Plan compacto de cierre y evolución (Fases 32–36)
+
+En lugar de abrir una fase por deuda suelta, los pendientes de rendimiento nativo,
+render, UI, plataforma, producto y extensiones opcionales se agrupan en
+**cinco fases compactas** (cada una con entregables coherentes que comparten
+código y banco de prueba).
+
+### Fase 32 — Migración del *Valle del Arco* a `Engine` y validación física
+
+**Objetivo:** cerrar el bucle de las Fases 30–31 con un juego real encima y
+validar en hardware físico los pendientes de PC.
+
+- Migrar *Valle del Arco* a `Engine(game_clock=GameClock())` + `RenderSurface`,
+  eliminando el bucle ad-hoc de `games/plataformas/__main__.py` y aprovechando
+  directamente simulación fija, interpolación y escala interna.
+- Ejecutar y archivar las mediciones pendientes en PC con **GPU y mando físicos**:
+  Fase 25 (en frío), Fase 29 (escalas y ventana), Fase 30 (`RenderSurface`) y
+  Fase 31 (interpolación en `Engine`).
+- Seguir de cerca `submit_wait_ms` del driver / GPU frente a la CPU activa
+  (ya en `~1,17 ms p99` tras `camera_ext.c`).
+
+**Criterio de salida:** *Valle del Arco* corre íntegro sobre `Engine` con la
+misma ruta determinista (585 pasos, 7/7 hitos, 0 underruns de audio) y acta de
+validación en GPU y mando físicos.
+
+### Fase 33 — Rendimiento nativo y colisión (C o Rust, `METH_FASTCALL`)
+
+**Objetivo:** atacar en un solo bloque los cuellos de botella de CPU buscando
+explícitamente la optimización en **C o Rust** (extensión nativa CPython con
+`METH_FASTCALL`, evitando `ctypes`), donde la ganancia real está entre 10× y 100×.
+
+**Regla de implementación para esta fase:** en cada frente listado abajo,
+implementar o evaluar **C o Rust** (comparando ambos con benchmark pareado en
+el mismo proceso cuando haya duda, y dejando el que mejor se comporte en
+velocidad, precisión y mantenimiento). Como referencia ya existente en el repo
+están `src/engine/native/camera_ext.c` (`METH_FASTCALL`, doble precisión en los
+cálculos intermedios) y `scripts/build_native.py`. Todo kernel nativo debe
+conservar su *fallback* en Python puro para que el motor funcione sin toolchain.
+
+- **Decodificador / desfiltrado PNG nativo (C o Rust):** bajar la recarga en
+  caliente de PNG 2048² de `6,7 s` a `< 1 s` (objetivo: decenas de ms) sin
+  retener el GIL en Python puro.
+- **Colisión y consultas calientes (C o Rust):**
+  - Lote por instancia para plataformas móviles (panel de Fase 20: hasta
+    `×39,8` con 64 plataformas, `7,82 ms → 0,21 ms`).
+  - Variante escalar/dinámica de `ScalarCollider` para pocos cuerpos (`×32,6`
+    potencial al evitar el *dispatch* de NumPy sobre arrays de 1 elemento).
+  - Barrido de línea de visión (`engine/collision/sweep.py`) acelerado si el
+    número de cámaras/cuerpos lo exige, y soporte opcional de transformadas no
+    rígidas en plataformas (hoy rechazadas por `NotRigid`).
+- **Herramientas `engine.geometry` (evaluar C o Rust):** kernels nativos
+  opcionales para operaciones pesadas sobre mallas grandes (`weld_vertices`,
+  `ear_clip_2d`, `slice_plane`, `render_preview`) cuando el editor lo demande.
+- **Frontera explícita:** no reescribir en C/Rust `render_pass`, `draw_indexed`
+  ni `submit_wait_ms`, ya que atraviesan `wgpu-native` (escrito en Rust) y el
+  coste restante es del driver/GPU.
+
+**Criterio de salida:** recarga PNG 2048² `< 1 s`; cada kernel nuevo con
+comparativa pareada (Python vs C/Rust) y su control nulo, precisión verificada
+y *fallback* Python funcional sin toolchain.
+
+### Fase 34 — Render unificado, materiales y UI utilizable
+
+**Objetivo:** cerrar los huecos visuales y de interfaz en un solo frente de L3.
+
+- **Sombreado unificado en `LevelFeature`:** recibir sombras en cascada y pasar
+  por PBR/IBL compartiendo el camino de `InstancedMeshFeature` (sin duplicar el
+  shader).
+- **Culling espacial visual en `LevelFeature`:** frustum / partición espacial
+  para no dibujar siempre todas las submallas.
+- **Deduplicación de texturas en `MaterialTable`:** conteo de referencias al
+  liberar/recargar para que N materiales sobre la misma imagen no consuman N
+  capas de textura (hasta `8×` de VRAM).
+- **`Ui` lineal y utilizable:** corregir la compilación cuadrática (`35 ms` con
+  200 widgets, `769 ms` con 1.000) a `O(n)` y, encima, añadir foco, navegación
+  con teclado/mando y texto editable (si el empaquetado de vértices sigue
+  pesando tras pasar a `O(n)`, evaluar bajarlo a C).
+
+**Criterio de salida:** `LevelFeature` recibe sombras/PBR y descarta fuera de
+frustum; `MaterialTable` reutiliza capas en texturas compartidas; `Ui` compila
+en `O(n)` con foco y navegación por mando verificados.
+
+### Fase 35 — Plataforma, red segura, distribución y herramientas
+
+**Objetivo:** preparar el motor para uso real fuera de la máquina de desarrollo.
+
+- **Streaming y empaquetado (Fase 5d):** carga progresiva de escenas mayores
+  que la RAM, wheel distribuible y decisión del nombre en PyPI (`motor` está
+  ocupado).
+- **Seguridad en `engine.net`:** cifrado del canal contra atacante *on-path* y
+  cookies sin estado (`HMAC(secreto, source, época)`).
+- **Multiplataforma:** validar build, tests y RHI en Linux y macOS además de
+  Windows 10 + CPython 3.14.
+- **Herramientas de autoría:** editor de escenas/niveles y *visual scripting*
+  apoyados en `engine.geometry` y la `Ui` ya lineal.
+
+**Criterio de salida:** paquete instalable bajo nombre definitivo, streaming
+probado con límite de memoria, canal de red cifrado/HMAC, CI verde en más de un
+SO y primer flujo de edición reproducible.
+
+### Fase 36 — Subsistemas avanzados (opcionales, bajo demanda de juego)
+
+Con la Fase 35 el núcleo del motor queda cubierto. Estos subsistemas se
+incorporan **solo cuando un juego real los necesite**, evaluando **C o Rust
+(`METH_FASTCALL`)** en los que tengan coste de CPU significativo (física,
+navegación, decodificación de audio) y conservando *fallback* en Python:
+
+- **Física de cuerpos rígidos 3D completa:** rotaciones, tensor de inercia,
+  *joints*/restricciones y *ragdolls* (más allá de la colisión actual de
+  cápsula/esfera contra malla).
+- **Navegación (`NavMesh` / `pathfinding` A\*):** generación de malla navegable
+  y búsqueda de rutas alrededor de obstáculos (integrada con `engine.ai`).
+- **Audio avanzado:** reverberación/oclusión por geometría y *streaming* de
+  formatos comprimidos (OGG/Opus) además de WAV.
+- **Efectos de render avanzados:** *bloom* (criterio pendiente), SSAO/TAA, niebla
+  volumétrica, *decals* y reflejos en tiempo real (SSR).
+- **Ecosistema comercial:** localización (i18n), accesibilidad, *replay* y
+  telemetría de partidas, y scripting embebido para *mods* (Lua/WASM).
+
+**Criterio de salida:** cada subsistema de esta fase se abre únicamente
+respaldado por un caso de uso en un juego real, con ADR, benchmark pareado y
+pruebas propias.
+
+---
+
 ## Registro de riesgos vivos
 
 | Riesgo | Mitigación estructural |
