@@ -43,6 +43,10 @@ La regla original «solo Python puro hasta que el perfilador demuestre lo contra
 3. `numpy` — almacenamiento columnar y matemática vectorizada (Nivel B en su uso).
 4. `sounddevice` — dispositivo de audio (PortAudio). **Fijado en [ADR-0007](adr/ADR-0007-audio.md)**: la rueda es `py3-none-win_amd64`, pura de Python con la DLL dentro, así que no ata el motor al ABI de CPython — a diferencia de `miniaudio`, que resuelve a `cp314-cp314`.
 
+5. `cryptography` — enmienda de Fase 35. Primitivas estándar de canal seguro
+   aisladas tras `engine.net.SecureLink`, sin exponer la biblioteca a los juegos.
+   Véase [ADR-0019](adr/ADR-0019-plataforma.md).
+
 Criterios de admisión que toda entrada cumple: es frontera hardware/OS o primitiva de datos estándar del ecosistema; publica wheels binarios oficiales para Windows; suelta el GIL en operaciones largas o documenta su thread-safety; es sustituible detrás de una interfaz del motor.
 
 ## 3. Runtime normativo

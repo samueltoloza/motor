@@ -2,7 +2,20 @@
 
 Motor de videojuegos profesional en Python 3.14. Arquitectura modular conceptualmente comparable a Unreal Engine; nicho competitivo: **el motor de iteración más rápida del mundo** para juegos de sistemas y simulación en PC.
 
-**Fase 34 · Iluminación de niveles, materiales e interfaz.** Los niveles pueden compartir PBR, IBL y cascadas con las instancias. El motor descarta rangos fuera de cámara, comparte texturas y permite editar campos y navegar por teclado y mando. [Resultados](docs/fase34-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Pruebas en PC](docs/fase32-pc.md).
+**Fase 35 · Distribución, escenas, red y editor.** El paquete arcomotor-engine incorpora lectura progresiva de zonas, transporte autenticado opcional y editor de niveles con grafo de acciones. [Resultados](docs/fase35-informe.md) · [Estado del motor](docs/03-ESTADO-DEL-MOTOR.md) · [Pruebas en PC](docs/fase32-pc.md).
+
+### Instalar el paquete y abrir el editor
+
+Con Python 3.14.5 o posterior de la serie 3.14, desde la raíz del código fuente y en un entorno virtual limpio, ejecuta lo siguiente.
+
+```powershell
+python -m pip wheel --no-deps --wheel-dir dist .
+python -m pip install dist/arcomotor_engine-0.1.0.dev0-py3-none-any.whl
+python -m games.plataformas.jugar_valle
+python -m engine.ui.editor --archivo nivel.json
+```
+
+La distribución `arcomotor-engine` todavía no está publicada en PyPI. El wheel usa las rutas Python portables. Consulta el [flujo de edición y las comprobaciones por plataforma](docs/fase35-informe.md).
 
 ### Probar el motor
 

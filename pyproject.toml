@@ -1,5 +1,5 @@
 [project]
-name = "motor"
+name = "arcomotor-engine"
 version = "0.1.0.dev0"
 description = "Motor de videojuegos en Python 3.14 — CPU delgada, GPU gorda"
 readme = "README.md"
@@ -9,6 +9,7 @@ dependencies = [
     # Nivel A — frontera de plataforma (Constitución §2, lista blanca cerrada)
     "wgpu>=0.31,<0.32",
     "glfw>=2.7,<3",
+    "cryptography>=46,<52",
     # Nivel B — lenguaje de datos
     "numpy>=2.4,<3",
 ]
@@ -35,6 +36,11 @@ packages = ["src/engine", "games"]
 # `py.typed` marca el paquete como anotado (PEP 561). Sin él, mypy y pyright
 # ignoran las anotaciones de un motor que está anotado entero.
 artifacts = ["src/engine/py.typed"]
+exclude = ["**/*.pyd", "**/*.dll", "**/*.so", "**/*.dylib", "**/*.obj", "**/*.lib", "**/*.pdb"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"benchmarks/_escena_pared.py" = "benchmarks/_escena_pared.py"
+"benchmarks/_verificar_texto.py" = "benchmarks/_verificar_texto.py"
 
 [tool.ruff]
 target-version = "py314"

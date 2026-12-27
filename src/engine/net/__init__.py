@@ -67,6 +67,7 @@ from engine.net.protocol import (
     sequence_distance,
     sequence_newer,
 )
+from engine.net.secure import RouteCookies, SecureLink
 from engine.net.server import (
     DEFAULT_MAX_CATCHUP,
     DEFAULT_TICK_RATE,
@@ -115,6 +116,8 @@ __all__ = [
     "NetIdStatus",
     "ProtocolError",
     "Reassembler",
+    "RouteCookies",
+    "SecureLink",
     "Server",
     "Session",
     "TickReport",

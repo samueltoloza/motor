@@ -1229,6 +1229,8 @@ en `O(n)` con foco y navegación por mando verificados.
 
 ### Fase 35 — Plataforma, red segura, distribución y herramientas
 
+**[Estado de la entrega](fase35-informe.md)** · Instalación y 39 pruebas de paquete y RHI en verde en Windows y Linux. La matriz de GitHub añade macOS. Sin publicación en PyPI.
+
 **Objetivo:** preparar el motor para uso real fuera de la máquina de desarrollo.
 
 - **Streaming y empaquetado (Fase 5d):** carga progresiva de escenas mayores

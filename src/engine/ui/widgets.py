@@ -48,6 +48,35 @@ class Widget:
     editable: bool = False
     max_length: int = 256
 
+    @classmethod
+    def create(
+        cls,
+        *,
+        x,
+        y,
+        width,
+        height,
+        label="",
+        command="",
+        editable=False,
+        max_length=256,
+        z=0.0,
+        active=True,
+    ):
+        """Constructor de controles en inglés compatible con el formato existente."""
+        return cls(
+            x=x,
+            y=y,
+            ancho=width,
+            alto=height,
+            etiqueta=label,
+            comando=command,
+            editable=editable,
+            max_length=max_length,
+            z=z,
+            activo=active,
+        )
+
     def __post_init__(self) -> None:
         if type(self.max_length) is not int or self.max_length < 0:
             raise ValueError("longitud máxima inválida")

@@ -128,12 +128,30 @@ class Window:
 
     def present_info(self) -> dict[str, object]:
         """Descriptor opaco de superficie para la RHI (solo consumo en L0)."""
-        if sys.platform != "win32":
-            raise NotImplementedError("present_info solo implementado para win32 en Fase 1")
-        return {
-            "window": int(glfw.get_win32_window(self._handle)),
-            "vsync": self._config.vsync,
-        }
+        handle = self._handle
+        if sys.platform == "win32":
+            return {"window": int(glfw.get_win32_window(handle)), "vsync": self._config.vsync}
+        if sys.platform == "darwin":
+            return {
+                "platform": "cocoa",
+                "window": int(glfw.get_cocoa_window(handle)),
+                "vsync": self._config.vsync,
+            }
+        if sys.platform.startswith("linux"):
+            if hasattr(glfw, "get_platform") and glfw.get_platform() == glfw.PLATFORM_WAYLAND:
+                return {
+                    "platform": "wayland",
+                    "window": int(glfw.get_wayland_window(handle)),
+                    "display": int(glfw.get_wayland_display()),
+                    "vsync": self._config.vsync,
+                }
+            return {
+                "platform": "x11",
+                "window": int(glfw.get_x11_window(handle)),
+                "display": int(glfw.get_x11_display()),
+                "vsync": self._config.vsync,
+            }
+        raise NotImplementedError(f"superficie no disponible en {sys.platform}")
 
     def destroy(self) -> None:
         global _window_count

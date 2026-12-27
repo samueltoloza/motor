@@ -55,6 +55,7 @@ from engine.assets.skeleton import (
     sample_clip,
     skin_matrices,
 )
+from engine.assets.stream import SceneStream, write_scene
 
 __all__ = [
     "COOKED_BC1",
@@ -79,6 +80,7 @@ __all__ = [
     "ReloadReport",
     "SceneEntry",
     "SceneNode",
+    "SceneStream",
     "SkeletonAsset",
     "SkinnedMesh",
     "TextureAsset",
@@ -104,5 +106,6 @@ __all__ = [
     "sample_clip",
     "skin_matrices",
     "write_mesh",
+    "write_scene",
     "write_texture_asset",
 ]

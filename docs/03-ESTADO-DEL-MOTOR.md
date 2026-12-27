@@ -1,6 +1,10 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-27 · Fases 0–31 integradas. Último informe de [Fase 34](fase34-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+**Fecha de revisión** 2026-12-27 · Fases 0–31 integradas. Último informe de [Fase 35](fase35-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+
+### [Fase 35](fase35-informe.md) · Distribución, escenas, red y editor
+
+El paquete arcomotor-engine incorpora lectura progresiva de zonas, transporte autenticado opcional y editor de niveles con grafo de acciones. Instalación y 39 pruebas de paquete y RHI en verde en Windows y Linux. La matriz de GitHub añade macOS. Sin publicación en PyPI.
 
 ### [Fase 34](fase34-informe.md) · Iluminación de niveles, materiales e interfaz
 

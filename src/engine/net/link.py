@@ -70,7 +70,16 @@ class LocalLink:
     reloj de la máquina haría que el criterio midiera la carga del portátil.
     """
 
-    __slots__ = ("_endpoints", "_queues", "_rng", "latency_ticks", "loss", "reorder", "stats")
+    __slots__ = (
+        "_endpoints",
+        "_queues",
+        "_rng",
+        "current_tick",
+        "latency_ticks",
+        "loss",
+        "reorder",
+        "stats",
+    )
 
     def __init__(
         self,
@@ -90,6 +99,7 @@ class LocalLink:
         #: `destino -> [(tick_de_entrega, origen, datagrama)]`
         self._queues: dict[Address, list[tuple[int, Address, bytes]]] = {}
         self.stats = LinkStats()
+        self.current_tick = 0
 
     def bind(self, address: Address, on_datagram: Callable[[Address, bytes], None]) -> None:
         """Da de alta un extremo y su entrega. **Empuja, no se sondea.**"""
@@ -127,6 +137,7 @@ class LocalLink:
         silencio: un contador que nadie mira sigue siendo mejor que una excepción
         que mata el tick, pero un fallo invisible no lo arregla nadie.
         """
+        self.current_tick = tick
         delivered = 0
         for address, queue in self._queues.items():
             ready = [item for item in queue if item[0] <= tick]

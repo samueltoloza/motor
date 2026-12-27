@@ -4,6 +4,7 @@ Capa L2: solo stdlib, `numpy`, `engine.core`, `engine.assets` y
 `engine.collision`. Nunca importa L0 ni `engine.render` / `engine.runtime`.
 """
 
+from engine.geometry.editor import ActionNode, SceneDocument, SceneObject
 from engine.geometry.errors import GeometryError
 from engine.geometry.level import (
     LevelGroup,
@@ -40,12 +41,15 @@ __all__ = [
     "DEFAULT_NORMAL_TOL",
     "DEFAULT_PLANE_TOL",
     "DEFAULT_WELD_EPS",
+    "ActionNode",
     "GeometryError",
     "LevelGroup",
     "LevelPart",
     "LoadedLevel",
     "MovingPart",
     "RepairReport",
+    "SceneDocument",
+    "SceneObject",
     "Solid",
     "TopologyReport",
     "chamfer_polygon",

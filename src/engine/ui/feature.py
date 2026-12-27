@@ -13,7 +13,7 @@ No hay un segundo camino de rasterización de interfaz, y no debe haberlo.
 from engine.ui.widgets import Ui
 
 
-def draw(ui: Ui, overlay, *, margen: float = 6.0) -> int:
+def draw(ui: Ui, overlay, *, margen: float = 6.0, margin: float | None = None) -> int:
     """Pinta los widgets sobre un `TextOverlayFeature`. Devuelve cuántos.
 
     Los dibuja **en orden de z creciente**, así que el que gana el hit-test es
@@ -21,6 +21,8 @@ def draw(ui: Ui, overlay, *, margen: float = 6.0) -> int:
     ordenaciones sean la misma no es casualidad: si divergieran, el usuario
     haría clic en lo que ve y contestaría otro.
     """
+    if margin is not None:
+        margen = margin
     batch = getattr(type(overlay), "enqueue_widgets", None)
     if batch is not None:
         return batch(overlay, ui, margen, _paint)

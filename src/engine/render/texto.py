@@ -280,8 +280,15 @@ class TextOverlayFeature(RenderFeature):
 
     # -- API de encolado -----------------------------------------------------
 
-    def limpiar(self) -> None:
+    @classmethod
+    def for_surface(cls, gfx, *, width: int, height: int, px_em: int = 18):
+        """Crea un overlay con el tamaño lógico de la superficie."""
+        return cls(gfx, ancho=width, alto=height, px_em=px_em)
+
+    def clear(self) -> None:
         self._n = 0
+
+    limpiar = clear
 
     @property
     def glyph_width(self):

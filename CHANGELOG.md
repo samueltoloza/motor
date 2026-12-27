@@ -6,10 +6,11 @@ Versionado: [SemVer](https://semver.org/lang/es/).
 ## [No publicado] — 0.1.0.dev0
 
 **Este paquete no se ha publicado en ningún índice.** El nombre de distribución
-está sin decidir: `motor` está ocupado en PyPI (driver asíncrono de MongoDB, 57
-versiones, la última la 3.7.1), así que `pip install motor` **no** instala esto.
+es `arcomotor-engine`. `motor` en PyPI pertenece a otro proyecto.
 
 ### Añadido
+
+- [Distribución, escenas, red y editor](docs/fase35-informe.md). El paquete arcomotor-engine incorpora lectura progresiva de zonas, transporte autenticado opcional y editor de niveles con grafo de acciones.
 
 - [Iluminación de niveles, materiales e interfaz](docs/fase34-informe.md). Los niveles pueden compartir PBR, IBL y cascadas con las instancias. El motor descarta rangos fuera de cámara, comparte texturas y permite editar campos y navegar por teclado y mando.
 
