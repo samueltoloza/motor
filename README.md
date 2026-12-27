@@ -37,7 +37,7 @@ python -m examples.engine_systems --headless --idioma es --codec OPUS
 python -m examples.engine_systems --headless --idioma en --codec VORBIS
 ```
 
-En Windows con MSVC puedes compilar el solucionador opcional de física con `python -m scripts.build_native`. El wheel conserva la ruta Python. [API y límites de los subsistemas](docs/fase37-informe.md).
+En Windows con MSVC puedes compilar o actualizar la extensión de física con `python -m scripts.build_native`. [Verificar el presupuesto de 1,5 ms](docs/fase37b-informe.md). El wheel conserva la ruta Python. [API y límites de los subsistemas](docs/fase37-informe.md).
 
 ### Repetir una partida
 

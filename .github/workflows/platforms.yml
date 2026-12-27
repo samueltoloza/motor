@@ -35,3 +35,11 @@ jobs:
           prefix=()
           if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a -s "-screen 0 1280x1024x24 -nolisten tcp -noreset"); fi
           "${prefix[@]}" python -m pytest tests/test_phase35.py tests/test_phase36.py tests/test_phase37.py tests/test_rhi_v1.py::TestRenderOffscreen tests/test_phase34.py --hardware --capture=tee-sys --tb=short -ra
+      - name: Compilar y contrastar la física 3D nativa
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python -m scripts.build_native
+          export PYTHONPATH=src
+          python -c "from engine.native.rigid_ext import step"
+          python -m pytest tests/test_phase37b.py --tb=short -ra

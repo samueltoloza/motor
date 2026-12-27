@@ -1289,6 +1289,13 @@ contrasta con Python. El trabajo de audio de esta entrega cubre los
 códecs solicitados. La reverberación, oclusión, efectos de render,
 accesibilidad y telemetría de partidas mantienen alcance propio.
 
+### Fase 37b — Presupuesto de física 3D
+
+[Verificación del paso completo](fase37b-informe.md). La figura articulada
+de referencia cumple el presupuesto de 1,5 ms en mediana y p99 con el
+módulo nativo recompilado en el servidor. El banco compara el paso nuevo
+con el solucionador de impulsos de la fase 37 en el mismo proceso.
+
 ---
 
 ## Registro de riesgos vivos

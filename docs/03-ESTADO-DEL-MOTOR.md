@@ -1,6 +1,10 @@
 # Estado del motor — informe transversal
 
-**Fecha de revisión** 2026-12-27 · Último informe de [Fase 37](fase37-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+**Fecha de revisión** 2026-12-27 · Último informe de [Fase 37b](fase37b-informe.md). Sigue pendiente el [acta física de GPU y mando](fase32-pc.md).
+
+### [Fase 37b](fase37b-informe.md) · Presupuesto de física 3D
+
+Con la extensión nativa recompilada, el paso restaurado de la figura articulada midió 0,432 ms de mediana y 0,653 ms de p99 en el servidor. Se mantuvieron dos subpasos y ocho iteraciones, con igualdad de estado frente a Python.
 
 ### [Fase 37](fase37-informe.md) · Subsistemas de propósito general
 

@@ -18,6 +18,7 @@ def measure(label, baseline, candidate, *, pairs=16, rounds=5, profile=False, wa
     if warm:
         baseline()
         candidate()
+    samples = []
     for control in (False, True):
         left = candidate if control else baseline
         ratios = []
@@ -41,6 +42,7 @@ def measure(label, baseline, candidate, *, pairs=16, rounds=5, profile=False, wa
                 values.append(b / a)
                 diffs.append((b - a) / 1e6)
             ratios.append(round(median(values), 5))
+        samples.append(second)
         pos = round(0.99 * (len(first) - 1))
         print(
             f"{label} {'nulo' if control else 'B/A'} {ratios} "
@@ -56,3 +58,4 @@ def measure(label, baseline, candidate, *, pairs=16, rounds=5, profile=False, wa
             for _ in range(pairs):
                 candidate()
         pstats.Stats(profiler).strip_dirs().sort_stats("tottime").print_stats(8)
+    return tuple(samples)

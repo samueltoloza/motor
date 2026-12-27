@@ -8,6 +8,10 @@ Versionado: [SemVer](https://semver.org/lang/es/).
 **Este paquete no se ha publicado en ningún índice.** El nombre de distribución
 es `arcomotor-engine`. `motor` en PyPI pertenece a otro proyecto.
 
+### Mejorado
+
+- [Física 3D](docs/fase37b-informe.md). La extensión opcional agrupa todos los subpasos y reduce el p99 a 0,653 ms en la figura de referencia. Recompilar con `python -m scripts.build_native` para activar la mejora.
+
 ### Añadido
 
 - [Subsistemas de propósito general](docs/fase37-informe.md). El motor incorpora NavMesh con A*, dinámica de cuerpos rígidos 3D, streaming Ogg Vorbis y Opus, catálogos i18n y módulos Lua y WebAssembly.

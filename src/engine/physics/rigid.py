@@ -545,7 +545,10 @@ class RigidWorld:
     """Integrador de paso discreto con impulsos secuenciales y barrido en X."""
 
     __slots__ = (
+        "_accelerator",
+        "_anchors",
         "_bodies",
+        "_custom_bodies",
         "_joints",
         "_kernel",
         "_linked",
@@ -563,15 +566,20 @@ class RigidWorld:
             or not 1 <= substeps <= 128
         ):
             raise ValueError("iteraciones y subpasos deben estar entre 1 y 128")
+        self._anchors = ()
+        self._custom_bodies = False
+        self._accelerator = None
         self._kernel = None
         if native is not False:
             try:
-                from engine.native.rigid_ext import solve
+                import engine.native.rigid_ext as rigid_ext
             except ModuleNotFoundError:
                 if native:
                     raise RuntimeError("falta compilar rigid_ext") from None
             else:
-                self._kernel = solve
+                self._kernel = rigid_ext.solve
+                # El binario de la fase 37 sigue soportando los impulsos aislados.
+                self._accelerator = getattr(rigid_ext, "step", None)
         self.gravity = _vec(gravity)
         self.iterations = iterations
         self.substeps = substeps
@@ -592,6 +600,7 @@ class RigidWorld:
         if not isinstance(body, RigidBody) or body in self._bodies:
             raise ValueError("cuerpo inválido o duplicado")
         self._bodies.append(body)
+        self._custom_bodies = self._custom_bodies or type(body) is not RigidBody
         return body
 
     def add_plane(self, normal=_Y, offset=0.0, *, friction=0.6, restitution=0.0):
@@ -614,6 +623,8 @@ class RigidWorld:
 
     def remove(self, body):
         self._bodies.remove(body)
+        self._custom_bodies = any(type(item) is not RigidBody for item in self._bodies)
+        self._anchors = None
         self._joints[:] = [
             joint for joint in self._joints if body not in (joint.first, joint.second)
         ]
@@ -629,6 +640,7 @@ class RigidWorld:
             a, b, a.local_point(_vec(p)), b.local_point(_vec(q)), float(length), float(max_swing)
         )
         self._joints.append(joint)
+        self._anchors = None
         self._linked.update(((a, b), (b, a)))
         return joint
 
@@ -710,10 +722,62 @@ class RigidWorld:
             body.velocity = velocity
             body._spin = spin
 
+    def _native_step(self, dt):
+        # Solo se almacenan anclajes inmutables. Añadir cuerpos al final no
+        # cambia sus índices. Retirar uno o crear una unión invalida el lote.
+        if self._anchors is None:
+            ids = {body: i for i, body in enumerate(self._bodies)}
+            self._anchors = tuple(
+                (ids[j.first], ids[j.second], j.local_a, j.local_b, j.length, j.max_swing)
+                for j in self._joints
+            )
+        bodies = self._bodies
+        batch = tuple(
+            (
+                b.position,
+                b.velocity,
+                b._spin,
+                b.axes,
+                b._inverse,
+                b.inverse_mass,
+                b.restitution,
+                b.friction,
+                b.inertia,
+                b.rotation,
+                b._force,
+                b._torque,
+                b.shape,
+                b.half,
+                b.radius,
+            )
+            for b in bodies
+        )
+        states, hits = self._accelerator(
+            batch,
+            self._anchors,
+            tuple(self.gravity),
+            self.iterations,
+            self.substeps,
+            dt,
+            math.hypot,
+        )
+        self.contacts = tuple(
+            Contact(bodies[i], bodies[j], point, normal, depth)
+            for i, j, point, normal, depth in hits
+        )
+        for body, state in zip(bodies, states, strict=True):
+            if state is not None:
+                body.position, body.velocity, body._spin, body._rotation, body._axes = state
+                body._force = body._torque = _ZERO
+
     def step(self, dt):
         """Avanzar un paso fijo. Ajustar subpasos para evitar atravesar formas delgadas."""
         if not math.isfinite(dt) or not 1e-9 <= dt <= 1:
             raise ValueError("paso físico fuera de intervalo")
+        # Respetar métodos sobrescritos de detección, inercia o anclaje.
+        if self._accelerator is not None and type(self) is RigidWorld and not self._custom_bodies:
+            self._native_step(dt)
+            return
         h = dt / self.substeps
         moving = [body for body in self._bodies if body.inverse_mass]
         for _ in range(self.substeps):
