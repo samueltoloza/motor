@@ -5,6 +5,13 @@ dependencias descendentes son legales. Es aquí donde el `gfx` entra en
 escena, nunca en el `SystemContext` de L2.
 """
 
+from engine.render.bloom import (
+    DEFAULT_BLOOM_INTENSITY,
+    DEFAULT_BLOOM_KNEE,
+    DEFAULT_BLOOM_LEVELS,
+    DEFAULT_BLOOM_THRESHOLD,
+    BloomPipeline,
+)
 from engine.render.camera import (
     FOLLOW_FOV_Y,
     FlyCamera,
@@ -105,6 +112,10 @@ __all__ = [
     "CURVAS",
     "CURVA_ACES",
     "CURVA_REINHARD",
+    "DEFAULT_BLOOM_INTENSITY",
+    "DEFAULT_BLOOM_KNEE",
+    "DEFAULT_BLOOM_LEVELS",
+    "DEFAULT_BLOOM_THRESHOLD",
     "DEFAULT_DEPTH_BIAS",
     "DEFAULT_EXPOSURE",
     "DEFAULT_NORMAL_BIAS",
@@ -123,6 +134,7 @@ __all__ = [
     "VERTEX_FLOATS",
     "VERTEX_STRIDE",
     "VERTICES_PANTALLA_COMPLETA",
+    "BloomPipeline",
     "BrdfLut",
     "DeclaredPass",
     "FlyCamera",

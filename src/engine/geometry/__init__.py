@@ -4,7 +4,17 @@ Capa L2: solo stdlib, `numpy`, `engine.core`, `engine.assets` y
 `engine.collision`. Nunca importa L0 ni `engine.render` / `engine.runtime`.
 """
 
-from engine.geometry.editor import ActionNode, SceneDocument, SceneObject
+from engine.geometry.editor import (
+    ARCO_PALETTE,
+    ActionNode,
+    EnvironmentConfig,
+    GameplayConfig,
+    GameplayEntity,
+    MoverSpec,
+    SceneDocument,
+    SceneMaterial,
+    SceneObject,
+)
 from engine.geometry.errors import GeometryError
 from engine.geometry.level import (
     LevelGroup,
@@ -36,19 +46,25 @@ from engine.geometry.topology import (
 from engine.geometry.validate import validate_glb_topology
 
 __all__ = [
+    "ARCO_PALETTE",
     "DEFAULT_AREA_EPS",
     "DEFAULT_MAX_OPS",
     "DEFAULT_NORMAL_TOL",
     "DEFAULT_PLANE_TOL",
     "DEFAULT_WELD_EPS",
     "ActionNode",
+    "EnvironmentConfig",
+    "GameplayConfig",
+    "GameplayEntity",
     "GeometryError",
     "LevelGroup",
     "LevelPart",
     "LoadedLevel",
+    "MoverSpec",
     "MovingPart",
     "RepairReport",
     "SceneDocument",
+    "SceneMaterial",
     "SceneObject",
     "Solid",
     "TopologyReport",

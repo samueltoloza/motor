@@ -52,3 +52,6 @@ docs/manual/*.pdf
 # graphify — grafo de conocimiento derivado, se regenera con /graphify
 graphify-out/
 .graphify_*
+
+# Editor Rust (artefactos de cargo)
+editor/target/

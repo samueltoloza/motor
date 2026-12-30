@@ -50,7 +50,7 @@ import numpy as np
 
 from engine.core import EngineConfig, GcPolicy, RunMode
 from engine.platform import Key, WindowConfig
-from engine.render import CURVA_ACES, TonemapFeature
+from engine.render import CURVA_ACES, BloomPipeline, TonemapFeature
 from engine.render.raymarch import (
     CINEMA_DISTANCE,
     CINEMA_EXPOSURE,
@@ -104,6 +104,7 @@ class Cine:
     __slots__ = (
         "acumulador",
         "blit",
+        "bloom",
         "distancia",
         "inclinacion",
         "raymarch",
@@ -148,8 +149,21 @@ class Cine:
         self.acumulador = AccumulateFeature(gfx, self.raymarch) if acumular else None
         fuente = self.acumulador if acumular else self.raymarch
         self.blit = RaymarchBlit(gfx, fuente, with_depth=True)
+        self.bloom = BloomPipeline(
+            gfx,
+            engine.scene_target,
+            threshold=0.72,
+            knee=0.5,
+            intensity=0.36,
+            levels=4,
+        )
         self.tonemap = TonemapFeature(
-            gfx, engine.scene_target, exposure=1.0, curva=CURVA_ACES, dither=True
+            gfx,
+            engine.scene_target,
+            exposure=1.0,
+            curva=CURVA_ACES,
+            dither=True,
+            bloom=self.bloom,
         )
         for feature in (self.raymarch, self.acumulador, self.blit, self.tonemap):
             if feature is not None:

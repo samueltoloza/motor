@@ -862,6 +862,8 @@ class Engine:
                     label=step.label,
                 )
             else:
+                for feature in step.features:
+                    feature.prepare_post(frame)
                 render_pass = frame.render_pass(
                     colors=(
                         ColorAttachment(target=frame.backbuffer, clear_value=(0.0, 0.0, 0.0, 1.0)),

@@ -60,6 +60,9 @@ class RenderFeature(ABC):
         """
         return None
 
+    def prepare_post(self, frame: Frame) -> None:  # noqa: B027 — hook opcional
+        """Ejecuta pases offscreen entre SCENE y POST (p. ej. bloom HDR)."""
+
     def resize(self, width: int, height: int) -> None:  # noqa: B027 — hook opcional
         """El framebuffer cambió de tamaño. Recrear targets propios."""
 

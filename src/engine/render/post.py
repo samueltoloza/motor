@@ -159,6 +159,7 @@ def tonemap_wgsl(
     binding: int = 0,
     curva: str = CURVA_REINHARD,
     dither: bool = False,
+    with_bloom: bool = False,
 ) -> str:
     """El fragment del tone mapping, generado desde el formato del destino.
 
@@ -196,23 +197,33 @@ def tonemap_wgsl(
         else ""
     )
     salida = "out2" if dither else "out"
+    bloom_decl = (
+        f"@group({group}) @binding({binding + 3}) var bloom_source: texture_2d<f32>;\n"
+        if with_bloom
+        else ""
+    )
+    bloom_add = (
+        "  let hdr_final = hdr + textureSample(bloom_source, hdr_sampler, st).rgb * tm.bloom;\n"
+        if with_bloom
+        else "  let hdr_final = hdr;\n"
+    )
     return f"""
 struct Tonemap {{
   exposure: f32,
   white: f32,
-  pad0: f32,
+  bloom: f32,
   pad1: f32,
 }}
 @group({group}) @binding({binding}) var<uniform> tm: Tonemap;
 @group({group}) @binding({binding + 1}) var hdr_source: texture_2d<f32>;
 @group({group}) @binding({binding + 2}) var hdr_sampler: sampler;
-
+{bloom_decl}
 {curva_wgsl}
 @fragment
 fn fs(in: VSOut) -> @location(0) vec4f {{
   let st = vec2f(in.uv.x * 0.5 + 0.5, 0.5 - in.uv.y * 0.5);
   let hdr = textureSample(hdr_source, hdr_sampler, st).rgb;
-  let y = tonemap_curve(hdr);
+{bloom_add}  let y = tonemap_curve(hdr_final);
 {codificacion}{ruido}
   return vec4f({salida}, 1.0);
 }}
@@ -236,6 +247,7 @@ class TonemapFeature(RenderFeature):
         "_sampler",
         "_source",
         "_ub",
+        "bloom",
         "curva",
         "dither",
         "exposure",
@@ -251,6 +263,7 @@ class TonemapFeature(RenderFeature):
         white: float = DEFAULT_WHITE,
         curva: str = CURVA_REINHARD,
         dither: bool = False,
+        bloom=None,
     ) -> None:
         if source.format not in HDR_FORMATS:
             # Tercera cláusula de C8, comprobada donde se puede corregir. Un
@@ -272,6 +285,7 @@ class TonemapFeature(RenderFeature):
             raise ValueError(f"curva {curva!r} desconocida; hay {CURVAS}")
         self.curva = curva
         self.dither = bool(dither)
+        self.bloom = bloom
         self._params = np.zeros(4, dtype=np.float32)
         self._ub = gfx.create_buffer(
             size=self._params.nbytes,
@@ -290,21 +304,38 @@ class TonemapFeature(RenderFeature):
 
     def build(self, world: World, destination: RenderDestination) -> None:
         encode = needs_manual_encode(destination.color_format)
+        bindings = [
+            Binding(slot=0, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.FRAGMENT),
+            Binding(slot=1, type=BindingType.TEXTURE_2D, visibility=ShaderStage.FRAGMENT),
+            Binding(slot=2, type=BindingType.SAMPLER, visibility=ShaderStage.FRAGMENT),
+        ]
+        if self.bloom is not None:
+            bindings.append(
+                Binding(slot=3, type=BindingType.TEXTURE_2D, visibility=ShaderStage.FRAGMENT)
+            )
         self._pass = FullscreenPass(
             self._gfx,
-            fragment_wgsl=tonemap_wgsl(encode_srgb=encode, curva=self.curva, dither=self.dither),
-            bindings=(
-                Binding(slot=0, type=BindingType.UNIFORM_BUFFER, visibility=ShaderStage.FRAGMENT),
-                Binding(slot=1, type=BindingType.TEXTURE_2D, visibility=ShaderStage.FRAGMENT),
-                Binding(slot=2, type=BindingType.SAMPLER, visibility=ShaderStage.FRAGMENT),
+            fragment_wgsl=tonemap_wgsl(
+                encode_srgb=encode,
+                curva=self.curva,
+                dither=self.dither,
+                with_bloom=self.bloom is not None,
             ),
+            bindings=tuple(bindings),
             entries=self._entries(),
             color_format=destination.color_format,
             label="tonemap",
         )
 
     def _entries(self) -> tuple:
-        return (self._ub, (self._source.texture, TextureViewDesc()), self._sampler)
+        base = (self._ub, (self._source.texture, TextureViewDesc()), self._sampler)
+        if self.bloom is not None:
+            return (*base, (self.bloom.texture, TextureViewDesc()))
+        return base
+
+    def prepare_post(self, frame: Frame) -> None:
+        if self.bloom is not None:
+            self.bloom.render_pyramid(frame)
 
     def resize(self, width: int, height: int) -> None:
         """El target de escena se recreó: el bind group apunta a la anterior.
@@ -312,12 +343,15 @@ class TonemapFeature(RenderFeature):
         Sin esto no hay error — el grupo sigue siendo válido— y el post presenta
         el último fotograma del tamaño viejo, congelado.
         """
+        if self.bloom is not None:
+            self.bloom.resize(width, height)
         if self._pass is not None:
             self._pass.rebind(self._entries())
 
     def extract(self, frame: Frame) -> int:
         self._params[0] = self.exposure
         self._params[1] = self.white
+        self._params[2] = self.bloom.intensity if self.bloom is not None else 0.0
         self._gfx.write_buffer(self._ub, self._params)
         return int(self._params.nbytes)
 
