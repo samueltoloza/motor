@@ -2,10 +2,21 @@
 //! con marquee y gizmo conjunto (`transform-gizmo-egui`), regla 3D con análisis de salto,
 //! cámara suave + modo ortográfico, simulación en vivo, menú contextual y gizmo de ejes.
 
+use crate::ai_nav::NavGrid;
 use crate::brushes::{BrushMode, BrushState};
 use crate::gpu_viewport::{GpuViewport, PostFxConfig, RenderFx, ShadingMode};
+use crate::heightmap_terrain::HeightmapBrush;
+use crate::hud_studio::{render_game_hud_overlay, GameScreenState, HudOverlayAction};
+use crate::lights_studio::LightStudioState;
+use crate::mesh_edit::MeshEditState;
+use crate::mesh_import::{ImportedMesh, MeshAssetCache};
+use crate::particles_studio::ParticleRuntime;
+use crate::symmetry::SymmetryMode;
+use crate::textures::{load_image, resize_rgba};
+use crate::voxel::{preview_box_dims, snap_voxel_placement, VoxelBrush, VoxelState};
 use crate::weather::{append_weather_lines, WeatherKind, WeatherState};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use crate::icons::{icon_button, icon_chip, Icon};
 use crate::mesh::{
     build_scene_mesh, collect_scene_point_lights, object_rotation, pick_scene, project_point,
@@ -46,6 +57,39 @@ impl ToolMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PipSource {
+    TopDown,
+    FromSpawn,
+    FromGoal,
+    TimelineCam,
+}
+
+impl PipSource {
+    pub const ALL: &'static [PipSource] = &[
+        PipSource::TopDown,
+        PipSource::FromSpawn,
+        PipSource::FromGoal,
+        PipSource::TimelineCam,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PipSource::TopDown => "Sup",
+            PipSource::FromSpawn => "Inicio",
+            PipSource::FromGoal => "Meta",
+            PipSource::TimelineCam => "Cine",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaytestAudioEvent {
+    Jump,
+    Coin,
+    Goal,
+}
+
 pub enum ViewportAction {
     SelectSingle(Option<PickTarget>),
     ToggleObject(usize),
@@ -57,6 +101,10 @@ pub enum ViewportAction {
     PaintSurface(usize),
     ScatterAt(Vec3),
     SculptAt(Vec3),
+    VoxelPlace(Vec3),
+    VoxelErase(usize),
+    TerrainSculptAt(Vec3),
+    MeshEditPick(Vec3, Vec3, bool),
     CaptureRequested,
 }
 
@@ -266,6 +314,8 @@ pub struct ViewportState {
     pub spline: SplineState,
     pub playtest: PlaytestState,
     pub show_minimap: bool,
+    pub show_pip: bool,
+    pub pip_source: PipSource,
     pub weather: WeatherState,
     pub post_fx: PostFxConfig,
     pub procedural_tex: f32,
@@ -273,12 +323,44 @@ pub struct ViewportState {
     pub split_x_norm: f32,
     pub show_world_labels: bool,
     pub show_camera_rail: bool,
+    pub show_letterbox: bool,
+    pub show_rule_of_thirds: bool,
     pub timeline_camera_samples: Vec<(Vec3, Vec3)>,
+    pub voxel: VoxelState,
+    pub symmetry: SymmetryMode,
+    pub light_studio: LightStudioState,
+    pub hover_normal: Option<Vec3>,
     pub frame_times_ms: VecDeque<f32>,
     pub show_perf_overlay: bool,
     pub last_weather_particles: usize,
     pub last_point_lights: usize,
     pub hover_world: Option<Vec3>,
+    pub hdri_enabled: bool,
+    pub hdri_exposure: f32,
+    pub normal_strength: f32,
+    pub tex_blend: f32,
+    pub show_audio_gizmos: bool,
+    pub show_navmesh: bool,
+    pub editor_nav_grid: Option<NavGrid>,
+    pub game_screen: GameScreenState,
+    pub standalone_mode: bool,
+    pub has_next_level: bool,
+    pub terrain_sculpt_active: bool,
+    pub terrain_brush: HeightmapBrush,
+    pub terrain_brush_radius: f32,
+    pub terrain_brush_strength: f32,
+    pub terrain_flatten_y: f32,
+    pub terrain_hover_hit: Option<Vec3>,
+    pub mesh_edit: MeshEditState,
+    pub particle_runtime: ParticleRuntime,
+    pub audio_events: Vec<PlaytestAudioEvent>,
+    pub last_rect: Option<Rect>,
+    pub mesh_cache: MeshAssetCache,
+    imported_meshes_snapshot: HashMap<String, ImportedMesh>,
+    tex_slots: HashMap<String, (u32, u32, [f32; 2])>,
+    uploaded_albedo_paths: HashMap<String, u32>,
+    uploaded_normal_paths: HashMap<String, u32>,
+    uploaded_hdri_path: Option<String>,
     clock_sec: f32,
     smooth_dt: f32,
     gpu: Option<GpuViewport>,
@@ -325,6 +407,8 @@ impl ViewportState {
             spline: SplineState::default(),
             playtest: PlaytestState::default(),
             show_minimap: true,
+            show_pip: false,
+            pip_source: PipSource::TopDown,
             weather: WeatherState::default(),
             post_fx: PostFxConfig::default(),
             procedural_tex: 0.75,
@@ -332,12 +416,44 @@ impl ViewportState {
             split_x_norm: 0.5,
             show_world_labels: true,
             show_camera_rail: true,
+            show_letterbox: false,
+            show_rule_of_thirds: false,
             timeline_camera_samples: Vec::new(),
+            voxel: VoxelState::default(),
+            symmetry: SymmetryMode::Off,
+            light_studio: LightStudioState::default(),
+            hover_normal: None,
             frame_times_ms: VecDeque::with_capacity(96),
             show_perf_overlay: false,
             last_weather_particles: 0,
             last_point_lights: 0,
             hover_world: None,
+            hdri_enabled: false,
+            hdri_exposure: 1.0,
+            normal_strength: 1.0,
+            tex_blend: 1.0,
+            show_audio_gizmos: true,
+            show_navmesh: false,
+            editor_nav_grid: None,
+            game_screen: GameScreenState::Playing,
+            standalone_mode: false,
+            has_next_level: false,
+            terrain_sculpt_active: false,
+            terrain_brush: HeightmapBrush::Raise,
+            terrain_brush_radius: 6.5,
+            terrain_brush_strength: 0.9,
+            terrain_flatten_y: 0.0,
+            terrain_hover_hit: None,
+            mesh_edit: MeshEditState::default(),
+            particle_runtime: ParticleRuntime::default(),
+            audio_events: Vec::new(),
+            last_rect: None,
+            mesh_cache: MeshAssetCache::default(),
+            imported_meshes_snapshot: HashMap::new(),
+            tex_slots: HashMap::new(),
+            uploaded_albedo_paths: HashMap::new(),
+            uploaded_normal_paths: HashMap::new(),
+            uploaded_hdri_path: None,
             clock_sec: 0.0,
             smooth_dt: 1.0 / 60.0,
             gpu,
@@ -352,6 +468,123 @@ impl ViewportState {
 
     pub fn mark_dirty(&mut self) {
         self.mesh_dirty = true;
+    }
+
+    pub fn invalidate_texture_uploads(&mut self) {
+        self.uploaded_albedo_paths.clear();
+        self.uploaded_normal_paths.clear();
+        self.uploaded_hdri_path = None;
+        self.tex_slots.clear();
+        self.mesh_dirty = true;
+    }
+
+    pub fn sync_asset_caches(
+        &mut self,
+        doc: &SceneDocument,
+        project_root: Option<&Path>,
+        engine_root: &Path,
+    ) -> Vec<String> {
+        let mut errs = Vec::new();
+        let resolve = |rel: &str| -> std::path::PathBuf {
+            let p = Path::new(rel);
+            if p.is_absolute() && p.exists() {
+                return p.to_path_buf();
+            }
+            if let Some(pr) = project_root {
+                let c = pr.join(p);
+                if c.exists() {
+                    return c;
+                }
+            }
+            engine_root.join(p)
+        };
+
+        // 1. Mallas 3D importadas
+        self.imported_meshes_snapshot.clear();
+        for (obj_name, binding) in &doc.studio.mesh_bindings {
+            if binding.asset_path.is_empty() {
+                continue;
+            }
+            let full = resolve(&binding.asset_path);
+            match self.mesh_cache.get_or_load(&full) {
+                Ok(m) => {
+                    self.imported_meshes_snapshot.insert(obj_name.clone(), m.clone());
+                }
+                Err(e) => errs.push(format!("Malla '{obj_name}': {e}")),
+            }
+        }
+
+        // 2. Texturas PBR (hasta 15 capas de albedo + 15 de normal map)
+        self.tex_slots.clear();
+        if let Some(gpu) = &self.gpu {
+            for (mat_name, bind) in &doc.studio.material_textures {
+                let mut a_layer = 0u32;
+                let mut n_layer = 0u32;
+                if let Some(ap) = bind.albedo_path.as_deref().filter(|s| !s.is_empty()) {
+                    if let Some(&existing) = self.uploaded_albedo_paths.get(ap) {
+                        a_layer = existing;
+                    } else if self.uploaded_albedo_paths.len() < 15 {
+                        let full = resolve(ap);
+                        match load_image(&full) {
+                            Ok(img) => {
+                                let r = resize_rgba(&img, 512, 512);
+                                let slot = (self.uploaded_albedo_paths.len() + 1) as u32;
+                                gpu.upload_pbr_layer(slot, false, &r.rgba);
+                                self.uploaded_albedo_paths.insert(ap.to_string(), slot);
+                                a_layer = slot;
+                            }
+                            Err(e) => errs.push(format!("Albedo '{mat_name}': {e}")),
+                        }
+                    }
+                }
+                if let Some(np) = bind.normal_path.as_deref().filter(|s| !s.is_empty()) {
+                    if let Some(&existing) = self.uploaded_normal_paths.get(np) {
+                        n_layer = existing;
+                    } else if self.uploaded_normal_paths.len() < 15 {
+                        let full = resolve(np);
+                        match load_image(&full) {
+                            Ok(img) => {
+                                let r = resize_rgba(&img, 512, 512);
+                                let slot = (self.uploaded_normal_paths.len() + 1) as u32;
+                                gpu.upload_pbr_layer(slot, true, &r.rgba);
+                                self.uploaded_normal_paths.insert(np.to_string(), slot);
+                                n_layer = slot;
+                            }
+                            Err(e) => errs.push(format!("Normal '{mat_name}': {e}")),
+                        }
+                    }
+                }
+                if a_layer > 0 || n_layer > 0 {
+                    self.tex_slots.insert(mat_name.clone(), (a_layer, n_layer, bind.uv_scale));
+                    self.normal_strength = bind.normal_strength;
+                    self.tex_blend = bind.tex_blend;
+                }
+            }
+
+            // 3. Cielo HDRI
+            if let Some(hp) = doc.studio.hdri_sky_path.as_deref().filter(|s| !s.is_empty()) {
+                if self.uploaded_hdri_path.as_deref() != Some(hp) {
+                    let full = resolve(hp);
+                    match load_image(&full) {
+                        Ok(img) => {
+                            let r = resize_rgba(&img, 1024, 512);
+                            gpu.upload_hdri_sky(&r.rgba);
+                            self.uploaded_hdri_path = Some(hp.to_string());
+                            self.hdri_enabled = true;
+                        }
+                        Err(e) => errs.push(format!("HDRI: {e}")),
+                    }
+                } else {
+                    self.hdri_enabled = true;
+                }
+                self.hdri_exposure = doc.studio.hdri_exposure;
+            } else {
+                self.hdri_enabled = false;
+                self.uploaded_hdri_path = None;
+            }
+        }
+        self.mesh_dirty = true;
+        errs
     }
 
     pub fn msaa_samples(&self) -> u32 {
@@ -377,6 +610,28 @@ impl ViewportState {
     }
 
     /// Renderiza y captura un fotograma GPU desde un ángulo orbital específico (para secuencia 360°).
+    pub fn capture_at_camera(
+        &mut self,
+        doc: &SceneDocument,
+        hidden: &HashSet<String>,
+        target: Vec3,
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        let (pt, py, pp, pd) = (self.camera.target, self.camera.yaw, self.camera.pitch, self.camera.distance);
+        self.camera.target = target;
+        self.camera.yaw = yaw;
+        self.camera.pitch = pitch;
+        self.camera.distance = distance;
+        let res = self.capture_at_yaw(doc, hidden, yaw);
+        self.camera.target = pt;
+        self.camera.yaw = py;
+        self.camera.pitch = pp;
+        self.camera.distance = pd;
+        res
+    }
+
     pub fn capture_at_yaw(
         &mut self,
         doc: &SceneDocument,
@@ -413,6 +668,10 @@ impl ViewportState {
                     procedural_tex: self.procedural_tex,
                     compare_mode: self.compare_mode,
                     split_x_ndc: self.split_x_norm * 2.0 - 1.0,
+                    hdri_enabled: self.hdri_enabled,
+                    hdri_exposure: self.hdri_exposure,
+                    normal_strength: self.normal_strength,
+                    tex_blend: self.tex_blend,
                 },
             );
             gpu.capture_rgba()
@@ -429,6 +688,7 @@ pub struct ViewportOutcome {
     pub drag_started: bool,
     pub objects_transformed: Vec<(usize, [f64; 3], [f64; 3], [f64; 3])>,
     pub marker_transformed: Option<(PickTarget, [f64; 3])>,
+    pub hud_action: Option<HudOverlayAction>,
 }
 
 fn object_transform(obj: &crate::scene::SceneObject) -> GizmoTransform {
@@ -529,13 +789,21 @@ impl ViewportState {
         if self.show_water || self.show_clouds || self.weather.kind != WeatherKind::Clear {
             ui.ctx().request_repaint();
         }
+        if !doc.studio.particle_emitters.is_empty() && doc.studio.particle_emitters.iter().any(|e| e.enabled) {
+            self.particle_runtime.step(&doc.studio.particle_emitters, dt);
+            self.mesh_dirty = true;
+            ui.ctx().request_repaint();
+        } else if self.particle_runtime.active_count() > 0 {
+            self.particle_runtime.clear();
+            self.mesh_dirty = true;
+        }
         if self.camera.tick(dt) {
             ui.ctx().request_repaint();
         }
-        if self.playtest.active {
+        if self.playtest.active && self.game_screen == GameScreenState::Playing {
             let right_down = ui.input(|i| i.pointer.secondary_down());
-            let (mut fwd, mut right_m, mut jump, mut dash, mut slam, mut restart, mut toggle_fp) =
-                (0.0, 0.0, false, false, false, false, false);
+            let (mut fwd, mut right_m, mut jump, mut jump_held, mut dash, mut slam, mut restart, mut toggle_fp, mut toggle_slow, mut warp_cp, mut grapple_req, mut attack_p, mut interact_p) =
+                (0.0, 0.0, false, false, false, false, false, false, false, false, false, false, false);
             if !right_down {
                 ui.input(|i| {
                     if i.key_down(egui::Key::W) || i.key_down(egui::Key::ArrowUp) { fwd += 1.0; }
@@ -543,8 +811,14 @@ impl ViewportState {
                     if i.key_down(egui::Key::D) || i.key_down(egui::Key::ArrowRight) { right_m += 1.0; }
                     if i.key_down(egui::Key::A) || i.key_down(egui::Key::ArrowLeft) { right_m -= 1.0; }
                     if i.key_pressed(egui::Key::Space) { jump = true; }
+                    if i.key_down(egui::Key::Space) { jump_held = true; }
                     if i.key_pressed(egui::Key::R) { restart = true; }
                     if i.key_pressed(egui::Key::V) { toggle_fp = true; }
+                    if i.key_pressed(egui::Key::Q) { toggle_slow = true; }
+                    if i.key_pressed(egui::Key::Tab) { warp_cp = true; }
+                    if i.key_pressed(egui::Key::G) { grapple_req = true; }
+                    if i.key_pressed(egui::Key::J) { attack_p = true; }
+                    if i.key_pressed(egui::Key::E) { interact_p = true; }
                     if i.key_pressed(egui::Key::C) || i.modifiers.ctrl { slam = true; }
                     if i.modifiers.shift { dash = true; }
                 });
@@ -552,9 +826,27 @@ impl ViewportState {
             if toggle_fp {
                 self.playtest.first_person = !self.playtest.first_person;
             }
+            if toggle_slow {
+                self.playtest.slow_mo = !self.playtest.slow_mo;
+            }
+            if warp_cp {
+                self.playtest.warp_next_checkpoint(doc);
+            }
             if restart {
                 self.playtest.restart(doc);
             } else {
+                let grapple_target = if grapple_req {
+                    self.hover_world.or_else(|| {
+                        let ro = self.camera.eye();
+                        let rd = self.camera.forward();
+                        raycast_surface(doc, ro, rd, hidden, &HashSet::new()).map(|(p, _)| p)
+                    })
+                } else {
+                    None
+                };
+                let prev_coins = self.playtest.collected_coins.len();
+                let prev_won = self.playtest.reached_goal;
+                let prev_grounded = self.playtest.grounded;
                 let cam_fwd = self.camera.forward();
                 let cam_fwd_xz = Vec3::new(cam_fwd.x, 0.0, cam_fwd.z).normalize_or_zero();
                 let cam_right_xz = cam_fwd_xz.cross(Vec3::Y).normalize_or_zero();
@@ -565,13 +857,32 @@ impl ViewportState {
                         move_fwd: fwd,
                         move_right: right_m,
                         jump_pressed: jump,
+                        jump_held,
                         dash_pressed: dash,
                         slam_pressed: slam,
+                        grapple_target,
+                        attack_pressed: attack_p,
+                        interact_pressed: interact_p,
                         cam_forward_xz: cam_fwd_xz,
                         cam_right_xz,
                     },
                     dt,
                 );
+                if jump && prev_grounded {
+                    self.audio_events.push(PlaytestAudioEvent::Jump);
+                }
+                if self.playtest.collected_coins.len() > prev_coins {
+                    self.audio_events.push(PlaytestAudioEvent::Coin);
+                }
+                if self.playtest.reached_goal && !prev_won {
+                    self.audio_events.push(PlaytestAudioEvent::Goal);
+                    if self.standalone_mode || doc.studio.hud.show_main_menu_in_game {
+                        self.game_screen = GameScreenState::Victory;
+                    }
+                }
+                if self.playtest.defeated {
+                    self.game_screen = GameScreenState::Defeat;
+                }
             }
             let follow_k = (1.0 - (-8.0 * dt).exp()).clamp(0.05, 0.45);
             if self.playtest.first_person {
@@ -663,6 +974,47 @@ impl ViewportState {
                         } else {
                             None
                         },
+                        voxel_preview: if self.voxel.active && !self.playtest.active {
+                            self.voxel.hover_cell.map(|(c, sz)| (c, sz, self.voxel.brush == VoxelBrush::Erase))
+                        } else {
+                            None
+                        },
+                        studio_lights: &self.light_studio.lights,
+                        player_gliding: self.playtest.active && self.playtest.gliding,
+                        symmetry_mode: self.symmetry,
+                        grapple_line: if self.playtest.active {
+                            self.playtest.grapple_anchor.map(|a| (self.playtest.pos, a))
+                        } else {
+                            None
+                        },
+                        playtest_particles: if self.playtest.active {
+                            &self.playtest.particles
+                        } else {
+                            &[]
+                        },
+                        imported_meshes: Some(&self.imported_meshes_snapshot),
+                        tex_slots: Some(&self.tex_slots),
+                        audio_emitters: &doc.studio.audio_emitters,
+                        show_audio_gizmos: self.show_audio_gizmos && !self.playtest.active,
+                        mesh_edit: self.mesh_edit.active.then_some(&self.mesh_edit),
+                        particle_runtime: (self.particle_runtime.active_count() > 0)
+                            .then_some((&self.particle_runtime, self.camera.eye())),
+                        terrain_reticle: if self.terrain_sculpt_active && !self.playtest.active {
+                            self.terrain_hover_hit.map(|h| (h, self.terrain_brush_radius))
+                        } else {
+                            None
+                        },
+                        show_navmesh: self.show_navmesh,
+                        nav_grid: if self.playtest.active {
+                            Some(&self.playtest.nav_grid)
+                        } else {
+                            self.editor_nav_grid.as_ref()
+                        },
+                        live_enemies: &self.playtest.enemies,
+                        opened_doors: self.playtest.active.then_some(&self.playtest.opened_doors),
+                        pressed_switches: self.playtest.active.then_some(&self.playtest.pressed_switches),
+                        collected_items: self.playtest.active.then_some(&self.playtest.collected_items),
+                        playtest_active: self.playtest.active,
                     },
                 );
                 self.mesh_dirty = false;
@@ -689,6 +1041,7 @@ impl ViewportState {
         let available = ui.available_size();
         let size = egui::vec2(available.x.max(200.0), available.y.max(160.0));
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        self.last_rect = Some(rect);
         let painter = ui.painter_at(rect);
 
         let aspect = rect.width() / rect.height().max(1.0);
@@ -697,17 +1050,36 @@ impl ViewportState {
         let proj_gl = self.camera.proj_matrix_gl(aspect);
         let vp_wgpu = proj_wgpu * view;
 
+        let mut pip_tex_opt: Option<(egui::TextureId, Vec3, Vec3)> = None;
         if let Some(gpu) = &mut self.gpu {
             let ppp = ui.ctx().pixels_per_point();
             let pw = (rect.width() * ppp).round().max(64.0) as u32;
             let ph = (rect.height() * ppp).round().max(64.0) as u32;
             gpu.ensure_size(pw, ph);
-            let lights = if self.show_point_lights {
-                collect_scene_point_lights(doc, hidden, Some(self.clock_sec))
+            let mut lights = if self.show_point_lights {
+                self.light_studio.to_point_lights(self.clock_sec)
             } else {
                 Vec::new()
             };
+            if self.show_point_lights && lights.len() < 8 {
+                for l in collect_scene_point_lights(doc, hidden, Some(self.clock_sec)) {
+                    if lights.len() >= 8 {
+                        break;
+                    }
+                    lights.push(l);
+                }
+            }
             self.last_point_lights = lights.len();
+            let fx = RenderFx {
+                post: self.post_fx,
+                procedural_tex: self.procedural_tex,
+                compare_mode: self.compare_mode,
+                split_x_ndc: self.split_x_norm * 2.0 - 1.0,
+                hdri_enabled: self.hdri_enabled,
+                hdri_exposure: self.hdri_exposure,
+                normal_strength: self.normal_strength,
+                tex_blend: self.tex_blend,
+            };
             let tex_id = gpu.render(
                 vp_wgpu,
                 self.camera.eye(),
@@ -722,12 +1094,7 @@ impl ViewportState {
                 self.show_water,
                 self.water_level,
                 &lights,
-                RenderFx {
-                    post: self.post_fx,
-                    procedural_tex: self.procedural_tex,
-                    compare_mode: self.compare_mode,
-                    split_x_ndc: self.split_x_norm * 2.0 - 1.0,
-                },
+                fx,
             );
             painter.image(
                 tex_id,
@@ -735,6 +1102,50 @@ impl ViewportState {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
+            if self.show_pip {
+                let (pip_eye, pip_tgt) = match self.pip_source {
+                    PipSource::TopDown => {
+                        let c = self.cached_mesh.scene_center;
+                        let h = (self.cached_mesh.scene_radius * 1.9).max(18.0);
+                        (c + Vec3::new(0.0, h, 0.5), c)
+                    }
+                    PipSource::FromSpawn => {
+                        let sp = Vec3::new(doc.gameplay.spawn[0] as f32, doc.gameplay.spawn[1] as f32 + 2.6, doc.gameplay.spawn[2] as f32);
+                        let gp = Vec3::new(doc.gameplay.goal[0] as f32, doc.gameplay.goal[1] as f32 + 1.5, doc.gameplay.goal[2] as f32);
+                        (sp, gp)
+                    }
+                    PipSource::FromGoal => {
+                        let gp = Vec3::new(doc.gameplay.goal[0] as f32, doc.gameplay.goal[1] as f32 + 3.2, doc.gameplay.goal[2] as f32);
+                        let sp = Vec3::new(doc.gameplay.spawn[0] as f32, doc.gameplay.spawn[1] as f32 + 1.5, doc.gameplay.spawn[2] as f32);
+                        (gp, sp)
+                    }
+                    PipSource::TimelineCam => {
+                        if let Some((e, t)) = self.timeline_camera_samples.first().copied() {
+                            (e, t)
+                        } else {
+                            let c = self.cached_mesh.scene_center;
+                            (c + Vec3::new(16.0, 10.0, 16.0), c)
+                        }
+                    }
+                };
+                let pip_view = Mat4::look_at_rh(pip_eye, pip_tgt, Vec3::Y);
+                let pip_proj = Mat4::perspective_rh(1.0, 16.0 / 9.0, 0.2, 320.0);
+                let pip_tid = gpu.render_pip(
+                    pip_proj * pip_view,
+                    pip_eye,
+                    self.cached_mesh.scene_center,
+                    self.cached_mesh.scene_radius,
+                    &doc.environment,
+                    self.shading_mode,
+                    self.clock_sec,
+                    self.show_clouds,
+                    self.show_water,
+                    self.water_level,
+                    &lights,
+                    fx,
+                );
+                pip_tex_opt = Some((pip_tid, pip_eye, pip_tgt));
+            }
         } else {
             painter.rect_filled(rect, 4.0, theme::BG_DEEP);
             painter.text(
@@ -768,6 +1179,8 @@ impl ViewportState {
             && !self.spline.active
             && self.sculpt.tool == SculptTool::None
             && self.brush.mode == BrushMode::None
+            && !self.terrain_sculpt_active
+            && !self.mesh_edit.active
         {
             let view_d = DMat4::from_cols_array(&view.to_cols_array().map(|v| v as f64));
             let proj_d = DMat4::from_cols_array(&proj_gl.to_cols_array().map(|v| v as f64));
@@ -1259,18 +1672,83 @@ impl ViewportState {
             if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
                 let (ro, rd) = self.camera.ray_from_screen(rect, pos);
                 let prev_h = self.hover_world;
-                self.hover_world = raycast_surface(doc, ro, rd, hidden, &HashSet::new()).map(|(p, _)| p);
+                let prev_v = self.voxel.hover_cell;
+                if let Some((hp, hn)) = raycast_surface(doc, ro, rd, hidden, &HashSet::new()) {
+                    self.hover_world = Some(hp);
+                    self.hover_normal = Some(hn);
+                    if self.voxel.active {
+                        let base = snap_voxel_placement(hp, hn, self.voxel.size);
+                        let (off, sz) = preview_box_dims(self.voxel.brush, self.voxel.size);
+                        self.voxel.hover_cell = Some((base + off, sz));
+                    } else {
+                        self.voxel.hover_cell = None;
+                    }
+                } else {
+                    self.hover_world = None;
+                    self.hover_normal = None;
+                    self.voxel.hover_cell = None;
+                }
                 if (self.sculpt.tool != SculptTool::None || self.brush.mode == BrushMode::Scatter || self.spline.active)
                     && prev_h != self.hover_world
+                    || (self.voxel.active && prev_v != self.voxel.hover_cell)
                 {
                     self.mesh_dirty = true;
                 }
             }
         } else {
             self.hover_world = None;
+            self.hover_normal = None;
+            if self.voxel.hover_cell.take().is_some() {
+                self.mesh_dirty = true;
+            }
         }
 
-        if self.sculpt.tool != SculptTool::None && !ori_consumed && !minimap_consumed {
+        if self.terrain_sculpt_active && !self.playtest.active && !ori_consumed && !minimap_consumed {
+            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                if rect.contains(pos) {
+                    let (ro, rd) = self.camera.ray_from_screen(rect, pos);
+                    let next_hit = doc
+                        .studio
+                        .heightmap
+                        .as_ref()
+                        .and_then(|hm| hm.raycast_heightmap(ro, rd));
+                    if next_hit != self.terrain_hover_hit {
+                        self.terrain_hover_hit = next_hit;
+                        self.mesh_dirty = true;
+                    }
+                    if let Some(hit) = next_hit {
+                        if (ui.input(|i| i.pointer.primary_down()) || response.clicked_by(egui::PointerButton::Primary))
+                            && response.hovered()
+                        {
+                            action = Some(ViewportAction::TerrainSculptAt(hit));
+                        }
+                    }
+                }
+            }
+        } else if self.mesh_edit.active && !self.playtest.active && !ori_consumed && !minimap_consumed {
+            if response.clicked_by(egui::PointerButton::Primary) && response.hovered() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let (ro, rd) = self.camera.ray_from_screen(rect, pos);
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    action = Some(ViewportAction::MeshEditPick(ro, rd, shift));
+                }
+            }
+        } else if self.voxel.active && !self.playtest.active && !ori_consumed && !minimap_consumed {
+            if response.clicked_by(egui::PointerButton::Primary) && response.hovered() {
+                let ctrl_down = ui.input(|i| i.modifiers.ctrl);
+                if self.voxel.brush == VoxelBrush::Erase || ctrl_down {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let (ro, rd) = self.camera.ray_from_screen(rect, pos);
+                        if let Some(PickTarget::Object(idx)) = pick_scene(doc, ro, rd, hidden, locked, false) {
+                            action = Some(ViewportAction::VoxelErase(idx));
+                        }
+                    }
+                } else if let (Some(hit), Some(n)) = (self.hover_world, self.hover_normal) {
+                    let cell = snap_voxel_placement(hit, n, self.voxel.size);
+                    action = Some(ViewportAction::VoxelPlace(cell));
+                }
+            }
+        } else if self.sculpt.tool != SculptTool::None && !ori_consumed && !minimap_consumed {
             if ui.input(|i| i.pointer.primary_released()) {
                 self.sculpt.reset_stroke();
             }
@@ -1473,13 +1951,39 @@ impl ViewportState {
                         self.mesh_dirty = true;
                     }
 
+                    if theme::pill_toggle(
+                        ui,
+                        "Bloques",
+                        self.voxel.active,
+                        "Constructor Voxel 3D — clic para construir bloques pegados a caras (B)",
+                    )
+                    .clicked()
+                    {
+                        self.voxel.active = !self.voxel.active;
+                        if self.voxel.active {
+                            self.sculpt.tool = SculptTool::None;
+                            self.brush.mode = BrushMode::None;
+                            self.spline.active = false;
+                        }
+                        self.mesh_dirty = true;
+                    }
+
                     theme::segmented_frame(ui, |ui| {
                         for (mode, lbl) in [
                             (ShadingMode::Pbr, "PBR"),
                             (ShadingMode::Toon, "Toon"),
                             (ShadingMode::Clay, "Arcilla"),
                             (ShadingMode::XRay, "Holo"),
-                            (ShadingMode::Albedo, "Albedo"),
+                            (ShadingMode::TechCad, "CAD"),
+                            (ShadingMode::HeatMap, "Calor"),
+                            (ShadingMode::Blueprint, "Plano"),
+                            (ShadingMode::MatcapGold, "Cromo"),
+                            (ShadingMode::Synthwave, "Synth"),
+                            (ShadingMode::NightVision, "NVG"),
+                            (ShadingMode::PixelArt, "Pixel"),
+                            (ShadingMode::Comic, "Cómic"),
+                            (ShadingMode::Thermal, "Term"),
+                            (ShadingMode::Albedo, "Alb"),
                             (ShadingMode::Normals, "Norm"),
                             (ShadingMode::Slope, "Pend"),
                             (ShadingMode::Surface, "Fís"),
@@ -1507,6 +2011,15 @@ impl ViewportState {
                         Some(ShadingMode::Toon) => "Split: Toon",
                         Some(ShadingMode::Clay) => "Split: Arcilla",
                         Some(ShadingMode::XRay) => "Split: Holo",
+                        Some(ShadingMode::TechCad) => "Split: CAD",
+                        Some(ShadingMode::HeatMap) => "Split: Calor",
+                        Some(ShadingMode::Blueprint) => "Split: Plano",
+                        Some(ShadingMode::MatcapGold) => "Split: Cromo",
+                        Some(ShadingMode::Synthwave) => "Split: Synth",
+                        Some(ShadingMode::NightVision) => "Split: NVG",
+                        Some(ShadingMode::PixelArt) => "Split: Pixel",
+                        Some(ShadingMode::Comic) => "Split: Cómic",
+                        Some(ShadingMode::Thermal) => "Split: Term",
                         Some(ShadingMode::Slope) => "Split: Pend",
                         Some(ShadingMode::Surface) => "Split: Fís",
                         Some(_) => "Split: On",
@@ -1519,6 +2032,15 @@ impl ViewportState {
                             (ShadingMode::Toon, "Toon / Cel"),
                             (ShadingMode::Clay, "Arcilla Studio"),
                             (ShadingMode::XRay, "Holograma / Rayos-X"),
+                            (ShadingMode::TechCad, "CAD Técnico"),
+                            (ShadingMode::HeatMap, "Mapa de Calor / Altura"),
+                            (ShadingMode::Blueprint, "Plano Azul 3D"),
+                            (ShadingMode::MatcapGold, "Cromo / Oro Studio"),
+                            (ShadingMode::Synthwave, "Synthwave 80s"),
+                            (ShadingMode::NightVision, "Visión Nocturna (NVG)"),
+                            (ShadingMode::PixelArt, "Pixel Art (Bayer 4×4)"),
+                            (ShadingMode::Comic, "Cómic (Semitonos)"),
+                            (ShadingMode::Thermal, "Térmico (FLIR)"),
                             (ShadingMode::Slope, "Pendiente"),
                             (ShadingMode::Surface, "Superficie física"),
                         ] {
@@ -1568,6 +2090,27 @@ impl ViewportState {
                         self.show_minimap = !self.show_minimap;
                     }
 
+                    if theme::pill_toggle(
+                        ui,
+                        "PiP",
+                        self.show_pip,
+                        "Monitor secundario GPU en tiempo real (Picture-in-Picture)",
+                    )
+                    .clicked()
+                    {
+                        self.show_pip = !self.show_pip;
+                    }
+
+                    let prev_sym = self.symmetry;
+                    ui.menu_button(format!("Sim: {}", self.symmetry.label()), |ui| {
+                        for &sm in SymmetryMode::ALL {
+                            ui.selectable_value(&mut self.symmetry, sm, format!("Simetría {}", sm.label()));
+                        }
+                    });
+                    if prev_sym != self.symmetry {
+                        self.mesh_dirty = true;
+                    }
+
                     let prev_w = self.wireframe_overlay;
                     let prev_g = self.show_grid;
                     let prev_c = self.show_colliders;
@@ -1595,6 +2138,8 @@ impl ViewportState {
                         ui.checkbox(&mut self.show_perf_overlay, "Perfilador FPS en vista");
                         ui.checkbox(&mut self.show_world_labels, "Etiquetas 3D flotantes");
                         ui.checkbox(&mut self.show_camera_rail, "Riel de cámara 3D");
+                        ui.checkbox(&mut self.show_letterbox, "Bandas cine (2.39:1)");
+                        ui.checkbox(&mut self.show_rule_of_thirds, "Regla de los tercios");
                         ui.add(egui::Slider::new(&mut self.procedural_tex, 0.0..=1.0).text("Detalle GPU"));
                         if !self.playtest.trail.is_empty() && ui.small_button("Limpiar estela playtest").clicked() {
                             self.playtest.clear_trail();
@@ -1644,6 +2189,25 @@ impl ViewportState {
                 });
             });
 
+        // Guías de director: Bandas Letterbox 2.39:1 y Regla de los tercios
+        if self.show_letterbox {
+            let target_h = rect.width() / 2.39;
+            if rect.height() > target_h {
+                let bar_h = (rect.height() - target_h) * 0.5;
+                painter.rect_filled(Rect::from_min_max(rect.left_top(), Pos2::new(rect.right(), rect.top() + bar_h)), 0.0, Color32::BLACK);
+                painter.rect_filled(Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - bar_h), rect.right_bottom()), 0.0, Color32::BLACK);
+            }
+        }
+        if self.show_rule_of_thirds {
+            let c_grid = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(245, 210, 120, 95));
+            for f in [1.0_f32 / 3.0, 2.0 / 3.0] {
+                let x = rect.left() + rect.width() * f;
+                let y = rect.top() + rect.height() * f;
+                painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], c_grid);
+                painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], c_grid);
+            }
+        }
+
         // Control interactivo de la cortina divisoria Split-Screen en GPU
         if let Some(cmp_mode) = self.compare_mode {
             let sx = rect.left() + self.split_x_norm * rect.width();
@@ -1669,6 +2233,15 @@ impl ViewportState {
                 ShadingMode::Toon => "Toon",
                 ShadingMode::Clay => "Arcilla",
                 ShadingMode::XRay => "Holograma",
+                ShadingMode::TechCad => "CAD",
+                ShadingMode::HeatMap => "Calor",
+                ShadingMode::Blueprint => "Plano",
+                ShadingMode::MatcapGold => "Cromo",
+                ShadingMode::Synthwave => "Synth",
+                ShadingMode::NightVision => "NVG",
+                ShadingMode::PixelArt => "Pixel",
+                ShadingMode::Comic => "Cómic",
+                ShadingMode::Thermal => "Term",
                 ShadingMode::Slope => "Pendiente",
                 ShadingMode::Surface => "Física",
                 _ => "Comp",
@@ -1784,6 +2357,42 @@ impl ViewportState {
                 });
         }
 
+        // Monitor secundario Picture-in-Picture GPU (esquina inferior izquierda sobre el HUD)
+        if let Some((pip_tid, pip_eye, pip_tgt)) = pip_tex_opt {
+            let pip_w = 248.0;
+            let pip_h = 140.0;
+            let top_y = rect.bottom() - pip_h - 60.0;
+            let pip_box = Rect::from_min_size(Pos2::new(rect.left() + 10.0, top_y.max(rect.top() + 58.0)), egui::vec2(pip_w, pip_h + 24.0));
+            let mut pip_ui = ui.new_child(egui::UiBuilder::new().max_rect(pip_box));
+            egui::Frame::NONE
+                .fill(Color32::from_rgba_unmultiplied(15, 16, 20, 238))
+                .corner_radius(4.0)
+                .stroke(Stroke::new(1.2_f32, theme::ACCENT_BORDER))
+                .inner_margin(egui::Margin::same(3))
+                .show(&mut pip_ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        for &ps in PipSource::ALL {
+                            ui.selectable_value(&mut self.pip_source, ps, ps.label());
+                        }
+                        if ui.small_button("Ir").on_hover_text("Adoptar esta cámara en el viewport principal").clicked() {
+                            let d = pip_tgt - pip_eye;
+                            let dist = d.length().max(2.0);
+                            let yaw = (-d.x).atan2(-d.z);
+                            let pitch = ((-d.y) / dist).asin().clamp(-1.45, 1.45);
+                            self.camera.smooth_to(pip_tgt, yaw, pitch, dist);
+                        }
+                    });
+                    let img_rect = ui.allocate_exact_size(egui::vec2(pip_w - 6.0, pip_h - 6.0), Sense::hover()).0;
+                    ui.painter().image(
+                        pip_tid,
+                        img_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                });
+        }
+
         // Perfilador FPS Sparkline flotante opcional
         if self.show_perf_overlay && self.frame_times_ms.len() >= 2 {
             let ov_rect = Rect::from_min_size(
@@ -1830,9 +2439,20 @@ impl ViewportState {
         // HUD inferior flotante
         let fps = 1.0 / self.smooth_dt.max(0.001);
         let mode_hint = if self.playtest.active {
+            let tags = format!(
+                "{}{}{}",
+                if self.playtest.first_person { "1P" } else { "3P" },
+                if self.playtest.gliding { "·PLANEO" } else { "" },
+                if self.playtest.slow_mo { "·SLOW" } else { "" },
+            );
             format!(
-                "PLAYTEST v3 ({}): WASD mover · Espacio ×2/Wall · Shift dash · C slam · V vista · R reiniciar · F5 salir",
-                if self.playtest.first_person { "1P" } else { "3P" }
+                "PLAYTEST v4 ({tags}): WASD · Espacio ×2/Planear · Shift dash · C slam · Q slow · Tab warp · V vista · R"
+            )
+        } else if self.voxel.active {
+            format!(
+                "VOXEL ({} · {:.1}m): clic construir · Ctrl+clic borrar · B o Esc salir",
+                self.voxel.brush.label(),
+                self.voxel.size
             )
         } else if self.sculpt.tool != SculptTool::None {
             format!(
@@ -1887,11 +2507,27 @@ impl ViewportState {
             StrokeKind::Inside,
         );
 
+        let hud_action = if self.playtest.active || self.standalone_mode {
+            render_game_hud_overlay(
+                ui,
+                rect,
+                &doc.studio.hud,
+                self.game_screen,
+                doc,
+                &self.playtest,
+                self.standalone_mode,
+                self.has_next_level,
+            )
+        } else {
+            None
+        };
+
         ViewportOutcome {
             action,
             drag_started,
             objects_transformed,
             marker_transformed,
+            hud_action,
         }
     }
 }

@@ -1,10 +1,19 @@
 //! Construcción de mallas sólidas en CPU (8 primitivas), entidades de juego,
 //! líneas auxiliares, *ray-triangle picking* y *raycast* contra superficie.
 
+use crate::ai_nav::{compute_skeleton_pose, EnemyAiState, LiveEnemy, NavGrid};
+use crate::game_entities::ExtendedEntityKind;
+use crate::lights_studio::StudioLight;
+use crate::mesh_edit::MeshEditState;
+use crate::mesh_import::ImportedMesh;
+use crate::particles_studio::ParticleRuntime;
+use crate::playtest::ActionParticle;
+use crate::symmetry::{append_symmetry_guides, SymmetryMode};
 use crate::scene::{surface_color, SceneDocument, SceneObject};
+use crate::studio_ext::AudioEmitter;
 use bytemuck::{Pod, Zeroable};
 use glam::{EulerRot, Mat4, Quat, Vec3};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -14,6 +23,8 @@ pub struct GpuVertex {
     pub color: [f32; 4],
     /// x = metallic, y = roughness, z = selected (0|1), w = collider flag (0|1)
     pub params: [f32; 4],
+    /// xy = UV, z = albedo_layer (0 = sin textura), w = normal_layer (0 = sin normal map)
+    pub uv_tex: [f32; 4],
 }
 
 #[repr(C)]
@@ -68,6 +79,18 @@ pub fn object_model_matrix(obj: &SceneObject) -> Mat4 {
     Mat4::from_rotation_translation(object_rotation(obj.rotation), pos)
 }
 
+#[inline]
+fn triplanar_uv(p: Vec3, n: Vec3) -> [f32; 2] {
+    let an = n.abs();
+    if an.x >= an.y && an.x >= an.z {
+        [p.z * 0.5, p.y * 0.5]
+    } else if an.z >= an.y {
+        [p.x * 0.5, p.y * 0.5]
+    } else {
+        [p.x * 0.5, p.z * 0.5]
+    }
+}
+
 fn push_tri(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
@@ -80,11 +103,13 @@ fn push_tri(
 ) {
     let base = verts.len() as u32;
     for p in [p0, p1, p2] {
+        let uv = triplanar_uv(p, normal);
         verts.push(GpuVertex {
             pos: p.to_array(),
             normal: normal.to_array(),
             color,
             params,
+            uv_tex: [uv[0], uv[1], 0.0, 0.0],
         });
     }
     indices.push(base);
@@ -296,6 +321,12 @@ fn append_torus(
                 normal: n.to_array(),
                 color,
                 params,
+                uv_tex: [
+                    (iseg as f32) / (segments as f32),
+                    (ir as f32) / (rings as f32),
+                    0.0,
+                    0.0,
+                ],
             });
         }
     }
@@ -342,11 +373,13 @@ fn append_cylinder(
         let n1 = xform.transform_vector3(d1).normalize_or_zero();
         let base = verts.len() as u32;
         for (p, n) in [(b0, n0), (t0, n0), (t1, n1), (b1, n1)] {
+            let uv = triplanar_uv(p, n);
             verts.push(GpuVertex {
                 pos: p.to_array(),
                 normal: n.to_array(),
                 color,
                 params,
+                uv_tex: [uv[0], uv[1], 0.0, 0.0],
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -401,11 +434,13 @@ fn append_sphere(
         let world = xform.transform_point3(local);
         let local_n = (u * inv_radii).normalize_or_zero();
         let n = xform.transform_vector3(local_n).normalize_or_zero();
+        let uv = triplanar_uv(world, n);
         verts.push(GpuVertex {
             pos: world.to_array(),
             normal: n.to_array(),
             color,
             params,
+            uv_tex: [uv[0], uv[1], 0.0, 0.0],
         });
     };
 
@@ -495,6 +530,45 @@ fn append_object_geometry_at(
     }
 }
 
+fn append_imported_mesh(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    mesh: &ImportedMesh,
+    size: Vec3,
+    xform: Mat4,
+    color: [f32; 4],
+    params: [f32; 4],
+    tex_layers: (u32, u32, [f32; 2]),
+    flip_uv_v: bool,
+) {
+    let base = verts.len() as u32;
+    let scaled_xform = xform * Mat4::from_scale(size);
+    let nmat = scaled_xform.inverse().transpose();
+    let (albedo_l, normal_l, uv_scale) = tex_layers;
+    for i in 0..mesh.positions.len() {
+        let p = scaled_xform.transform_point3(Vec3::from_array(mesh.positions[i]));
+        let rn = mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+        let n = nmat.transform_vector3(Vec3::from_array(rn)).normalize_or_zero();
+        let raw_uv = mesh.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+        let v = if flip_uv_v { 1.0 - raw_uv[1] } else { raw_uv[1] };
+        verts.push(GpuVertex {
+            pos: p.to_array(),
+            normal: n.to_array(),
+            color,
+            params,
+            uv_tex: [
+                raw_uv[0] * uv_scale[0],
+                v * uv_scale[1],
+                albedo_l as f32,
+                normal_l as f32,
+            ],
+        });
+    }
+    for &idx in &mesh.indices {
+        indices.push(base + idx);
+    }
+}
+
 pub struct BuildOptions<'a> {
     pub show_grid: bool,
     pub show_colliders: bool,
@@ -512,6 +586,28 @@ pub struct BuildOptions<'a> {
     pub brush_reticle: Option<(Vec3, f32, [f32; 4])>,
     pub camera_rail: Option<&'a [(Vec3, Vec3)]>,
     pub ghost_pos: Option<Vec3>,
+    pub voxel_preview: Option<(Vec3, Vec3, bool)>,
+    pub studio_lights: &'a [StudioLight],
+    pub player_gliding: bool,
+    pub symmetry_mode: SymmetryMode,
+    pub grapple_line: Option<(Vec3, Vec3)>,
+    pub playtest_particles: &'a [ActionParticle],
+    /// Mapa `nombre_objeto -> ImportedMesh` precargado desde `MeshAssetCache`.
+    pub imported_meshes: Option<&'a HashMap<String, ImportedMesh>>,
+    /// Mapa `nombre_material -> (albedo_layer, normal_layer, uv_scale)`.
+    pub tex_slots: Option<&'a HashMap<String, (u32, u32, [f32; 2])>>,
+    pub audio_emitters: &'a [AudioEmitter],
+    pub show_audio_gizmos: bool,
+    pub mesh_edit: Option<&'a MeshEditState>,
+    pub particle_runtime: Option<(&'a ParticleRuntime, Vec3)>,
+    pub terrain_reticle: Option<(Vec3, f32)>,
+    pub show_navmesh: bool,
+    pub nav_grid: Option<&'a NavGrid>,
+    pub live_enemies: &'a [LiveEnemy],
+    pub opened_doors: Option<&'a HashSet<String>>,
+    pub pressed_switches: Option<&'a HashSet<String>>,
+    pub collected_items: Option<&'a HashSet<usize>>,
+    pub playtest_active: bool,
 }
 
 pub fn build_scene_mesh(
@@ -571,8 +667,56 @@ pub fn build_scene_mesh(
             if is_selected { 1.0 } else { 0.0 },
             if obj.collider { 1.0 + obj.surface as f32 } else { 0.0 },
         ];
+        let v_start = verts.len();
         let i_start = indices.len();
-        append_object_geometry_at(&mut verts, &mut indices, obj, xform, color, params);
+        let tex_info = opts
+            .tex_slots
+            .and_then(|m| m.get(&mat.name).copied())
+            .unwrap_or((0, 0, [1.0, 1.0]));
+        if let Some(em_mesh) = doc.studio.editable_meshes.get(&obj.name) {
+            em_mesh.append_editable_mesh(
+                half * 2.0,
+                xform,
+                color,
+                params,
+                tex_info,
+                &mut verts,
+                &mut indices,
+            );
+            if let Some(me) = opts.mesh_edit {
+                if me.active && me.target_object.as_deref() == Some(obj.name.as_str()) {
+                    em_mesh.append_overlays(half * 2.0, xform, me, &mut lines);
+                }
+            }
+        } else if let Some(im) = opts.imported_meshes.and_then(|m| m.get(&obj.name)) {
+            let flip_v = doc
+                .studio
+                .mesh_bindings
+                .get(&obj.name)
+                .map(|b| b.flip_uv_v)
+                .unwrap_or(false);
+            append_imported_mesh(
+                &mut verts,
+                &mut indices,
+                im,
+                half * 2.0,
+                xform,
+                color,
+                params,
+                tex_info,
+                flip_v,
+            );
+        } else {
+            append_object_geometry_at(&mut verts, &mut indices, obj, xform, color, params);
+            if !opts.show_colliders && (tex_info.0 > 0 || tex_info.1 > 0) {
+                for v in &mut verts[v_start..] {
+                    v.uv_tex[0] *= tex_info.2[0];
+                    v.uv_tex[1] *= tex_info.2[1];
+                    v.uv_tex[2] = tex_info.0 as f32;
+                    v.uv_tex[3] = tex_info.1 as f32;
+                }
+            }
+        }
 
         if opts.wireframe_overlay {
             let wire_col = if is_selected {
@@ -890,6 +1034,18 @@ pub fn build_scene_mesh(
             [0.6, 0.2, 0.0, 1.0],
         );
         append_circle(&mut lines, p - Vec3::Y * 0.88, 0.48, 20, body_col);
+        if opts.player_gliding {
+            let wing_col = [0.40, 0.92, 1.0, 0.96];
+            append_box(
+                &mut verts,
+                &mut indices,
+                Vec3::new(1.9, 0.07, 0.52),
+                Mat4::from_rotation_translation(rot, p + Vec3::Y * 1.15),
+                wing_col,
+                [0.2, 0.25, 0.0, 0.0],
+            );
+            append_wire_box(&mut lines, Vec3::new(1.96, 0.1, 0.58), Mat4::from_rotation_translation(rot, p + Vec3::Y * 1.15), [1.0, 1.0, 1.0, 0.8]);
+        }
     }
 
     // Estela 3D de la última prueba jugable (Playtest)
@@ -987,6 +1143,184 @@ pub fn build_scene_mesh(
         }
     }
 
+    // Vista previa fantasma del Constructor Voxel 3D
+    if let Some((vc, vsz, is_erase)) = opts.voxel_preview {
+        let col = if is_erase {
+            [1.0, 0.26, 0.22, 0.98]
+        } else {
+            [1.0, 0.72, 0.18, 0.96]
+        };
+        append_wire_box(&mut lines, vsz * 1.02, Mat4::from_translation(vc), col);
+        append_wire_box(&mut lines, vsz * 0.94, Mat4::from_translation(vc), [col[0], col[1], col[2], 0.55]);
+    }
+
+    // Marcadores 3D de las luces del Estudio de Luces
+    for l in opts.studio_lights {
+        if !l.enabled {
+            continue;
+        }
+        let lp = Vec3::from_array(l.position);
+        let lc = [l.color[0], l.color[1], l.color[2], 1.0];
+        append_sphere(&mut verts, &mut indices, Vec3::splat(0.36), 8, 12, Mat4::from_translation(lp), lc, [0.1, 0.15, 0.0, 0.0]);
+        push_line(&mut lines, lp - Vec3::X * 0.45, lp + Vec3::X * 0.45, lc);
+        push_line(&mut lines, lp - Vec3::Y * 0.45, lp + Vec3::Y * 0.45, lc);
+        push_line(&mut lines, lp - Vec3::Z * 0.45, lp + Vec3::Z * 0.45, lc);
+        append_circle(&mut lines, lp, l.radius.min(8.0) * 0.28, 24, [lc[0], lc[1], lc[2], 0.35]);
+    }
+
+    append_symmetry_guides(&mut lines, opts.symmetry_mode);
+
+    // Terreno continuo (Heightmap + Splatting 4 canales)
+    if let Some(hm) = &doc.studio.heightmap {
+        if hm.enabled {
+            let (hmin, hmax) = hm.append_heightmap_mesh(&mut verts, &mut indices);
+            if hmin.is_finite() && hmax.is_finite() {
+                min_b = min_b.min(hmin);
+                max_b = max_b.max(hmax);
+            }
+        }
+    }
+    if let Some((hit, rad)) = opts.terrain_reticle {
+        append_circle(&mut lines, hit + Vec3::Y * 0.12, rad.max(0.5), 32, [0.22, 0.94, 0.62, 0.95]);
+        append_circle(&mut lines, hit + Vec3::Y * 0.12, (rad * 0.35).max(0.2), 18, [1.0, 0.85, 0.25, 0.85]);
+    }
+    // Partículas 3D HDR (billboards orientados a la cámara)
+    if let Some((pr, eye_pos)) = opts.particle_runtime {
+        pr.append_particle_geometry(eye_pos, &mut verts, &mut indices);
+    }
+
+    // NavMesh debug overlay
+    if opts.show_navmesh {
+        if let Some(ng) = opts.nav_grid {
+            ng.append_debug_lines(&mut lines);
+        }
+    }
+
+    // Entidades jugables extendidas v7.0
+    let t_ent = opts.sim_time.unwrap_or(0.0);
+    for (gi, ge) in doc.studio.game_entities.iter().enumerate() {
+        if !ge.enabled {
+            continue;
+        }
+        let gp = Vec3::new(ge.position[0] as f32, ge.position[1] as f32, ge.position[2] as f32);
+        let col = [ge.color[0], ge.color[1], ge.color[2], 1.0];
+        let collected = opts.collected_items.is_some_and(|s| s.contains(&gi));
+        match ge.kind {
+            ExtendedEntityKind::Door => {
+                let open = opts.opened_doors.is_some_and(|s| s.contains(&ge.tag));
+                let lift = if open { ge.size[1] as f32 * 0.9 } else { 0.0 };
+                let sz = Vec3::new(ge.size[0] as f32, ge.size[1] as f32, ge.size[2] as f32);
+                append_box(&mut verts, &mut indices, sz, Mat4::from_translation(gp + Vec3::Y * lift), col, [0.25, 0.55, 0.0, 0.0]);
+                append_wire_box(&mut lines, sz + Vec3::splat(0.06), Mat4::from_translation(gp + Vec3::Y * lift), [1.0, 0.78, 0.25, 0.8]);
+            }
+            ExtendedEntityKind::Key => {
+                if !collected {
+                    let spin = Quat::from_rotation_y(t_ent * 2.4 + gi as f32);
+                    let bob = (t_ent * 3.0 + gi as f32).sin() * 0.14;
+                    append_torus(&mut verts, &mut indices, Vec3::new(0.75, 0.24, 0.75), 14, 8, Mat4::from_rotation_translation(spin, gp + Vec3::Y * (bob + 0.15)), col, [0.95, 0.2, 0.0, 0.0]);
+                    append_box(&mut verts, &mut indices, Vec3::new(0.16, 0.65, 0.16), Mat4::from_rotation_translation(spin, gp + Vec3::Y * (bob - 0.3)), col, [0.95, 0.2, 0.0, 0.0]);
+                }
+            }
+            ExtendedEntityKind::Switch => {
+                let on = opts.pressed_switches.is_some_and(|s| s.contains(&ge.tag));
+                let sw_col = if on { [0.20, 0.94, 0.48, 1.0] } else { [0.96, 0.26, 0.22, 1.0] };
+                append_box(&mut verts, &mut indices, Vec3::new(0.85, 0.35, 0.85), Mat4::from_translation(gp - Vec3::Y * 0.35), [0.35, 0.38, 0.44, 1.0], [0.4, 0.5, 0.0, 0.0]);
+                let tilt = Quat::from_rotation_z(if on { -0.55 } else { 0.55 });
+                append_box(&mut verts, &mut indices, Vec3::new(0.18, 0.85, 0.18), Mat4::from_rotation_translation(tilt, gp + Vec3::Y * 0.12), sw_col, [0.2, 0.3, 0.0, 0.0]);
+            }
+            ExtendedEntityKind::TriggerZone => {
+                if !opts.playtest_active {
+                    let sz = Vec3::new(ge.radius * 2.0, ge.size[1] as f32, ge.radius * 2.0);
+                    append_wire_box(&mut lines, sz, Mat4::from_translation(gp), [0.22, 0.88, 1.0, 0.85]);
+                }
+            }
+            ExtendedEntityKind::HealthPack => {
+                if !collected {
+                    append_box(&mut verts, &mut indices, Vec3::new(0.72, 0.52, 0.52), Mat4::from_translation(gp), [0.94, 0.96, 0.98, 1.0], [0.1, 0.4, 0.0, 0.0]);
+                    append_box(&mut verts, &mut indices, Vec3::new(0.38, 0.12, 0.58), Mat4::from_translation(gp), col, [0.1, 0.3, 0.0, 0.0]);
+                    append_box(&mut verts, &mut indices, Vec3::new(0.12, 0.38, 0.58), Mat4::from_translation(gp), col, [0.1, 0.3, 0.0, 0.0]);
+                }
+            }
+            ExtendedEntityKind::Powerup => {
+                if !collected {
+                    let spin = Quat::from_rotation_y(t_ent * 2.8) * Quat::from_rotation_x(0.4);
+                    append_box(&mut verts, &mut indices, Vec3::splat(0.62), Mat4::from_rotation_translation(spin, gp), col, [0.6, 0.2, 0.0, 0.0]);
+                    append_circle(&mut lines, gp - Vec3::Y * 0.5, ge.radius, 20, col);
+                }
+            }
+            ExtendedEntityKind::NpcDialogue => {
+                append_cylinder(&mut verts, &mut indices, 0.34, 1.0, 12, Mat4::from_translation(gp - Vec3::Y * 0.15), col, [0.1, 0.5, 0.0, 0.0]);
+                append_sphere(&mut verts, &mut indices, Vec3::splat(0.56), 8, 12, Mat4::from_translation(gp + Vec3::Y * 0.62), [0.95, 0.86, 0.72, 1.0], [0.05, 0.5, 0.0, 0.0]);
+                if !opts.playtest_active {
+                    append_circle(&mut lines, gp - Vec3::Y * 0.65, ge.radius, 24, [0.35, 0.82, 1.0, 0.55]);
+                }
+            }
+            ExtendedEntityKind::Enemy => {
+                if !opts.playtest_active {
+                    let pose = compute_skeleton_pose(EnemyAiState::Idle, t_ent);
+                    append_articulated_enemy(&mut verts, &mut indices, gp, 0.0, col, pose);
+                    append_circle(&mut lines, gp - Vec3::Y * 0.85, ge.detect_radius, 28, [0.96, 0.26, 0.24, 0.38]);
+                }
+            }
+        }
+    }
+    if opts.playtest_active {
+        for en in opts.live_enemies {
+            if en.state == EnemyAiState::Defeated {
+                continue;
+            }
+            let pose = compute_skeleton_pose(en.state, en.anim_phase);
+            append_articulated_enemy(
+                &mut verts,
+                &mut indices,
+                en.pos,
+                en.yaw,
+                [en.color[0], en.color[1], en.color[2], 1.0],
+                pose,
+            );
+        }
+    }
+
+    // Marcadores 3D de emisores de audio espacial
+    if opts.show_audio_gizmos {
+        for em in opts.audio_emitters {
+            if !em.enabled {
+                continue;
+            }
+            let ap = Vec3::new(em.position[0] as f32, em.position[1] as f32, em.position[2] as f32);
+            let ac = [0.68, 0.42, 1.0, 0.92];
+            append_sphere(
+                &mut verts,
+                &mut indices,
+                Vec3::splat(0.42),
+                8,
+                12,
+                Mat4::from_translation(ap),
+                ac,
+                [0.2, 0.3, 0.0, 0.0],
+            );
+            append_circle(&mut lines, ap, em.radius.max(1.0) * 0.5, 28, [0.58, 0.38, 1.0, 0.45]);
+            append_circle(&mut lines, ap, em.radius.max(1.0), 36, [0.22, 0.88, 1.0, 0.25]);
+        }
+    }
+
+    // Cuerda luminosa del gancho de agarre en Playtest v5
+    if let Some((a, b)) = opts.grapple_line {
+        push_line(&mut lines, a, b, [0.22, 0.96, 1.0, 0.98]);
+        let s = 0.35;
+        push_line(&mut lines, b - Vec3::X * s, b + Vec3::X * s, [1.0, 0.85, 0.25, 1.0]);
+        push_line(&mut lines, b - Vec3::Y * s, b + Vec3::Y * s, [1.0, 0.85, 0.25, 1.0]);
+        push_line(&mut lines, b - Vec3::Z * s, b + Vec3::Z * s, [1.0, 0.85, 0.25, 1.0]);
+    }
+    // Partículas 3D de acción (chispas de monedas, polvo, dash)
+    for pt in opts.playtest_particles {
+        let r = 0.14 * (pt.life * 2.2).clamp(0.4, 1.4);
+        let c = [pt.color[0], pt.color[1], pt.color[2], (pt.life * 2.5).clamp(0.15, 1.0)];
+        push_line(&mut lines, pt.pos - Vec3::X * r, pt.pos + Vec3::X * r, c);
+        push_line(&mut lines, pt.pos - Vec3::Y * r, pt.pos + Vec3::Y * r, c);
+        push_line(&mut lines, pt.pos - Vec3::Z * r, pt.pos + Vec3::Z * r, c);
+    }
+
     let (scene_center, scene_radius) = if min_b.is_finite() && max_b.is_finite() {
         let c = (min_b + max_b) * 0.5;
         let r = ((max_b - min_b).length() * 0.5).clamp(4.0, 120.0);
@@ -1004,6 +1338,31 @@ pub fn build_scene_mesh(
         scene_radius,
         triangle_count,
     }
+}
+
+fn append_articulated_enemy(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    pos: Vec3,
+    yaw: f32,
+    color: [f32; 4],
+    pose: crate::ai_nav::SkeletonPose,
+) {
+    let base_rot = Quat::from_rotation_y(yaw);
+    let root = Mat4::from_rotation_translation(base_rot, pos + Vec3::Y * pose.bob_y);
+    let dark = [color[0] * 0.45, color[1] * 0.45, color[2] * 0.45, 1.0];
+    append_box(verts, indices, Vec3::new(0.68, 0.78, 0.40), root, color, [0.2, 0.45, 0.0, 0.0]);
+    let head_m = root * Mat4::from_rotation_translation(Quat::from_rotation_x(pose.head_nod), Vec3::new(0.0, 0.68, 0.0));
+    append_box(verts, indices, Vec3::splat(0.46), head_m, color, [0.2, 0.4, 0.0, 0.0]);
+    append_box(verts, indices, Vec3::new(0.32, 0.10, 0.08), head_m * Mat4::from_translation(Vec3::new(0.0, 0.04, 0.24)), [1.0, 0.90, 0.25, 1.0], [0.8, 0.2, 0.0, 0.0]);
+    let arm_l = root * Mat4::from_rotation_translation(Quat::from_rotation_x(pose.arm_l_pitch), Vec3::new(-0.48, 0.04, 0.0));
+    let arm_r = root * Mat4::from_rotation_translation(Quat::from_rotation_x(pose.arm_r_pitch), Vec3::new(0.48, 0.04, 0.0));
+    append_box(verts, indices, Vec3::new(0.22, 0.64, 0.22), arm_l, dark, [0.2, 0.5, 0.0, 0.0]);
+    append_box(verts, indices, Vec3::new(0.22, 0.64, 0.22), arm_r, dark, [0.2, 0.5, 0.0, 0.0]);
+    let leg_l = root * Mat4::from_rotation_translation(Quat::from_rotation_x(pose.leg_l_pitch), Vec3::new(-0.18, -0.66, 0.0));
+    let leg_r = root * Mat4::from_rotation_translation(Quat::from_rotation_x(pose.leg_r_pitch), Vec3::new(0.18, -0.66, 0.0));
+    append_box(verts, indices, Vec3::new(0.24, 0.58, 0.24), leg_l, dark, [0.1, 0.6, 0.0, 0.0]);
+    append_box(verts, indices, Vec3::new(0.24, 0.58, 0.24), leg_r, dark, [0.1, 0.6, 0.0, 0.0]);
 }
 
 /// Extrae hasta 8 luces puntuales dinámicas de la meta, inicio, entidades y superficies activas.
@@ -1297,6 +1656,26 @@ mod tests {
                 brush_reticle: None,
                 camera_rail: None,
                 ghost_pos: None,
+                voxel_preview: None,
+                studio_lights: &[],
+                player_gliding: false,
+                symmetry_mode: SymmetryMode::Off,
+                grapple_line: None,
+                playtest_particles: &[],
+                imported_meshes: None,
+                tex_slots: None,
+                audio_emitters: &[],
+                show_audio_gizmos: false,
+                mesh_edit: None,
+                particle_runtime: None,
+                terrain_reticle: None,
+                show_navmesh: false,
+                nav_grid: None,
+                live_enemies: &[],
+                opened_doors: None,
+                pressed_switches: None,
+                collected_items: None,
+                playtest_active: false,
             },
         );
         assert!(mesh.triangle_count > 1000);
@@ -1373,6 +1752,26 @@ mod tests {
                 brush_reticle: None,
                 camera_rail: None,
                 ghost_pos: None,
+                voxel_preview: None,
+                studio_lights: &[],
+                player_gliding: false,
+                symmetry_mode: SymmetryMode::Off,
+                grapple_line: None,
+                playtest_particles: &[],
+                imported_meshes: None,
+                tex_slots: None,
+                audio_emitters: &[],
+                show_audio_gizmos: false,
+                mesh_edit: None,
+                particle_runtime: None,
+                terrain_reticle: None,
+                show_navmesh: false,
+                nav_grid: None,
+                live_enemies: &[],
+                opened_doors: None,
+                pressed_switches: None,
+                collected_items: None,
+                playtest_active: false,
             },
         );
         let ruler_mesh = build_scene_mesh(
@@ -1396,6 +1795,26 @@ mod tests {
                 brush_reticle: None,
                 camera_rail: None,
                 ghost_pos: None,
+                voxel_preview: None,
+                studio_lights: &[],
+                player_gliding: false,
+                symmetry_mode: SymmetryMode::Off,
+                grapple_line: None,
+                playtest_particles: &[],
+                imported_meshes: None,
+                tex_slots: None,
+                audio_emitters: &[],
+                show_audio_gizmos: false,
+                mesh_edit: None,
+                particle_runtime: None,
+                terrain_reticle: None,
+                show_navmesh: false,
+                nav_grid: None,
+                live_enemies: &[],
+                opened_doors: None,
+                pressed_switches: None,
+                collected_items: None,
+                playtest_active: false,
             },
         );
         assert!(ruler_mesh.line_vertices.len() > base_mesh.line_vertices.len());
@@ -1422,6 +1841,26 @@ mod tests {
                 brush_reticle: None,
                 camera_rail: None,
                 ghost_pos: None,
+                voxel_preview: None,
+                studio_lights: &[],
+                player_gliding: false,
+                symmetry_mode: SymmetryMode::Off,
+                grapple_line: None,
+                playtest_particles: &[],
+                imported_meshes: None,
+                tex_slots: None,
+                audio_emitters: &[],
+                show_audio_gizmos: false,
+                mesh_edit: None,
+                particle_runtime: None,
+                terrain_reticle: None,
+                show_navmesh: false,
+                nav_grid: None,
+                live_enemies: &[],
+                opened_doors: None,
+                pressed_switches: None,
+                collected_items: None,
+                playtest_active: false,
             },
         );
         assert!(extra_mesh.line_vertices.len() > base_mesh.line_vertices.len());

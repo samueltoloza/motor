@@ -1,6 +1,7 @@
 //! Modelo de escena v0.3 compatible 1:1 con `engine.geometry.editor.SceneDocument`
 //! e historial transaccional (*Undo / Redo*).
 
+use crate::studio_ext::StudioExtension;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -471,6 +472,8 @@ pub struct SceneDocument {
     pub entities: Vec<GameplayEntity>,
     #[serde(default)]
     pub environment: EnvironmentConfig,
+    #[serde(default, skip_serializing_if = "StudioExtension::is_empty")]
+    pub studio: StudioExtension,
 }
 
 fn validate_vec3(v: [f64; 3], limit: f64) -> Result<(), String> {
@@ -514,6 +517,7 @@ impl SceneDocument {
             },
             entities: Vec::new(),
             environment: EnvironmentConfig::default(),
+            studio: StudioExtension::default(),
         }
     }
 
@@ -663,6 +667,7 @@ impl SceneDocument {
                 },
             ],
             environment: EnvironmentConfig::noon(),
+            studio: StudioExtension::default(),
         }
     }
 

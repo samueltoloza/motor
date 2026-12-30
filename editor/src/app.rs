@@ -1,23 +1,48 @@
-//! Aplicación principal de `arco-editor` v2.0 — Apex World Studio:
-//! 12 paneles acoplables (`egui_dock`), Director de Atmósfera (6 Studio Moods),
-//! Mundo & Biomas (heightmap stamps, auto-biomas, ecosistemas), 3 Mega-Generadores
-//! (Ciudad Ciberneón, Mazmorra, Pagoda), Shaders GPU v2 (Arcilla, Holograma,
-//! Texturas procedurales, Estrellas/Aurora, Split-Compare), Asistentes de Mecánicas,
-//! Playtest 3D v3 (1P/3P, Wall-Jump, Ground-Pound, Ghost Replay) y Riel de Cámara 3D.
+//! Aplicación principal de `arco-editor` v5.0 — PROJECT & ASSETS STUDIO:
+//! 9 paneles consolidados con sub-pestañas (`egui_dock`), persistencia total (`studio`),
+//! sistema de proyectos (`proyecto.json`) + auto-guardado con recuperación, parenting real
+//! padre→hijo, prefabs vinculados, importador 3D (`.obj`/`.glb`/`.gltf`), texturas PBR +
+//! normal maps + cielos HDRI en GPU, audio nativo (`winmm`) y Content Browser con Drag & Drop.
 
+use crate::analyzer::evaluate_level;
+use crate::anim_studio::{apply_motion_preset, generate_orbit_keyframes, MotionPreset};
+use crate::architect::{
+    generate_aqueduct_bridge, generate_dome, generate_spiral_tower, generate_vaulted_tunnel,
+};
+use crate::audio_studio::{generate_starter_sfx_pack, AudioEngine};
+use crate::biome_gen::{generate_ice_citadel, generate_racing_circuit, generate_volcanic_fortress};
 use crate::blueprint::{show_blueprint_tab, BlueprintState};
 use crate::brushes::{BrushMode, ScatterKind};
 use crate::bulk_ops::{show_bulk_ops_modal, BulkOpsState};
+use crate::campaign::{
+    apply_difficulty_preset, generate_five_level_campaign, load_campaign_manifest,
+    CampaignManifest, DifficultyPreset,
+};
+use crate::character_studio::{spawn_character, CharacterKind, CharacterSpec, PatrolMode};
+use crate::cinema_pro::apply_cinema_preset;
 use crate::city_gen::{generate_cyber_city, generate_dungeon_complex, generate_japanese_pagoda};
+use crate::content_browser::{ContentAction, ContentBrowserState};
+use crate::export_pro::{
+    export_full_level_pack, export_html_level_sheet, export_stl_ascii, export_svg_blueprint,
+};
+use crate::fantasy_gen::{generate_ancient_pyramid, generate_pirate_cove, generate_space_station};
 use crate::generators::{
     export_wavefront_obj, generate_canyon_valley, generate_castle_citadel, generate_maze_courtyard,
     generate_parkour_course, generate_sky_archipelago, generate_spiral_staircase,
-    generate_terraced_terrain, instantiate_custom_prefab, list_custom_prefabs, save_custom_prefab,
+    generate_terraced_terrain, list_custom_prefabs, save_custom_prefab,
     write_bmp_rgba, CustomPrefab,
 };
-use crate::gpu_viewport::{PostFxConfig, ShadingMode};
+use crate::gpu_viewport::{ColorGrade, PostFxConfig, ShadingMode};
 use crate::graph_ui::{show_graph_canvas, GraphCanvasState};
+use crate::heightmap_terrain::HeightmapTerrain;
+use crate::hierarchy::{
+    cleanup_stale_links, instantiate_linked_prefab, on_object_renamed, parent_of,
+    propagate_parent_delta, propagate_prefab_from_selection,
+};
+use crate::hud_studio::{GameScreenState, HudOverlayAction};
+use crate::keybindings::ShortcutAction;
 use crate::kitbash::{instantiate_kitbash, KitbashCategory, KITBASH_LIBRARY};
+use crate::lights_studio::LightAnim;
 use crate::logic_studio::{
     add_boss_arena, add_bounce_chain, add_portal_pair, add_sync_elevators, add_timed_trap_corridor,
 };
@@ -25,13 +50,41 @@ use crate::materials_studio::{
     apply_material_theme_pack, count_material_usage, paint_material_sphere_preview,
     prune_unused_materials, THEME_PACKS,
 };
+use crate::mega_worlds::{generate_cloud_temple, generate_medieval_village, generate_scifi_lab};
+use crate::mesh_edit::{EditableMesh, MeshEditMode};
+use crate::mesh_import::{generate_sample_obj, load_mesh_any};
 use crate::modeling::{
     add_railings, carve_opening, connect_two_objects, hollow_room, merge_bounding_box,
 };
+use crate::packager::{package_standalone_game, GameManifest, GamePackageConfig, PackageReport};
+use crate::particles_studio::{ParticleEmitter, ParticlePreset};
+use crate::physics_sim::{settle_selection_instant, spawn_physics_stack, PhysicsSandbox};
+use crate::project::{
+    autosave_path_for, has_newer_autosave, remove_autosave, EditorPrefs, ProjectManifest,
+};
+use crate::prompt_builder::{parse_prompt_line, parse_prompt_script, PromptCommand, QUICK_RECIPES};
+use crate::studio_ext::{AudioEmitter, MeshBinding, SavedBookmark, SavedKeyframe};
+use crate::symmetry::{expand_with_symmetry, SymmetryMode};
+use crate::terrain_pro::{
+    apply_thermal_erosion, carve_river_or_path, generate_fbm_terrain, TerrainProConfig,
+    TerrainStyle,
+};
+use crate::textures::generate_starter_textures;
 use crate::sculpt::{apply_sculpt_brush, create_sculpt_grid, SculptTool};
 use crate::spline::SplineBuildMode;
 use crate::templates::{build_template, LevelTemplate};
 use crate::timeline::{show_timeline_ui, CameraKeyframe, TimelineState};
+use crate::ui_assets::{show_audio_studio_panel, show_content_browser, show_material_texture_section};
+use crate::ui_game_studio::{
+    show_entities_ai_panel, show_hud_editor_panel, show_packager_modal, show_scripting_panel,
+    PackagerModalAction,
+};
+use crate::ui_hierarchy::{show_parenting_controls, HierarchyExtAction};
+use crate::ui_modals::show_editable_shortcuts_modal;
+use crate::ui_studio_panels::{
+    show_heightmap_panel, show_mesh_edit_panel, show_particles_panel, show_render_pro_section,
+};
+use crate::voxel::{apply_voxel_place, VoxelBrush};
 use crate::weather::WeatherKind;
 use crate::world_painter::{
     apply_heightmap_stamp, auto_paint_biomes, mood_config, populate_ecosystem, EcosystemKind,
@@ -52,7 +105,7 @@ use crate::tools::{
     apply_time_of_day, filter_palette_items, validate_reachability, CameraBookmark,
     CommandPaletteState, PaletteAction, PaletteItem, ReachabilityReport,
 };
-use crate::viewport::{ToolMode, ViewportAction, ViewportState};
+use crate::viewport::{PlaytestAudioEvent, ToolMode, ViewportAction, ViewportState};
 use egui::{Color32, Pos2, RichText};
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use std::collections::{BTreeMap, HashSet};
@@ -70,18 +123,53 @@ enum Tab {
     Viewport,
     Blueprint,
     Inspector,
+    LookDev,
+    WorldStudio,
+    SimLogic,
+    BottomPanel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LibrarySubTab {
+    Kitbash,
+    Assistant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LookDevSubTab {
     Materials,
     Environment,
-    WorldPainter,
+    LightsFx,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorldSubTab {
+    Painter,
+    Heightmap,
+    MeshEdit,
+    TerrainPro,
     Generators,
+    Characters,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SimLogicSubTab {
+    Physics,
+    EntitiesAi,
+    Scripting,
+    HudEditor,
+    Particles,
+    Audio,
     Graph,
-    FilesConsole,
-    Timeline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BottomSubTab {
+    Content,
+    Timeline,
     Audit,
+    Analysis,
+    Campaign,
     Console,
     History,
     Profiler,
@@ -165,6 +253,62 @@ pub struct EditorApp {
     wp_eco_kind: EcosystemKind,
     wp_eco_count: usize,
     gen_mega_count: usize,
+    selection_sets: [Vec<usize>; 4],
+    last_dup_offset: [f64; 3],
+    arch_param_n: usize,
+    arch_param_size: f64,
+    physics: PhysicsSandbox,
+    phys_explosion_strength: f32,
+    assistant_input: String,
+    assistant_script: String,
+    assistant_log: Vec<String>,
+    terrain_cfg: TerrainProConfig,
+    char_spec: CharacterSpec,
+    campaign: Option<CampaignManifest>,
+    presentation_mode: bool,
+    project: Option<ProjectManifest>,
+    prefs: EditorPrefs,
+    audio: AudioEngine,
+    content_browser: ContentBrowserState,
+    autosave_recovery_path: Option<PathBuf>,
+    library_tab: LibrarySubTab,
+    lookdev_tab: LookDevSubTab,
+    world_tab: WorldSubTab,
+    sim_tab: SimLogicSubTab,
+    rebinding_shortcut: Option<ShortcutAction>,
+    script_status: String,
+    packager_open: bool,
+    packager_cfg: GamePackageConfig,
+    packager_report: Option<PackageReport>,
+    packager_error: Option<String>,
+    standalone: Option<GameManifest>,
+    standalone_level_idx: usize,
+}
+
+fn apply_workspace_layout(preset: &str) -> DockState<Tab> {
+    match preset {
+        "architect" => {
+            let mut ds = DockState::new(vec![Tab::Viewport]);
+            let root = ds.main_surface_mut();
+            let [vp, _right] = root.split_right(NodeIndex::root(), 0.54, vec![Tab::Blueprint, Tab::Inspector]);
+            let [_vp, _left] = root.split_left(vp, 0.22, vec![Tab::Hierarchy]);
+            ds
+        }
+        "lookdev" => {
+            let mut ds = DockState::new(vec![Tab::Viewport]);
+            let root = ds.main_surface_mut();
+            let [vp, _right] = root.split_right(NodeIndex::root(), 0.68, vec![Tab::LookDev, Tab::WorldStudio]);
+            let [_vp, _bot] = root.split_below(vp, 0.76, vec![Tab::BottomPanel]);
+            ds
+        }
+        "focus" => {
+            let mut ds = DockState::new(vec![Tab::Viewport]);
+            let root = ds.main_surface_mut();
+            let [_vp, _right] = root.split_right(NodeIndex::root(), 0.80, vec![Tab::Inspector]);
+            ds
+        }
+        _ => default_dock_state(),
+    }
 }
 
 fn default_dock_state() -> DockState<Tab> {
@@ -176,18 +320,41 @@ fn default_dock_state() -> DockState<Tab> {
         0.72,
         vec![
             Tab::Inspector,
-            Tab::Materials,
-            Tab::Environment,
-            Tab::WorldPainter,
-            Tab::Generators,
-            Tab::Graph,
+            Tab::LookDev,
+            Tab::WorldStudio,
+            Tab::SimLogic,
         ],
     );
-    let [_center, _bottom] = root.split_below(center, 0.76, vec![Tab::FilesConsole, Tab::Timeline]);
+    let [_center, _bottom] = root.split_below(center, 0.74, vec![Tab::BottomPanel]);
     dock_state
 }
 
 impl EditorApp {
+    pub fn new_with_mode(
+        cc: &eframe::CreationContext<'_>,
+        initial_path: Option<PathBuf>,
+        standalone: Option<GameManifest>,
+    ) -> Self {
+        let initial_override = standalone
+            .as_ref()
+            .and_then(|m| m.level_path(0))
+            .or(initial_path);
+        let mut app = Self::new(cc, initial_override);
+        if let Some(manifest) = standalone {
+            app.viewport.standalone_mode = true;
+            app.viewport.has_next_level = manifest.levels.len() > 1;
+            app.viewport.game_screen = GameScreenState::MainMenu;
+            app.viewport.show_grid = false;
+            app.viewport.show_markers = false;
+            app.viewport.show_audio_gizmos = false;
+            app.doc.studio.hud = manifest.hud.clone();
+            app.viewport.playtest.start(&app.doc);
+            app.standalone = Some(manifest);
+            app.standalone_level_idx = 0;
+        }
+        app
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
         theme::apply_obsidian_theme(&cc.egui_ctx);
         let engine_root = detect_engine_root();
@@ -236,8 +403,15 @@ impl EditorApp {
         graph_state.auto_layout(&doc.nodes);
 
         let capture_counter = next_capture_index(&engine_root);
+        let campaign = load_campaign_manifest(&engine_root);
+        let prefs = EditorPrefs::load(&engine_root);
+        let mut audio = AudioEngine::default();
+        audio.set_master_volume(prefs.master_volume);
+        let mut content_browser = ContentBrowserState::default();
+        content_browser.scan(None, &engine_root);
+        let autosave_recovery_path = has_newer_autosave(&path);
 
-        Self {
+        let mut app = Self {
             doc,
             path,
             primary,
@@ -255,7 +429,7 @@ impl EditorApp {
             isolate_saved_hidden: None,
             show_shortcuts: false,
             ctx_menu: None,
-            bottom_tab: BottomSubTab::Console,
+            bottom_tab: BottomSubTab::Content,
             hidden: HashSet::new(),
             locked: HashSet::new(),
             filter: String::new(),
@@ -310,6 +484,408 @@ impl EditorApp {
             wp_eco_kind: EcosystemKind::AlpineForest,
             wp_eco_count: 14,
             gen_mega_count: 8,
+            selection_sets: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            last_dup_offset: [3.0, 0.0, 0.0],
+            arch_param_n: 4,
+            arch_param_size: 5.5,
+            physics: PhysicsSandbox::default(),
+            phys_explosion_strength: 18.0,
+            assistant_input: String::new(),
+            assistant_script: "puente 12\n5 monedas\nbosque 8\niluminar".into(),
+            assistant_log: vec!["Asistente listo. Escribe 'ayuda' o elige una receta.".into()],
+            terrain_cfg: TerrainProConfig::default(),
+            char_spec: CharacterSpec::default(),
+            campaign,
+            presentation_mode: false,
+            project: None,
+            prefs,
+            audio,
+            content_browser,
+            autosave_recovery_path,
+            library_tab: LibrarySubTab::Kitbash,
+            lookdev_tab: LookDevSubTab::Materials,
+            world_tab: WorldSubTab::Painter,
+            sim_tab: SimLogicSubTab::Physics,
+            rebinding_shortcut: None,
+            script_status: String::new(),
+            packager_open: false,
+            packager_cfg: GamePackageConfig::default(),
+            packager_report: None,
+            packager_error: None,
+            standalone: None,
+            standalone_level_idx: 0,
+        };
+        app.apply_studio_from_doc();
+        app
+    }
+
+    fn resolve_asset_root(&self) -> PathBuf {
+        self.project
+            .as_ref()
+            .map(|p| p.root_dir.clone())
+            .unwrap_or_else(|| self.engine_root.clone())
+    }
+
+    fn to_relative_asset_path(&self, full: &Path) -> String {
+        let root = self.resolve_asset_root();
+        full.strip_prefix(&root)
+            .or_else(|_| full.strip_prefix(&self.engine_root))
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| full.to_string_lossy().to_string())
+    }
+
+    fn sync_studio_into_doc(&mut self) {
+        let s = &mut self.doc.studio;
+        s.lights = self.viewport.light_studio.lights.clone();
+        s.weather = self.viewport.weather.clone();
+        s.water_enabled = self.viewport.show_water;
+        s.water_level = self.viewport.water_level;
+        s.clouds_enabled = self.viewport.show_clouds;
+        s.post_fx = self.viewport.post_fx;
+        s.procedural_tex = self.viewport.procedural_tex;
+        s.shading_mode = self.viewport.shading_mode as u8;
+        s.timeline_duration = self.timeline.duration;
+        s.camera_keyframes = self
+            .timeline
+            .keyframes
+            .iter()
+            .map(|k| SavedKeyframe {
+                time: k.time,
+                target: k.target.to_array(),
+                yaw: k.yaw,
+                pitch: k.pitch,
+                distance: k.distance,
+            })
+            .collect();
+        s.hdri_exposure = self.viewport.hdri_exposure;
+        for i in 0..6 {
+            s.bookmarks[i] = self.bookmarks[i].as_ref().map(|b| SavedBookmark {
+                target: b.target.to_array(),
+                yaw: b.yaw,
+                pitch: b.pitch,
+                distance: b.distance,
+            });
+        }
+    }
+
+    fn apply_studio_from_doc(&mut self) {
+        let s = self.doc.studio.clone();
+        self.viewport.light_studio.lights = s.lights;
+        self.viewport.weather = s.weather;
+        self.viewport.show_water = s.water_enabled;
+        self.viewport.water_level = s.water_level;
+        self.viewport.show_clouds = s.clouds_enabled;
+        self.viewport.post_fx = s.post_fx;
+        self.viewport.procedural_tex = s.procedural_tex;
+        self.viewport.shading_mode = match s.shading_mode {
+            1 => ShadingMode::Albedo,
+            2 => ShadingMode::Normals,
+            3 => ShadingMode::Slope,
+            4 => ShadingMode::Surface,
+            5 => ShadingMode::Toon,
+            6 => ShadingMode::Clay,
+            7 => ShadingMode::XRay,
+            8 => ShadingMode::TechCad,
+            9 => ShadingMode::HeatMap,
+            10 => ShadingMode::Blueprint,
+            11 => ShadingMode::MatcapGold,
+            12 => ShadingMode::Synthwave,
+            13 => ShadingMode::NightVision,
+            14 => ShadingMode::PixelArt,
+            15 => ShadingMode::Comic,
+            16 => ShadingMode::Thermal,
+            _ => ShadingMode::Pbr,
+        };
+        self.timeline.duration = s.timeline_duration.max(1.0);
+        self.timeline.keyframes = s
+            .camera_keyframes
+            .into_iter()
+            .map(|k| CameraKeyframe {
+                time: k.time,
+                target: glam::Vec3::from_array(k.target),
+                yaw: k.yaw,
+                pitch: k.pitch,
+                distance: k.distance,
+            })
+            .collect();
+        self.viewport.hdri_exposure = s.hdri_exposure.clamp(0.2, 4.0);
+        self.audio.set_master_volume(s.playtest_sfx.master_volume);
+        for i in 0..6 {
+            self.bookmarks[i] = s.bookmarks[i].as_ref().map(|b| CameraBookmark {
+                name: format!("Cámara {}", i + 1),
+                target: glam::Vec3::from_array(b.target),
+                yaw: b.yaw,
+                pitch: b.pitch,
+                distance: b.distance,
+                ortho: false,
+            });
+        }
+        let proj_root = self.project.as_ref().map(|p| p.root_dir.as_path());
+        let errs = self
+            .viewport
+            .sync_asset_caches(&self.doc, proj_root, &self.engine_root);
+        for e in errs {
+            self.log(format!("AVISO asset: {e}"));
+        }
+    }
+
+    fn refresh_asset_caches(&mut self) {
+        let proj_root = self.project.as_ref().map(|p| p.root_dir.as_path());
+        let errs = self
+            .viewport
+            .sync_asset_caches(&self.doc, proj_root, &self.engine_root);
+        for e in errs {
+            self.log(format!("AVISO asset: {e}"));
+        }
+    }
+
+    fn new_project_dialog(&mut self) {
+        if let Some(dir) = rfd::FileDialog::new().set_title("Seleccionar carpeta para Nuevo Proyecto").pick_folder() {
+            let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("MiProyectoArco").to_string();
+            match ProjectManifest::create_or_open(&dir, &name) {
+                Ok(p) => {
+                    let main_sc = p.main_scene_path();
+                    if !main_sc.exists() {
+                        self.sync_studio_into_doc();
+                        let _ = self.doc.save(&main_sc);
+                    }
+                    self.prefs.push_recent_project(&dir);
+                    let _ = self.prefs.save(&self.engine_root);
+                    self.project = Some(p);
+                    self.path = main_sc;
+                    self.content_browser.clear_thumbnails();
+                    self.content_browser.scan(self.project.as_ref().map(|m| m.root_dir.as_path()), &self.engine_root);
+                    self.log(format!("Proyecto listo: {}", dir.display()));
+                }
+                Err(e) => self.log(format!("ERROR proyecto: {e}")),
+            }
+        }
+    }
+
+    fn open_project_dialog(&mut self) {
+        if let Some(dir) = rfd::FileDialog::new().set_title("Abrir carpeta de Proyecto Arco").pick_folder() {
+            match ProjectManifest::create_or_open(&dir, "") {
+                Ok(p) => {
+                    let main_sc = p.main_scene_path();
+                    self.prefs.push_recent_project(&dir);
+                    let _ = self.prefs.save(&self.engine_root);
+                    self.project = Some(p);
+                    self.content_browser.clear_thumbnails();
+                    self.content_browser.scan(self.project.as_ref().map(|m| m.root_dir.as_path()), &self.engine_root);
+                    if main_sc.is_file() {
+                        self.load_path(main_sc);
+                    }
+                    self.log(format!("Proyecto abierto: {}", dir.display()));
+                }
+                Err(e) => self.log(format!("ERROR abriendo proyecto: {e}")),
+            }
+        }
+    }
+
+    fn import_external_asset_dialog(&mut self, filter_kind: &str) {
+        let dialog = rfd::FileDialog::new();
+        let dialog = match filter_kind {
+            "model" => dialog.add_filter("Modelos 3D", &["obj", "glb", "gltf"]),
+            "texture" => dialog.add_filter("Texturas / HDRI", &["png", "jpg", "jpeg", "bmp", "tga", "ppm", "hdr"]),
+            "audio" => dialog.add_filter("Audio", &["wav", "mp3", "ogg"]),
+            _ => dialog.add_filter("Assets Arco", &["obj", "glb", "gltf", "png", "jpg", "jpeg", "bmp", "tga", "hdr", "wav", "mp3"]),
+        };
+        let Some(src) = dialog.pick_file() else { return };
+        let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let sub = match ext.as_str() {
+            "obj" | "glb" | "gltf" => "modelos",
+            "png" | "jpg" | "jpeg" | "bmp" | "tga" | "ppm" | "hdr" => "texturas",
+            "wav" | "mp3" | "ogg" => "audio",
+            _ => "build",
+        };
+        let root = self.resolve_asset_root();
+        let dst_dir = root.join(sub);
+        let _ = fs::create_dir_all(&dst_dir);
+        let fname = src.file_name().unwrap_or_default();
+        let dst = dst_dir.join(fname);
+        if src != dst {
+            if let Err(e) = fs::copy(&src, &dst) {
+                self.log(format!("ERROR copiando asset: {e}"));
+                return;
+            }
+        }
+        self.content_browser.clear_thumbnails();
+        self.content_browser.scan(self.project.as_ref().map(|m| m.root_dir.as_path()), &self.engine_root);
+        self.log(format!("Asset importado en {}", dst.display()));
+        match sub {
+            "modelos" => self.spawn_imported_model(&dst, [0.0, 2.0, -4.0]),
+            "texturas" if ext == "hdr" => {
+                let rel = self.to_relative_asset_path(&dst);
+                self.doc.studio.hdri_sky_path = Some(rel);
+                self.viewport.invalidate_texture_uploads();
+                self.refresh_asset_caches();
+                self.dirty = true;
+            }
+            "texturas" => {
+                if let Some(mat) = self.doc.materials.get(self.selected_material) {
+                    let mname = mat.name.clone();
+                    let rel = self.to_relative_asset_path(&dst);
+                    self.doc.studio.material_textures.entry(mname).or_default().albedo_path = Some(rel);
+                    self.viewport.invalidate_texture_uploads();
+                    self.refresh_asset_caches();
+                    self.dirty = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn spawn_imported_model(&mut self, path: &Path, pos: [f64; 3]) {
+        let size = match load_mesh_any(path) {
+            Ok(m) => {
+                let s = m.original_size();
+                let max_d = s[0].max(s[1]).max(s[2]).max(0.1);
+                let scale = (4.0 / max_d).min(3.0).max(0.25);
+                [(s[0] * scale).max(0.4), (s[1] * scale).max(0.4), (s[2] * scale).max(0.4)]
+            }
+            Err(e) => {
+                self.log(format!("ERROR importando modelo 3D: {e}"));
+                return;
+            }
+        };
+        self.history.snapshot("Importar modelo 3D", &self.doc);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Modelo");
+        let name = self.doc.unique_name(&format!("{stem}_"));
+        let mut obj = SceneObject::new(name.clone(), "box", pos, size);
+        obj.group = "Modelos3D".into();
+        let idx = self.doc.objects.len();
+        self.doc.objects.push(obj);
+        let rel = self.to_relative_asset_path(path);
+        self.doc.studio.mesh_bindings.insert(
+            name,
+            MeshBinding {
+                asset_path: rel.clone(),
+                normalize: true,
+                flip_uv_v: false,
+            },
+        );
+        self.select_single(Some(PickTarget::Object(idx)));
+        self.refresh_asset_caches();
+        self.dirty = true;
+        self.log(format!("Modelo 3D añadido: {rel}"));
+    }
+
+    fn generate_starter_asset_pack(&mut self) {
+        let root = self.resolve_asset_root();
+        let obj_path = root.join("modelos").join("cristal_muestra.obj");
+        let _ = generate_sample_obj(&obj_path);
+        match generate_starter_textures(&root.join("texturas")) {
+            Ok(v) => self.log(format!("{} texturas/HDR generados.", v.len())),
+            Err(e) => self.log(format!("ERROR texturas: {e}")),
+        }
+        match generate_starter_sfx_pack(&root.join("audio")) {
+            Ok(v) => {
+                let c_rel = self.to_relative_asset_path(&root.join("audio").join("moneda.wav"));
+                let j_rel = self.to_relative_asset_path(&root.join("audio").join("salto.wav"));
+                let g_rel = self.to_relative_asset_path(&root.join("audio").join("meta.wav"));
+                let b_rel = self.to_relative_asset_path(&root.join("audio").join("ambiente.wav"));
+                if self.doc.studio.playtest_sfx.sfx_coin.is_empty() {
+                    self.doc.studio.playtest_sfx.sfx_coin = c_rel;
+                }
+                if self.doc.studio.playtest_sfx.sfx_jump.is_empty() {
+                    self.doc.studio.playtest_sfx.sfx_jump = j_rel;
+                }
+                if self.doc.studio.playtest_sfx.sfx_goal.is_empty() {
+                    self.doc.studio.playtest_sfx.sfx_goal = g_rel;
+                }
+                if self.doc.studio.playtest_sfx.bgm_clip.is_empty() {
+                    self.doc.studio.playtest_sfx.bgm_clip = b_rel;
+                }
+                self.dirty = true;
+                self.log(format!("{} archivos WAV generados y asignados a Playtest.", v.len()));
+            }
+            Err(e) => self.log(format!("ERROR SFX: {e}")),
+        }
+        self.content_browser.clear_thumbnails();
+        self.content_browser.scan(self.project.as_ref().map(|m| m.root_dir.as_path()), &self.engine_root);
+    }
+
+    fn handle_content_action(&mut self, action: ContentAction) {
+        match action {
+            ContentAction::Refresh => {
+                self.content_browser.clear_thumbnails();
+                self.content_browser.scan(self.project.as_ref().map(|m| m.root_dir.as_path()), &self.engine_root);
+            }
+            ContentAction::ImportExternalFile => self.import_external_asset_dialog("any"),
+            ContentAction::GenerateStarterPack => self.generate_starter_asset_pack(),
+            ContentAction::OpenScene(p) => self.load_path(p),
+            ContentAction::SpawnModel(p) => {
+                let c = self.viewport.camera.target;
+                self.spawn_imported_model(&p, [c.x as f64, (c.y as f64).max(1.0), c.z as f64]);
+            }
+            ContentAction::BindModelToSelected(p) => {
+                if let Some(PickTarget::Object(idx)) = self.primary {
+                    if let Some(o) = self.doc.objects.get(idx) {
+                        let name = o.name.clone();
+                        let rel = self.to_relative_asset_path(&p);
+                        self.doc.studio.mesh_bindings.insert(
+                            name,
+                            MeshBinding { asset_path: rel, normalize: true, flip_uv_v: false },
+                        );
+                        self.refresh_asset_caches();
+                        self.dirty = true;
+                    }
+                }
+            }
+            ContentAction::AssignAlbedo(p) => {
+                if let Some(mat) = self.doc.materials.get(self.selected_material) {
+                    let mname = mat.name.clone();
+                    let rel = self.to_relative_asset_path(&p);
+                    self.doc.studio.material_textures.entry(mname.clone()).or_default().albedo_path = Some(rel);
+                    self.viewport.invalidate_texture_uploads();
+                    self.refresh_asset_caches();
+                    self.dirty = true;
+                    self.log(format!("Albedo asignado a material '{mname}'."));
+                }
+            }
+            ContentAction::AssignNormal(p) => {
+                if let Some(mat) = self.doc.materials.get(self.selected_material) {
+                    let mname = mat.name.clone();
+                    let rel = self.to_relative_asset_path(&p);
+                    self.doc.studio.material_textures.entry(mname.clone()).or_default().normal_path = Some(rel);
+                    self.viewport.invalidate_texture_uploads();
+                    self.refresh_asset_caches();
+                    self.dirty = true;
+                    self.log(format!("Normal Map asignado a material '{mname}'."));
+                }
+            }
+            ContentAction::AssignHdri(p) => {
+                let rel = self.to_relative_asset_path(&p);
+                self.doc.studio.hdri_sky_path = Some(rel);
+                self.viewport.invalidate_texture_uploads();
+                self.refresh_asset_caches();
+                self.dirty = true;
+                self.log("Cielo HDRI actualizado.");
+            }
+            ContentAction::PreviewAudio(p) => {
+                self.audio.play_sfx_file(&p);
+            }
+            ContentAction::SpawnAudioEmitter(p) => {
+                let c = self.viewport.camera.target;
+                let n = self.doc.studio.audio_emitters.len() + 1;
+                let rel = self.to_relative_asset_path(&p);
+                self.doc.studio.audio_emitters.push(AudioEmitter {
+                    name: format!("Audio_{n}"),
+                    clip_path: rel,
+                    position: [c.x as f64, c.y as f64, c.z as f64],
+                    ..Default::default()
+                });
+                self.dirty = true;
+                self.viewport.mark_dirty();
+            }
+            ContentAction::InstantiatePrefab(p) => {
+                if let Ok(txt) = fs::read_to_string(&p) {
+                    if let Ok(pf) = serde_json::from_str::<CustomPrefab>(&txt) {
+                        let c = self.viewport.camera.target;
+                        self.instantiate_user_prefab(&pf, [c.x as f64, 0.0, c.z as f64]);
+                    }
+                }
+            }
         }
     }
 
@@ -576,6 +1152,84 @@ impl EditorApp {
                 self.viewport.camera.reset_to_scene(glam::Vec3::new(0.0, 6.0, -10.0), 28.0);
                 self.log(format!("Pagoda Imperial generada ({} objetos).", self.doc.objects.len()));
             }
+            "volcano_fort" => {
+                self.doc = generate_volcanic_fortress(self.gen_seed);
+                self.hidden.clear();
+                self.locked.clear();
+                self.select_single(Some(PickTarget::Object(0)));
+                self.viewport.camera.reset_to_scene(glam::Vec3::new(0.0, 3.0, -12.0), 30.0);
+                self.apply_studio_mood("volcano");
+                self.log(format!("Fortaleza Volcánica generada ({} objetos).", self.doc.objects.len()));
+            }
+            "ice_citadel" => {
+                self.doc = generate_ice_citadel(self.gen_seed);
+                self.hidden.clear();
+                self.locked.clear();
+                self.select_single(Some(PickTarget::Object(0)));
+                self.viewport.camera.reset_to_scene(glam::Vec3::new(0.0, 2.5, -12.0), 28.0);
+                self.apply_studio_mood("arctic");
+                self.log(format!("Ciudadela Helada generada ({} objetos).", self.doc.objects.len()));
+            }
+            "racing_circuit" => {
+                self.doc = generate_racing_circuit(self.gen_seed);
+                self.hidden.clear();
+                self.locked.clear();
+                self.select_single(Some(PickTarget::Object(0)));
+                self.viewport.camera.reset_to_scene(glam::Vec3::new(8.0, 2.0, -6.0), 28.0);
+                self.log(format!("Circuito de Velocidad generado ({} objetos).", self.doc.objects.len()));
+            }
+            "pirate_cove" => {
+                self.doc = generate_pirate_cove(self.gen_seed);
+                self.hidden.clear();
+                self.locked.clear();
+                self.select_single(Some(PickTarget::Object(0)));
+                self.viewport.show_water = true;
+                self.viewport.water_level = 0.05;
+                self.viewport.camera.reset_to_scene(glam::Vec3::new(0.0, 2.5, -6.0), 28.0);
+                self.log(format!("Bahía Pirata generada ({} objetos).", self.doc.objects.len()));
+            }
+            "space_station" => {
+                self.doc = generate_space_station(self.gen_seed);
+                self.hidden.clear();
+                self.locked.clear();
+                self.select_single(Some(PickTarget::Object(0)));
+                self.viewport.light_studio.auto_light_scene(&self.doc);
+                self.viewport.camera.reset_to_scene(glam::Vec3::new(0.0, 3.0, -10.0), 30.0);
+                self.log(format!("Estación Espacial generada (baja gravedad, {} objetos).", self.doc.objects.len()));
+            }
+            "pyramid" => {
+                self.doc = generate_ancient_pyramid(self.gen_seed);
+                self.hidden.clear();
+                self.locked.clear();
+                self.select_single(Some(PickTarget::Object(0)));
+                self.viewport.camera.reset_to_scene(glam::Vec3::new(0.0, 4.0, -10.0), 30.0);
+                self.log(format!("Pirámide Antigua generada ({} objetos).", self.doc.objects.len()));
+            }
+            "cloud_temple" => {
+                self.doc = generate_cloud_temple(self.gen_seed);
+                self.hidden.clear();
+                self.locked.clear();
+                self.select_single(Some(PickTarget::Object(0)));
+                self.viewport.camera.reset_to_scene(glam::Vec3::new(0.0, 4.5, -4.0), 28.0);
+                self.log(format!("Templo en las Nubes generado ({} objetos).", self.doc.objects.len()));
+            }
+            "scifi_lab" => {
+                self.doc = generate_scifi_lab(self.gen_seed);
+                self.hidden.clear();
+                self.locked.clear();
+                self.select_single(Some(PickTarget::Object(0)));
+                self.viewport.light_studio.auto_light_scene(&self.doc);
+                self.viewport.camera.reset_to_scene(glam::Vec3::new(0.0, 3.0, -10.0), 28.0);
+                self.log(format!("Laboratorio Sci-Fi generado ({} objetos).", self.doc.objects.len()));
+            }
+            "medieval_village" => {
+                self.doc = generate_medieval_village(self.gen_seed);
+                self.hidden.clear();
+                self.locked.clear();
+                self.select_single(Some(PickTarget::Object(0)));
+                self.viewport.camera.reset_to_scene(glam::Vec3::new(0.0, 2.5, -10.0), 30.0);
+                self.log(format!("Aldea Medieval generada ({} objetos).", self.doc.objects.len()));
+            }
             _ => {
                 let n = match id {
                     "castle" => generate_castle_citadel(&mut self.doc, origin, self.gen_seed),
@@ -654,6 +1308,68 @@ impl EditorApp {
         }
     }
 
+    fn export_stl_direct(&mut self) {
+        let stem = self.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "nivel".into());
+        let out_path = self.engine_root.join("build").join(format!("{stem}.stl"));
+        match export_stl_ascii(&out_path, self.viewport.current_mesh(), &stem) {
+            Ok(tris) => self.log(format!("STL 3D exportado: {} ({tris} triángulos).", out_path.display())),
+            Err(e) => self.log(format!("ERROR exportando STL: {e}")),
+        }
+    }
+
+    fn export_svg_direct(&mut self) {
+        let stem = self.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "nivel".into());
+        let out_path = self.engine_root.join("build").join(format!("{stem}_plano.svg"));
+        match export_svg_blueprint(&out_path, &self.doc) {
+            Ok(()) => self.log(format!("Plano vectorial SVG exportado: {}", out_path.display())),
+            Err(e) => self.log(format!("ERROR exportando SVG: {e}")),
+        }
+    }
+
+    fn export_html_direct(&mut self) {
+        let stem = self.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "nivel".into());
+        let rep = validate_reachability(&self.doc);
+        let out_path = self.engine_root.join("build").join(format!("{stem}_ficha.html"));
+        match export_html_level_sheet(&out_path, &self.doc, &stem, &rep.summary) {
+            Ok(()) => self.log(format!("Ficha HTML exportada: {}", out_path.display())),
+            Err(e) => self.log(format!("ERROR exportando HTML: {e}")),
+        }
+    }
+
+    fn export_full_pack_direct(&mut self) {
+        let stem = self.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "nivel".into());
+        let dir = self.engine_root.join("build").join(format!("pack_{stem}"));
+        let rep = validate_reachability(&self.doc);
+        let bmp = self.viewport.capture_viewport_rgba().ok();
+        let bmp_ref = bmp.as_ref().map(|(w, h, d)| (*w, *h, d.as_slice()));
+        match export_full_level_pack(&dir, &stem, &self.doc, self.viewport.current_mesh(), &rep.summary, bmp_ref) {
+            Ok(n) => self.log(format!("Pack Completo exportado ({n} archivos) en {}.", dir.display())),
+            Err(e) => self.log(format!("ERROR exportando Pack Completo: {e}")),
+        }
+    }
+
+    fn export_timeline_sequence_24(&mut self) {
+        if self.timeline.keyframes.len() < 2 {
+            self.log("AVISO: añade al menos 2 keyframes o usa 'Planos Cine' antes de exportar la secuencia.");
+            return;
+        }
+        let dir = self.engine_root.join("build").join("secuencia");
+        let _ = fs::create_dir_all(&dir);
+        let dur = self.timeline.duration.max(1.0);
+        let mut ok = 0usize;
+        for i in 0..24usize {
+            let t = dur * (i as f32) / 23.0;
+            if let Some((tgt, yaw, pitch, dist)) = self.timeline.sample_camera(t) {
+                if let Ok((w, h, rgba)) = self.viewport.capture_at_camera(&self.doc, &self.hidden, tgt, yaw, pitch, dist) {
+                    if write_bmp_rgba(&dir.join(format!("frame_{:03}.bmp", i + 1)), w, h, &rgba).is_ok() {
+                        ok += 1;
+                    }
+                }
+            }
+        }
+        self.log(format!("Secuencia exportada: {ok}/24 fotogramas BMP en {}.", dir.display()));
+    }
+
     fn sync_camera_rail(&mut self) {
         self.viewport.timeline_camera_samples.clear();
         if self.timeline.keyframes.len() >= 2 {
@@ -703,11 +1419,15 @@ impl EditorApp {
     }
 
     fn autosave_path(&self) -> PathBuf {
-        self.path.with_extension("autosave.json")
+        autosave_path_for(&self.path)
     }
 
     fn autosave_tick(&mut self) {
-        if self.dirty && self.last_autosave.elapsed() >= Duration::from_secs(60) {
+        if self.prefs.autosave_enabled
+            && self.dirty
+            && self.last_autosave.elapsed() >= Duration::from_secs(self.prefs.autosave_interval_secs.max(15))
+        {
+            self.sync_studio_into_doc();
             let p = self.autosave_path();
             if self.doc.save(&p).is_ok() {
                 self.log(format!("Autoguardado: {}", p.display()));
@@ -717,9 +1437,13 @@ impl EditorApp {
     }
 
     fn recover_autosave(&mut self) {
-        let p = self.autosave_path();
+        let p = self.autosave_recovery_path.clone().unwrap_or_else(|| self.autosave_path());
         if p.exists() {
+            let orig_path = self.path.clone();
             self.load_path(p);
+            self.path = orig_path;
+            self.dirty = true;
+            self.autosave_recovery_path = None;
         } else {
             self.log("No existe ningún archivo de autoguardado para esta escena.");
         }
@@ -832,19 +1556,24 @@ impl EditorApp {
 
     fn instantiate_user_prefab(&mut self, pf: &CustomPrefab, origin: [f64; 3]) {
         self.history.snapshot(format!("Prefab {}", pf.name), &self.doc);
-        let created = instantiate_custom_prefab(&mut self.doc, pf, origin);
+        let created = instantiate_linked_prefab(&mut self.doc, pf, origin);
         self.selected_objects = created.into_iter().collect();
         self.primary = self.selected_objects.iter().next().copied().map(PickTarget::Object);
         self.sync_rename_buf();
         self.dirty = true;
         self.viewport.mark_dirty();
-        self.log(format!("Prefab '{}' instanciado ({} piezas).", pf.name, pf.objects.len()));
+        self.log(format!("Prefab vinculado '{}' instanciado ({} piezas).", pf.name, pf.objects.len()));
     }
 
     fn save(&mut self) -> bool {
+        self.sync_studio_into_doc();
         match self.doc.save(&self.path) {
             Ok(()) => {
                 self.dirty = false;
+                remove_autosave(&self.path);
+                self.autosave_recovery_path = None;
+                self.prefs.push_recent_file(&self.path);
+                let _ = self.prefs.save(&self.engine_root);
                 self.recent_files = scan_scene_files(&self.engine_root);
                 self.log(format!("Guardado: {}", self.path.display()));
                 true
@@ -870,7 +1599,11 @@ impl EditorApp {
                 self.select_single(first);
                 self.dirty = false;
                 self.diagnostics_report.clear();
+                self.autosave_recovery_path = has_newer_autosave(&self.path);
+                self.prefs.push_recent_file(&self.path);
+                let _ = self.prefs.save(&self.engine_root);
                 self.recent_files = scan_scene_files(&self.engine_root);
+                self.apply_studio_from_doc();
                 self.log(format!("Abierto: {}", self.path.display()));
             }
             Err(e) => self.log(format!("ERROR abriendo {}: {e}", p.display())),
@@ -1068,7 +1801,15 @@ impl EditorApp {
         obj.material = Some(self.selected_material.min(self.doc.materials.len() - 1));
         self.doc.objects.push(obj);
         let idx = self.doc.objects.len() - 1;
-        self.select_single(Some(PickTarget::Object(idx)));
+        let sym_created = expand_with_symmetry(&mut self.doc, &[idx], self.viewport.symmetry);
+        self.selected_objects.clear();
+        self.selected_objects.insert(idx);
+        for s in sym_created {
+            self.selected_objects.insert(s);
+        }
+        self.primary = Some(PickTarget::Object(idx));
+        self.sync_rename_buf();
+        self.viewport.mark_dirty();
         self.dirty = true;
         self.log(format!("Añadido '{name}' ({prefix})."));
     }
@@ -1221,15 +1962,60 @@ impl EditorApp {
     fn toggle_playtest(&mut self) {
         if self.viewport.playtest.active {
             self.viewport.playtest.stop();
+            self.viewport.game_screen = GameScreenState::Playing;
             self.log("Playtest finalizado.");
         } else {
             self.viewport.sim_playing = false;
             self.viewport.spline.active = false;
             self.viewport.brush.mode = BrushMode::None;
             self.viewport.playtest.start(&self.doc);
-            self.log("Playtest iniciado (WASD mover · Espacio saltar · F5/Esc salir).");
+            self.viewport.game_screen = if self.doc.studio.hud.show_main_menu_in_game {
+                GameScreenState::MainMenu
+            } else {
+                GameScreenState::Playing
+            };
+            self.log("Playtest iniciado (WASD mover · Espacio saltar · J atacar · E interactuar · F5/Esc salir).");
         }
         self.viewport.mark_dirty();
+    }
+
+    fn handle_hud_action(&mut self, act: HudOverlayAction, ctx: &egui::Context) {
+        match act {
+            HudOverlayAction::StartGame => {
+                self.viewport.playtest.restart(&self.doc);
+                self.viewport.game_screen = GameScreenState::Playing;
+                self.viewport.mark_dirty();
+            }
+            HudOverlayAction::Resume => {
+                self.viewport.game_screen = GameScreenState::Playing;
+            }
+            HudOverlayAction::Restart => {
+                self.viewport.playtest.restart(&self.doc);
+                self.viewport.game_screen = GameScreenState::Playing;
+                self.viewport.mark_dirty();
+            }
+            HudOverlayAction::ReturnToMenu => {
+                self.viewport.game_screen = GameScreenState::MainMenu;
+            }
+            HudOverlayAction::NextLevel => {
+                if let Some(m) = self.standalone.clone() {
+                    let next = self.standalone_level_idx + 1;
+                    if let Some(np) = m.level_path(next) {
+                        if np.is_file() {
+                            self.load_path(np);
+                            self.standalone_level_idx = next;
+                            self.viewport.has_next_level = next + 1 < m.levels.len();
+                            self.viewport.playtest.restart(&self.doc);
+                            self.viewport.game_screen = GameScreenState::Playing;
+                            self.viewport.mark_dirty();
+                        }
+                    }
+                }
+            }
+            HudOverlayAction::QuitGame => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
     }
 
     fn toggle_spline(&mut self) {
@@ -1327,6 +2113,7 @@ impl EditorApp {
             self.hidden.remove(&name);
             self.locked.remove(&name);
         }
+        cleanup_stale_links(&mut self.doc);
         self.selected_objects.clear();
         self.clamp_selection();
         self.sync_rename_buf();
@@ -1414,6 +2201,48 @@ impl EditorApp {
             PaletteItem { category: "Vista", label: "Split Compare: Toon".into(), action: PaletteAction::SetCompareMode(5) },
             PaletteItem { category: "Vista", label: "Split Compare: Arcilla".into(), action: PaletteAction::SetCompareMode(6) },
             PaletteItem { category: "Vista", label: "Split Compare: Holograma".into(), action: PaletteAction::SetCompareMode(7) },
+            PaletteItem { category: "Vista", label: "Sombreado: CAD Técnico".into(), action: PaletteAction::SetShading(8) },
+            PaletteItem { category: "Vista", label: "Sombreado: Mapa de Calor / Altura".into(), action: PaletteAction::SetShading(9) },
+            PaletteItem { category: "Herramienta", label: "Constructor Voxel 3D (B)".into(), action: PaletteAction::ToggleVoxelMode },
+            PaletteItem { category: "Luces", label: "Auto-iluminar escena (Estudio 3D)".into(), action: PaletteAction::AutoLightScene },
+            PaletteItem { category: "Color", label: "Grading: Neutro".into(), action: PaletteAction::SetColorGrade(0) },
+            PaletteItem { category: "Color", label: "Grading: Cinematográfico".into(), action: PaletteAction::SetColorGrade(1) },
+            PaletteItem { category: "Color", label: "Grading: Noir".into(), action: PaletteAction::SetColorGrade(2) },
+            PaletteItem { category: "Color", label: "Grading: Warm Retro".into(), action: PaletteAction::SetColorGrade(3) },
+            PaletteItem { category: "Color", label: "Grading: Cyber Frío".into(), action: PaletteAction::SetColorGrade(4) },
+            PaletteItem { category: "Color", label: "Grading: Esmeralda".into(), action: PaletteAction::SetColorGrade(5) },
+            PaletteItem { category: "Arquitecto", label: "Generar Acueducto con Arcos".into(), action: PaletteAction::GenerateArchitect("aqueduct") },
+            PaletteItem { category: "Arquitecto", label: "Generar Cúpula / Domo".into(), action: PaletteAction::GenerateArchitect("dome") },
+            PaletteItem { category: "Arquitecto", label: "Generar Túnel Abovedado".into(), action: PaletteAction::GenerateArchitect("tunnel") },
+            PaletteItem { category: "Arquitecto", label: "Generar Torre Espiral".into(), action: PaletteAction::GenerateArchitect("spiral_tower") },
+            PaletteItem { category: "Bioma v3", label: "Generar Fortaleza Volcánica".into(), action: PaletteAction::GenerateWorld("volcano_fort") },
+            PaletteItem { category: "Bioma v3", label: "Generar Ciudadela Helada".into(), action: PaletteAction::GenerateWorld("ice_citadel") },
+            PaletteItem { category: "Bioma v3", label: "Generar Circuito de Velocidad".into(), action: PaletteAction::GenerateWorld("racing_circuit") },
+            PaletteItem { category: "Vista", label: "Sombreado: Plano Azul 3D".into(), action: PaletteAction::SetShading(10) },
+            PaletteItem { category: "Vista", label: "Sombreado: Cromo / Oro Studio".into(), action: PaletteAction::SetShading(11) },
+            PaletteItem { category: "Vista", label: "Alternar monitor PiP GPU".into(), action: PaletteAction::TogglePip },
+            PaletteItem { category: "Física", label: "Asentar selección con gravedad".into(), action: PaletteAction::SettleSelection },
+            PaletteItem { category: "Exportar", label: "Exportar malla 3D STL (.stl)".into(), action: PaletteAction::ExportStl },
+            PaletteItem { category: "Exportar", label: "Exportar plano vectorial (.svg)".into(), action: PaletteAction::ExportSvg },
+            PaletteItem { category: "Exportar", label: "Exportar ficha interactiva (.html)".into(), action: PaletteAction::ExportHtmlSheet },
+            PaletteItem { category: "Diseño", label: "Layout: Arquitecto 2D + 3D".into(), action: PaletteAction::ApplyWorkspace("architect") },
+            PaletteItem { category: "Diseño", label: "Layout: LookDev & Luces".into(), action: PaletteAction::ApplyWorkspace("lookdev") },
+            PaletteItem { category: "Diseño", label: "Layout: Enfoque Limpio".into(), action: PaletteAction::ApplyWorkspace("focus") },
+            PaletteItem { category: "Fantasía", label: "Generar Bahía Pirata".into(), action: PaletteAction::GenerateWorld("pirate_cove") },
+            PaletteItem { category: "Fantasía", label: "Generar Estación Espacial".into(), action: PaletteAction::GenerateWorld("space_station") },
+            PaletteItem { category: "Fantasía", label: "Generar Pirámide Antigua".into(), action: PaletteAction::GenerateWorld("pyramid") },
+            PaletteItem { category: "Vista", label: "Sombreado: Synthwave 80s".into(), action: PaletteAction::SetShading(12) },
+            PaletteItem { category: "Vista", label: "Sombreado: Visión Nocturna (NVG)".into(), action: PaletteAction::SetShading(13) },
+            PaletteItem { category: "Cine", label: "Generar Órbita 360° (Timeline)".into(), action: PaletteAction::GenerateOrbitKeyframes },
+            PaletteItem { category: "Vista", label: "Modo Presentación (F11)".into(), action: PaletteAction::TogglePresentation },
+            PaletteItem { category: "Exportar", label: "Exportar Pack Completo (7 archivos)".into(), action: PaletteAction::ExportFullPack },
+            PaletteItem { category: "Campaña", label: "Generar Campaña de 5 Niveles".into(), action: PaletteAction::GenerateCampaign },
+            PaletteItem { category: "Mega-Mundo", label: "Generar Templo en las Nubes".into(), action: PaletteAction::GenerateWorld("cloud_temple") },
+            PaletteItem { category: "Mega-Mundo", label: "Generar Laboratorio Sci-Fi".into(), action: PaletteAction::GenerateWorld("scifi_lab") },
+            PaletteItem { category: "Mega-Mundo", label: "Generar Aldea Medieval".into(), action: PaletteAction::GenerateWorld("medieval_village") },
+            PaletteItem { category: "Vista", label: "Sombreado: Pixel Art (Bayer 4×4)".into(), action: PaletteAction::SetShading(14) },
+            PaletteItem { category: "Vista", label: "Sombreado: Cómic (Semitonos)".into(), action: PaletteAction::SetShading(15) },
+            PaletteItem { category: "Vista", label: "Sombreado: Térmico (FLIR)".into(), action: PaletteAction::SetShading(16) },
             PaletteItem { category: "Acción", label: "Jugar escena actual".into(), action: PaletteAction::PlayScene },
             PaletteItem { category: "Acción", label: "Jugar Valle del Arco".into(), action: PaletteAction::PlayValley },
             PaletteItem { category: "Acción", label: "Deshacer (Ctrl+Z)".into(), action: PaletteAction::Undo },
@@ -1573,8 +2402,91 @@ impl EditorApp {
                     5 => Some(ShadingMode::Toon),
                     6 => Some(ShadingMode::Clay),
                     7 => Some(ShadingMode::XRay),
+                    8 => Some(ShadingMode::TechCad),
+                    9 => Some(ShadingMode::HeatMap),
+                    10 => Some(ShadingMode::Blueprint),
+                    11 => Some(ShadingMode::MatcapGold),
+                    12 => Some(ShadingMode::Synthwave),
+                    13 => Some(ShadingMode::NightVision),
+                    14 => Some(ShadingMode::PixelArt),
+                    15 => Some(ShadingMode::Comic),
+                    16 => Some(ShadingMode::Thermal),
                     _ => None,
                 };
+            }
+            PaletteAction::ToggleVoxelMode => {
+                self.viewport.voxel.active = !self.viewport.voxel.active;
+                if self.viewport.voxel.active {
+                    self.viewport.sculpt.tool = SculptTool::None;
+                    self.viewport.brush.mode = BrushMode::None;
+                    self.viewport.spline.active = false;
+                }
+                self.viewport.mark_dirty();
+            }
+            PaletteAction::AutoLightScene => {
+                self.viewport.light_studio.auto_light_scene(&self.doc);
+                self.viewport.mark_dirty();
+                self.log(format!("Auto-iluminación creada ({} luces).", self.viewport.light_studio.lights.len()));
+            }
+            PaletteAction::SetColorGrade(g) => {
+                self.viewport.post_fx.grade = match g {
+                    1 => ColorGrade::Cinematic,
+                    2 => ColorGrade::Noir,
+                    3 => ColorGrade::WarmRetro,
+                    4 => ColorGrade::CyberCold,
+                    5 => ColorGrade::Emerald,
+                    _ => ColorGrade::Neutral,
+                };
+            }
+            PaletteAction::GenerateArchitect(kind) => {
+                let t = self.viewport.camera.target;
+                let origin = [(t.x as f64).round(), 0.0, (t.z as f64).round()];
+                self.history.snapshot(format!("Arquitecto {kind}"), &self.doc);
+                let n = match kind {
+                    "aqueduct" => generate_aqueduct_bridge(&mut self.doc, origin, self.arch_param_n, self.arch_param_size),
+                    "dome" => generate_dome(&mut self.doc, origin, self.arch_param_size, self.arch_param_n),
+                    "tunnel" => generate_vaulted_tunnel(&mut self.doc, origin, self.arch_param_n + 2, self.arch_param_size.clamp(3.2, 7.5)),
+                    _ => generate_spiral_tower(&mut self.doc, origin, self.arch_param_n, self.arch_param_size.clamp(2.8, 7.0)),
+                };
+                self.dirty = true;
+                self.viewport.mark_dirty();
+                self.log(format!("Estructura '{kind}' generada ({n} piezas)."));
+            }
+            PaletteAction::TogglePip => self.viewport.show_pip = !self.viewport.show_pip,
+            PaletteAction::SettleSelection => {
+                let mut indices: Vec<usize> = self.selected_objects.iter().copied().collect();
+                indices.sort_unstable();
+                if !indices.is_empty() {
+                    self.history.snapshot("Asentar con gravedad", &self.doc);
+                    let n = settle_selection_instant(&mut self.doc, &indices);
+                    self.dirty = true;
+                    self.viewport.mark_dirty();
+                    self.log(format!("{n} objeto(s) asentado(s) con gravedad."));
+                }
+            }
+            PaletteAction::ExportStl => self.export_stl_direct(),
+            PaletteAction::ExportSvg => self.export_svg_direct(),
+            PaletteAction::ExportHtmlSheet => self.export_html_direct(),
+            PaletteAction::ApplyWorkspace(p) => self.dock_state = apply_workspace_layout(p),
+            PaletteAction::GenerateOrbitKeyframes => {
+                let c = self.viewport.camera.target;
+                let d = self.viewport.camera.distance;
+                generate_orbit_keyframes(&mut self.timeline, c, d, self.viewport.camera.pitch);
+                self.sync_camera_rail();
+                self.viewport.mark_dirty();
+                self.log("Órbita 360° de 5 keyframes creada en la Línea de Tiempo.");
+            }
+            PaletteAction::TogglePresentation => self.presentation_mode = !self.presentation_mode,
+            PaletteAction::ExportFullPack => self.export_full_pack_direct(),
+            PaletteAction::GenerateCampaign => {
+                match generate_five_level_campaign(&self.engine_root) {
+                    Ok(m) => {
+                        self.log(format!("Campaña generada ({} niveles) en build/campana.json.", m.levels.len()));
+                        self.campaign = Some(m);
+                        self.bottom_tab = BottomSubTab::Campaign;
+                    }
+                    Err(e) => self.log(format!("ERROR generando campaña: {e}")),
+                }
             }
             PaletteAction::SelectUnreachable => {
                 self.reachability = Some(validate_reachability(&self.doc));
@@ -1643,6 +2555,15 @@ impl EditorApp {
                     5 => ShadingMode::Toon,
                     6 => ShadingMode::Clay,
                     7 => ShadingMode::XRay,
+                    8 => ShadingMode::TechCad,
+                    9 => ShadingMode::HeatMap,
+                    10 => ShadingMode::Blueprint,
+                    11 => ShadingMode::MatcapGold,
+                    12 => ShadingMode::Synthwave,
+                    13 => ShadingMode::NightVision,
+                    14 => ShadingMode::PixelArt,
+                    15 => ShadingMode::Comic,
+                    16 => ShadingMode::Thermal,
                     _ => ShadingMode::Pbr,
                 };
             }
@@ -1744,48 +2665,15 @@ impl EditorApp {
     }
 
     fn show_shortcuts_modal(&mut self, ctx: &egui::Context) {
-        if !self.show_shortcuts {
-            return;
+        if show_editable_shortcuts_modal(
+            ctx,
+            &mut self.show_shortcuts,
+            &mut self.prefs.keybindings,
+            &mut self.rebinding_shortcut,
+        ) {
+            let _ = self.prefs.save(&self.engine_root);
+            self.log("Atajos de teclado actualizados y guardados.");
         }
-        let mut open = self.show_shortcuts;
-        egui::Window::new("Atajos de teclado — Arco Editor v1.0")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                egui::Grid::new("shortcuts_grid").striped(true).spacing([20.0, 6.0]).show(ui, |ui| {
-                    for (key, desc) in [
-                        ("Ctrl + K", "Abrir paleta de comandos"),
-                        ("Ctrl + S", "Guardar escena"),
-                        ("Ctrl + Z / Y", "Deshacer / Rehacer"),
-                        ("Ctrl + A / C / V / D", "Seleccionar todo / Copiar / Pegar / Duplicar"),
-                        ("W / E / R / T", "Gizmo Mover / Rotar / Escalar / Universal"),
-                        ("G", "Alternar espacio Global / Local"),
-                        ("F", "Enfocar selección"),
-                        ("H", "Aislar / restaurar selección"),
-                        ("M", "Regla 3D y análisis balístico de salto"),
-                        ("Ctrl + G / I", "Agrupar / invertir selección"),
-                        ("F12", "Capturar imagen BMP del viewport"),
-                        ("F5", "Probar nivel en vivo dentro del viewport 3D"),
-                        ("P", "Activar / salir del constructor de caminos (Spline)"),
-                        ("End", "Posar selección sobre el suelo"),
-                        ("Espacio (viewport)", "Simular / parar móviles y entidades"),
-                        ("Shift + Clic", "Añadir/quitar de multiselección"),
-                        ("Arrastre Izq.", "Selección por caja (marquee)"),
-                        ("Alt + Clic", "Colocar primitiva sobre superficie"),
-                        ("Clic Der. + WASD/QE", "Orbitar y volar en cámara"),
-                        ("Clic Der. corto", "Menú contextual en superficie"),
-                        ("Ctrl + 1..6 / 1..6", "Guardar / ir a marcador de cámara"),
-                        ("F1", "Abrir/cerrar esta ayuda"),
-                    ] {
-                        ui.label(RichText::new(key).monospace().strong().color(theme::ACCENT_TEXT));
-                        ui.label(desc);
-                        ui.end_row();
-                    }
-                });
-            });
-        self.show_shortcuts = open;
     }
 
     fn show_context_menu(&mut self, ctx: &egui::Context) {
@@ -1850,6 +2738,61 @@ impl EditorApp {
                         do_del = true;
                         close = true;
                     }
+                    ui.separator();
+                    if ui.button("Editar Malla (Vértice/Cara)").clicked() {
+                        if let Some(PickTarget::Object(idx)) = self.primary {
+                            if let Some(o) = self.doc.objects.get(idx) {
+                                let name = o.name.clone();
+                                let kind = o.kind.clone();
+                                self.doc
+                                    .studio
+                                    .editable_meshes
+                                    .entry(name.clone())
+                                    .or_insert_with(|| EditableMesh::from_primitive(&kind));
+                                self.viewport.mesh_edit.active = true;
+                                self.viewport.mesh_edit.target_object = Some(name);
+                                self.world_tab = WorldSubTab::MeshEdit;
+                                self.viewport.mark_dirty();
+                                self.dirty = true;
+                            }
+                        }
+                        close = true;
+                    }
+                    if ui.button("Esculpir Terreno Aquí").clicked() {
+                        if self.doc.studio.heightmap.is_none() {
+                            let mut hm = HeightmapTerrain::default();
+                            hm.generate_preset("hills", self.gen_seed);
+                            self.doc.studio.heightmap = Some(hm);
+                            self.dirty = true;
+                        }
+                        self.viewport.terrain_sculpt_active = true;
+                        self.world_tab = WorldSubTab::Heightmap;
+                        self.viewport.mark_dirty();
+                        close = true;
+                    }
+                    if ui.button("+ Fuego (Partículas HDR)").clicked() {
+                        let n = self.doc.studio.particle_emitters.len() + 1;
+                        self.doc.studio.particle_emitters.push(ParticleEmitter::from_preset(
+                            format!("Fuego_{n}"),
+                            ParticlePreset::Fire,
+                            [hit[0], hit[1] + 0.3, hit[2]],
+                        ));
+                        self.sim_tab = SimLogicSubTab::Particles;
+                        self.dirty = true;
+                        close = true;
+                    }
+                    if ui.button("+ Emisor Audio aquí").clicked() {
+                        let n = self.doc.studio.audio_emitters.len() + 1;
+                        self.doc.studio.audio_emitters.push(AudioEmitter {
+                            name: format!("Audio_{n}"),
+                            position: [hit[0], hit[1] + 1.0, hit[2]],
+                            ..Default::default()
+                        });
+                        self.sim_tab = SimLogicSubTab::Audio;
+                        self.dirty = true;
+                        self.viewport.mark_dirty();
+                        close = true;
+                    }
                 });
             });
 
@@ -1878,6 +2821,9 @@ impl EditorApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) -> bool {
+        if self.rebinding_shortcut.is_some() {
+            return false;
+        }
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::K)) {
             self.palette.toggle();
             return false;
@@ -1888,6 +2834,9 @@ impl EditorApp {
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
             self.show_shortcuts = !self.show_shortcuts;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.presentation_mode = !self.presentation_mode;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F5)) {
             self.toggle_playtest();
@@ -1941,7 +2890,21 @@ impl EditorApp {
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::V)) {
                 self.paste_clipboard();
             }
-            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::D)) {
+            if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::D)) {
+                let mut indices: Vec<usize> = self.selected_objects.iter().copied().collect();
+                indices.sort_unstable();
+                if !indices.is_empty() {
+                    let off = self.last_dup_offset;
+                    self.history.snapshot("Duplicar con offset", &self.doc);
+                    let created = self.doc.linear_array(&indices, 1, off);
+                    self.selected_objects = created.into_iter().collect();
+                    self.primary = self.selected_objects.iter().next().copied().map(PickTarget::Object);
+                    self.sync_rename_buf();
+                    self.dirty = true;
+                    self.viewport.mark_dirty();
+                    self.log(format!("Duplicado con desplazamiento ({:.1}, {:.1}, {:.1}).", off[0], off[1], off[2]));
+                }
+            } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::D)) {
                 self.duplicate_selected();
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::G)) {
@@ -1950,17 +2913,47 @@ impl EditorApp {
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::I)) {
                 self.invert_selection();
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+            let k_del = self.prefs.keybindings.egui_key(ShortcutAction::Delete).unwrap_or(egui::Key::Delete);
+            let k_iso = self.prefs.keybindings.egui_key(ShortcutAction::Isolate).unwrap_or(egui::Key::H);
+            let k_vox = self.prefs.keybindings.egui_key(ShortcutAction::VoxelMode).unwrap_or(egui::Key::B);
+            let k_mesh = self.prefs.keybindings.egui_key(ShortcutAction::MeshEditMode).unwrap_or(egui::Key::M);
+            let k_terr = self.prefs.keybindings.egui_key(ShortcutAction::TerrainSculptMode).unwrap_or(egui::Key::N);
+            if ctx.input(|i| i.key_pressed(k_del)) {
                 self.delete_selected();
             }
             if ctx.input(|i| i.key_pressed(egui::Key::End)) {
                 self.drop_selected_to_floor();
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::H)) {
+            if ctx.input(|i| i.key_pressed(k_iso)) {
                 self.toggle_isolate();
             }
             if ctx.input(|i| i.key_pressed(egui::Key::P)) {
                 self.toggle_spline();
+            }
+            if ctx.input(|i| i.key_pressed(k_mesh)) {
+                self.viewport.mesh_edit.active = !self.viewport.mesh_edit.active;
+                if self.viewport.mesh_edit.active {
+                    self.world_tab = WorldSubTab::MeshEdit;
+                    self.viewport.terrain_sculpt_active = false;
+                }
+                self.viewport.mark_dirty();
+            }
+            if ctx.input(|i| i.key_pressed(k_terr)) {
+                self.viewport.terrain_sculpt_active = !self.viewport.terrain_sculpt_active;
+                if self.viewport.terrain_sculpt_active {
+                    self.world_tab = WorldSubTab::Heightmap;
+                    self.viewport.mesh_edit.active = false;
+                }
+                self.viewport.mark_dirty();
+            }
+            if ctx.input(|i| i.key_pressed(k_vox)) {
+                self.viewport.voxel.active = !self.viewport.voxel.active;
+                if self.viewport.voxel.active {
+                    self.viewport.sculpt.tool = SculptTool::None;
+                    self.viewport.brush.mode = BrushMode::None;
+                    self.viewport.spline.active = false;
+                }
+                self.viewport.mark_dirty();
             }
             // Marcadores de cámara 1..6 (Ctrl+N guarda, N recuerda)
             let num_keys = [
@@ -2027,11 +3020,49 @@ impl EditorApp {
                     .corner_radius(3.0)
                     .inner_margin(egui::Margin::symmetric(5, 1))
                     .show(ui, |ui| {
-                        ui.label(RichText::new("v2.0").monospace().size(10.5).color(theme::ACCENT_TEXT));
+                        ui.label(RichText::new("v7.0").monospace().size(10.5).color(theme::ACCENT_TEXT));
                     });
+                if let Some(proj) = &self.project {
+                    ui.label(RichText::new(format!("[{}]", proj.name)).small().color(theme::INFO));
+                }
                 ui.separator();
 
                 ui.menu_button("Archivo", |ui| {
+                    if ui.button("Nuevo Proyecto...").clicked() {
+                        self.new_project_dialog();
+                        ui.close_menu();
+                    }
+                    if ui.button("Abrir Proyecto...").clicked() {
+                        self.open_project_dialog();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Importar Modelo 3D (.glb/.gltf/.obj)...").clicked() {
+                        self.import_external_asset_dialog("model");
+                        ui.close_menu();
+                    }
+                    if ui.button("Importar Textura PBR / HDRI...").clicked() {
+                        self.import_external_asset_dialog("texture");
+                        ui.close_menu();
+                    }
+                    if ui.button("Importar Audio (.wav/.mp3)...").clicked() {
+                        self.import_external_asset_dialog("audio");
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if !self.prefs.recent_files.is_empty() {
+                        let recents = self.prefs.recent_files.clone();
+                        ui.menu_button("Recientes", |ui| {
+                            for r in recents {
+                                let p = PathBuf::from(&r);
+                                let lbl = p.file_name().and_then(|s| s.to_str()).unwrap_or(&r);
+                                if ui.button(lbl).on_hover_text(&r).clicked() {
+                                    self.load_path(p);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                    }
                     if ui.button("Nuevo (Estudio)").clicked() {
                         self.history.snapshot("Nueva escena estudio", &self.doc);
                         self.doc = SceneDocument::showcase();
@@ -2087,6 +3118,42 @@ impl EditorApp {
                     if ui.button("Exportar Informe de Nivel (.md)").clicked() {
                         self.export_markdown_report();
                         ui.close_menu();
+                    }
+                    if ui.button("Exportar STL 3D (.stl)").clicked() {
+                        self.export_stl_direct();
+                        ui.close_menu();
+                    }
+                    if ui.button("Exportar Plano Vectorial (.svg)").clicked() {
+                        self.export_svg_direct();
+                        ui.close_menu();
+                    }
+                    if ui.button("Exportar Ficha Interactiva (.html)").clicked() {
+                        self.export_html_direct();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Exportar Pack Completo (7 archivos)").clicked() {
+                        self.export_full_pack_direct();
+                        ui.close_menu();
+                    }
+                    if ui.button("Exportar Juego Portable (.exe)...").clicked() {
+                        self.packager_cfg.game_name = self.doc.studio.hud.game_title.clone();
+                        self.packager_open = true;
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button("Diseño", |ui| {
+                    for (lbl, id) in [
+                        ("Estudio Completo", "full"),
+                        ("Arquitecto 2D + 3D", "architect"),
+                        ("LookDev & Luces", "lookdev"),
+                        ("Enfoque Limpio", "focus"),
+                    ] {
+                        if ui.button(lbl).clicked() {
+                            self.dock_state = apply_workspace_layout(id);
+                            ui.close_menu();
+                        }
                     }
                 });
 
@@ -2390,30 +3457,201 @@ impl TabViewer for ArcoTabs<'_> {
             Tab::Viewport => "Viewport 3D".into(),
             Tab::Blueprint => "Plano 2D".into(),
             Tab::Inspector => "Inspector".into(),
-            Tab::Materials => "Materiales".into(),
-            Tab::Environment => "Entorno".into(),
-            Tab::WorldPainter => "Mundo & Biomas".into(),
-            Tab::Generators => "Generador".into(),
-            Tab::Graph => "Grafo".into(),
-            Tab::FilesConsole => "Diagnóstico / Consola".into(),
-            Tab::Timeline => "Línea de Tiempo".into(),
+            Tab::LookDev => "LookDev".into(),
+            Tab::WorldStudio => "Mundo".into(),
+            Tab::SimLogic => "Sim & Audio".into(),
+            Tab::BottomPanel => "Estudio Inferior".into(),
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
         match tab {
             Tab::Hierarchy => self.show_hierarchy(ui),
-            Tab::Library => self.show_library(ui),
+            Tab::Library => {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.app.library_tab, LibrarySubTab::Kitbash, "Kitbash & Prefabs");
+                    ui.selectable_value(&mut self.app.library_tab, LibrarySubTab::Assistant, "Asistente IA");
+                });
+                ui.separator();
+                match self.app.library_tab {
+                    LibrarySubTab::Kitbash => self.show_library(ui),
+                    LibrarySubTab::Assistant => self.show_assistant(ui),
+                }
+            }
             Tab::Viewport => self.show_viewport(ui),
             Tab::Blueprint => self.show_blueprint(ui),
             Tab::Inspector => self.show_inspector(ui),
-            Tab::Materials => self.show_materials(ui),
-            Tab::Environment => self.show_environment(ui),
-            Tab::WorldPainter => self.show_world_painter(ui),
-            Tab::Generators => self.show_generators(ui),
-            Tab::Graph => self.show_graph(ui),
-            Tab::FilesConsole => self.show_files_console(ui),
-            Tab::Timeline => self.show_timeline(ui),
+            Tab::LookDev => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.app.lookdev_tab, LookDevSubTab::Materials, "Materiales");
+                    ui.selectable_value(&mut self.app.lookdev_tab, LookDevSubTab::Environment, "Entorno & HDRI");
+                    ui.selectable_value(&mut self.app.lookdev_tab, LookDevSubTab::LightsFx, "Luces & FX");
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().id_salt("lookdev_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    match self.app.lookdev_tab {
+                        LookDevSubTab::Materials => self.show_materials(ui),
+                        LookDevSubTab::Environment => self.show_environment(ui),
+                        LookDevSubTab::LightsFx => self.show_lights_fx(ui),
+                    }
+                });
+            }
+            Tab::WorldStudio => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.app.world_tab, WorldSubTab::Painter, "Pintor");
+                    ui.selectable_value(&mut self.app.world_tab, WorldSubTab::Heightmap, "Heightmap");
+                    ui.selectable_value(&mut self.app.world_tab, WorldSubTab::MeshEdit, "Malla");
+                    ui.selectable_value(&mut self.app.world_tab, WorldSubTab::TerrainPro, "Terreno");
+                    ui.selectable_value(&mut self.app.world_tab, WorldSubTab::Generators, "Generador");
+                    ui.selectable_value(&mut self.app.world_tab, WorldSubTab::Characters, "Personajes");
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().id_salt("world_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    match self.app.world_tab {
+                        WorldSubTab::Painter => self.show_world_painter(ui),
+                        WorldSubTab::Heightmap => {
+                            let res = show_heightmap_panel(
+                                ui,
+                                &mut self.app.doc,
+                                &mut self.app.viewport.terrain_sculpt_active,
+                                &mut self.app.viewport.terrain_brush,
+                                &mut self.app.viewport.terrain_brush_radius,
+                                &mut self.app.viewport.terrain_brush_strength,
+                                &mut self.app.viewport.terrain_flatten_y,
+                                self.app.gen_seed,
+                            );
+                            if res.dirty {
+                                self.app.dirty = true;
+                                self.app.viewport.mark_dirty();
+                            }
+                            if let Some(m) = res.log {
+                                self.app.log(m);
+                            }
+                        }
+                        WorldSubTab::MeshEdit => {
+                            let sel_idx = match self.app.primary {
+                                Some(PickTarget::Object(i)) => Some(i),
+                                _ => None,
+                            };
+                            let res = show_mesh_edit_panel(
+                                ui,
+                                &mut self.app.doc,
+                                &mut self.app.viewport.mesh_edit,
+                                sel_idx,
+                            );
+                            if res.dirty {
+                                self.app.dirty = true;
+                                self.app.viewport.mark_dirty();
+                            }
+                            if let Some(m) = res.log {
+                                self.app.log(m);
+                            }
+                        }
+                        WorldSubTab::TerrainPro => self.show_terrain_pro(ui),
+                        WorldSubTab::Generators => self.show_generators(ui),
+                        WorldSubTab::Characters => self.show_characters(ui),
+                    }
+                });
+            }
+            Tab::SimLogic => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.app.sim_tab, SimLogicSubTab::Physics, "Física 3D");
+                    ui.selectable_value(&mut self.app.sim_tab, SimLogicSubTab::EntitiesAi, "Entidades & IA");
+                    ui.selectable_value(&mut self.app.sim_tab, SimLogicSubTab::Scripting, "Scripts");
+                    ui.selectable_value(&mut self.app.sim_tab, SimLogicSubTab::HudEditor, "UI / HUD");
+                    ui.selectable_value(&mut self.app.sim_tab, SimLogicSubTab::Particles, "Partículas");
+                    ui.selectable_value(&mut self.app.sim_tab, SimLogicSubTab::Audio, "Audio 3D");
+                    ui.selectable_value(&mut self.app.sim_tab, SimLogicSubTab::Graph, "Grafo");
+                });
+                ui.separator();
+                match self.app.sim_tab {
+                    SimLogicSubTab::Physics => self.show_physics_sim(ui),
+                    SimLogicSubTab::EntitiesAi => {
+                        let ct = self.app.viewport.camera.target;
+                        let (dirty, log) = egui::ScrollArea::vertical()
+                            .id_salt("ent_ai_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                show_entities_ai_panel(
+                                    ui,
+                                    &mut self.app.doc,
+                                    &mut self.app.viewport.show_navmesh,
+                                    &mut self.app.viewport.editor_nav_grid,
+                                    [ct.x as f64, ct.y as f64, ct.z as f64],
+                                )
+                            })
+                            .inner;
+                        if dirty {
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                        }
+                        if let Some(m) = log {
+                            self.app.log(m);
+                        }
+                    }
+                    SimLogicSubTab::Scripting => {
+                        let dirty = egui::ScrollArea::vertical()
+                            .id_salt("script_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                show_scripting_panel(ui, &mut self.app.doc, &mut self.app.script_status)
+                            })
+                            .inner;
+                        if dirty {
+                            self.app.dirty = true;
+                        }
+                    }
+                    SimLogicSubTab::HudEditor => {
+                        let dirty = egui::ScrollArea::vertical()
+                            .id_salt("hud_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| show_hud_editor_panel(ui, &mut self.app.doc))
+                            .inner;
+                        if dirty {
+                            self.app.dirty = true;
+                        }
+                    }
+                    SimLogicSubTab::Particles => {
+                        let ct = self.app.viewport.camera.target;
+                        let changed = egui::ScrollArea::vertical()
+                            .id_salt("particles_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                show_particles_panel(ui, &mut self.app.doc, [ct.x as f64, ct.y as f64, ct.z as f64])
+                            })
+                            .inner;
+                        if changed {
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                        }
+                    }
+                    SimLogicSubTab::Audio => {
+                        let root = self.app.resolve_asset_root();
+                        let res = egui::ScrollArea::vertical()
+                            .id_salt("audio_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                show_audio_studio_panel(
+                                    ui,
+                                    &mut self.app.doc,
+                                    &mut self.app.audio,
+                                    &mut self.app.viewport.show_audio_gizmos,
+                                    &root,
+                                )
+                            })
+                            .inner;
+                        if res.dirty {
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                        }
+                        if res.generate_starter {
+                            self.app.generate_starter_asset_pack();
+                        }
+                    }
+                    SimLogicSubTab::Graph => self.show_graph(ui),
+                }
+            }
+            Tab::BottomPanel => self.show_files_console(ui),
         }
     }
 }
@@ -2573,7 +3811,40 @@ impl ArcoTabs<'_> {
 
         let q = self.app.filter.to_lowercase();
         let footer_h = 34.0;
-        let tree_h = (ui.available_height() - footer_h).max(120.0);
+        let tree_h = (ui.available_height() - footer_h - 24.0).max(110.0);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.label(RichText::new("Conjuntos:").size(10.0).color(theme::TEXT_DIM));
+            for slot in 0..4 {
+                let has = !self.app.selection_sets[slot].is_empty();
+                let lbl = format!("S{}", slot + 1);
+                let resp = ui
+                    .add(egui::Button::new(RichText::new(&lbl).monospace().size(10.0).color(if has { theme::ACCENT_TEXT } else { theme::TEXT_DIM })).small())
+                    .on_hover_text("Clic: seleccionar conjunto · Shift+Clic: guardar selección actual");
+                if resp.clicked() {
+                    if ui.input(|i| i.modifiers.shift) || !has {
+                        let mut v: Vec<usize> = self.app.selected_objects.iter().copied().collect();
+                        v.sort_unstable();
+                        self.app.selection_sets[slot] = v;
+                        self.app.log(format!("Conjunto {lbl} guardado ({} obj).", self.app.selection_sets[slot].len()));
+                    } else {
+                        let valid: Vec<usize> = self.app.selection_sets[slot]
+                            .iter()
+                            .copied()
+                            .filter(|&i| i < self.app.doc.objects.len())
+                            .collect();
+                        if !valid.is_empty() {
+                            self.app.selected_objects = valid.into_iter().collect();
+                            self.app.primary = self.app.selected_objects.iter().next().copied().map(PickTarget::Object);
+                            self.app.sync_rename_buf();
+                            self.app.viewport.mark_dirty();
+                        }
+                    }
+                }
+            }
+        });
+        ui.add_space(2.0);
 
         // 4. Outliner a ancho completo con barra de scroll pegada al borde derecho
         egui::ScrollArea::vertical()
@@ -2723,7 +3994,17 @@ impl ArcoTabs<'_> {
                                         };
                                         let (ir, _) = ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
                                         paint_icon(ui.painter(), ir, primitive_icon(&kind), icon_col);
-                                        let mut text = RichText::new(&name);
+                                        let has_parent = parent_of(&self.app.doc, &name).is_some();
+                                        let has_mesh = self.app.doc.studio.mesh_bindings.contains_key(&name);
+                                        let has_prefab = self.app.doc.studio.prefab_links.contains_key(&name);
+                                        let mut disp = if has_parent { format!("└─ {name}") } else { name.clone() };
+                                        if has_mesh {
+                                            disp.push_str(" [3D]");
+                                        }
+                                        if has_prefab {
+                                            disp.push_str(" [P]");
+                                        }
+                                        let mut text = RichText::new(disp);
                                         if is_hidden {
                                             text = text.color(theme::TEXT_DIM);
                                         } else if selected {
@@ -2914,6 +4195,9 @@ impl ArcoTabs<'_> {
             &self.app.locked,
             self.allow_hotkeys,
         );
+        if let Some(hact) = out.hud_action {
+            self.app.handle_hud_action(hact, ui.ctx());
+        }
         if let Some(action) = out.action {
             match action {
                 ViewportAction::SelectSingle(target) => self.app.select_single(target),
@@ -2954,6 +4238,26 @@ impl ArcoTabs<'_> {
                     if apply_sculpt_brush(&mut self.app.doc, &self.app.viewport.sculpt, hit) > 0 {
                         self.app.dirty = true;
                         self.app.viewport.mark_dirty();
+                    }
+                }
+                ViewportAction::VoxelPlace(cell) => {
+                    self.app.history.snapshot("Colocar bloques voxel", &self.app.doc);
+                    let created = apply_voxel_place(&mut self.app.doc, cell, &self.app.viewport.voxel);
+                    if !created.is_empty() {
+                        let mut all_c = created.clone();
+                        let sym = expand_with_symmetry(&mut self.app.doc, &created, self.app.viewport.symmetry);
+                        all_c.extend(sym);
+                        self.app.selected_objects = all_c.into_iter().collect();
+                        self.app.primary = self.app.selected_objects.iter().next().copied().map(PickTarget::Object);
+                        self.app.dirty = true;
+                        self.app.viewport.mark_dirty();
+                    }
+                }
+                ViewportAction::VoxelErase(idx) => {
+                    if idx < self.app.doc.objects.len() {
+                        self.app.history.snapshot("Borrar bloque voxel", &self.app.doc);
+                        self.app.select_single(Some(PickTarget::Object(idx)));
+                        self.app.delete_selected();
                     }
                 }
                 ViewportAction::ContextRequest(pos, hit) => {
@@ -3005,6 +4309,68 @@ impl ArcoTabs<'_> {
                         self.app.viewport.mark_dirty();
                     }
                 }
+                ViewportAction::TerrainSculptAt(hit) => {
+                    if let Some(hm) = &mut self.app.doc.studio.heightmap {
+                        hm.apply_brush(
+                            hit,
+                            self.app.viewport.terrain_brush,
+                            self.app.viewport.terrain_brush_radius,
+                            self.app.viewport.terrain_brush_strength,
+                            self.app.viewport.terrain_flatten_y,
+                        );
+                        self.app.dirty = true;
+                        self.app.viewport.mark_dirty();
+                    }
+                }
+                ViewportAction::MeshEditPick(ro, rd, shift) => {
+                    if let Some(tname) = self.app.viewport.mesh_edit.target_object.clone() {
+                        if let Some(obj) = self.app.doc.objects.iter().find(|o| o.name == tname) {
+                            let xf = crate::mesh::object_model_matrix(obj);
+                            let sz = glam::Vec3::new(obj.size[0] as f32, obj.size[1] as f32, obj.size[2] as f32);
+                            if let Some(em) = self.app.doc.studio.editable_meshes.get(&tname) {
+                                match self.app.viewport.mesh_edit.mode {
+                                    MeshEditMode::Face => {
+                                        if let Some(fi) = em.pick_face(sz, xf, ro, rd) {
+                                            if !shift {
+                                                self.app.viewport.mesh_edit.selected_faces.clear();
+                                            }
+                                            if !self.app.viewport.mesh_edit.selected_faces.insert(fi) && shift {
+                                                self.app.viewport.mesh_edit.selected_faces.remove(&fi);
+                                            }
+                                            self.app.viewport.mark_dirty();
+                                        }
+                                    }
+                                    MeshEditMode::Vertex => {
+                                        if let Some(vi) = em.pick_vertex(sz, xf, ro, rd) {
+                                            if !shift {
+                                                self.app.viewport.mesh_edit.selected_verts.clear();
+                                            }
+                                            if !self.app.viewport.mesh_edit.selected_verts.insert(vi) && shift {
+                                                self.app.viewport.mesh_edit.selected_verts.remove(&vi);
+                                            }
+                                            self.app.viewport.mark_dirty();
+                                        }
+                                    }
+                                    MeshEditMode::Edge => {
+                                        if let Some(fi) = em.pick_face(sz, xf, ro, rd) {
+                                            if !shift {
+                                                self.app.viewport.mesh_edit.selected_edges.clear();
+                                            }
+                                            if let Some(f) = em.faces.get(fi) {
+                                                for k in 0..f.len() {
+                                                    let a = f[k] as usize;
+                                                    let b = f[(k + 1) % f.len()] as usize;
+                                                    self.app.viewport.mesh_edit.selected_edges.insert((a.min(b), a.max(b)));
+                                                }
+                                            }
+                                            self.app.viewport.mark_dirty();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 ViewportAction::CaptureRequested => {
                     self.app.capture_screenshot();
                 }
@@ -3014,11 +4380,16 @@ impl ArcoTabs<'_> {
             self.app.history.snapshot("Transformar con gizmo", &self.app.doc);
         }
         if !out.objects_transformed.is_empty() {
+            let skip: HashSet<usize> = out.objects_transformed.iter().map(|&(i, _, _, _)| i).collect();
             for (idx, center, rot_deg, size) in out.objects_transformed {
+                let prev = self.app.doc.objects.get(idx).map(|o| (o.center, o.rotation, o.size));
                 if let Some(obj) = self.app.doc.objects.get_mut(idx) {
                     obj.center = center;
                     obj.rotation = rot_deg;
                     obj.size = size;
+                }
+                if let Some((oc, or, os)) = prev {
+                    propagate_parent_delta(&mut self.app.doc, idx, oc, or, os, &skip);
                 }
             }
             self.app.dirty = true;
@@ -3421,8 +4792,9 @@ impl ArcoTabs<'_> {
                             self.app.hidden.insert(new_name.clone());
                         }
                         if self.app.locked.remove(&old_name) {
-                            self.app.locked.insert(new_name);
+                            self.app.locked.insert(new_name.clone());
                         }
+                        on_object_renamed(&mut self.app.doc, &old_name, &new_name);
                         self.app.history.snapshot("Renombrar objeto", &snapshot);
                         edited = self.app.doc.objects[idx].clone();
                         self.app.dirty = true;
@@ -3519,6 +4891,13 @@ impl ArcoTabs<'_> {
                     edited.center[1] = edited.size[1] * 0.5;
                     changed = true;
                 }
+                if ui.small_button("Asentar (Fís)").on_hover_text("Dejar caer con gravedad hasta apoyar sobre el suelo/objeto inferior").clicked() {
+                    self.app.history.snapshot("Asentar con gravedad", &self.app.doc);
+                    settle_selection_instant(&mut self.app.doc, &[idx]);
+                    edited = self.app.doc.objects[idx].clone();
+                    self.app.dirty = true;
+                    self.app.viewport.mark_dirty();
+                }
                 if ui.small_button("Copiar Estilo").clicked() {
                     self.app.style_clipboard = Some((
                         edited.effective_material(),
@@ -3541,9 +4920,30 @@ impl ArcoTabs<'_> {
                         changed = true;
                     }
                 }
+                if ui.small_button("Aplicar Simetría").clicked() {
+                    if self.app.viewport.symmetry != SymmetryMode::Off {
+                        self.app.history.snapshot("Aplicar simetría", &self.app.doc);
+                        let created = expand_with_symmetry(&mut self.app.doc, &[idx], self.app.viewport.symmetry);
+                        self.app.selected_objects = created.into_iter().collect();
+                        self.app.selected_objects.insert(idx);
+                        self.app.dirty = true;
+                        self.app.viewport.mark_dirty();
+                    }
+                }
             });
             ui.add_space(2.0);
-            ui.label(RichText::new("Clonar adyacente cara-a-cara").size(11.0).color(theme::TEXT_MUTED));
+            ui.label(RichText::new("Presets de Movimiento").size(11.0).color(theme::TEXT_MUTED));
+            ui.horizontal_wrapped(|ui| {
+                for &mp in MotionPreset::ALL {
+                    if ui.small_button(mp.label()).clicked() {
+                        self.app.history.snapshot(format!("Animación {}", mp.label()), &self.app.doc);
+                        apply_motion_preset(&mut self.app.doc, &[idx], mp);
+                        edited = self.app.doc.objects[idx].clone();
+                        self.app.dirty = true;
+                        self.app.viewport.mark_dirty();
+                    }
+                }
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 for (lbl, axis, sign) in [
@@ -3679,9 +5079,65 @@ impl ArcoTabs<'_> {
             self.app.history.snapshot(format!("Editar {}", edited.name), &self.app.doc);
         }
         if changed {
+            let prev = self.app.doc.objects.get(idx).map(|o| (o.center, o.rotation, o.size));
             self.app.doc.objects[idx] = edited;
+            if let Some((oc, or, os)) = prev {
+                propagate_parent_delta(&mut self.app.doc, idx, oc, or, os, &HashSet::new());
+            }
             self.app.dirty = true;
             self.app.viewport.mark_dirty();
+        }
+
+        // Controles de Parenting real y Prefabs vinculados (v5.0)
+        if let Some(hact) = show_parenting_controls(ui, &mut self.app.doc, idx) {
+            match hact {
+                HierarchyExtAction::ParentChanged => {
+                    self.app.dirty = true;
+                }
+                HierarchyExtAction::PropagatePrefab(si) => {
+                    match propagate_prefab_from_selection(&mut self.app.doc, si, &self.app.engine_root) {
+                        Ok(n) => {
+                            self.app.custom_prefabs = list_custom_prefabs(&self.app.engine_root);
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                            self.app.log(format!("Prefab propagado a {n} instancia(s) hermana(s)."));
+                        }
+                        Err(e) => self.app.log(format!("ERROR propagando prefab: {e}")),
+                    }
+                }
+            }
+        }
+        // Vínculo opcional a malla 3D externa (.obj / .glb / .gltf)
+        if let Some(obj_name) = self.app.doc.objects.get(idx).map(|o| o.name.clone()) {
+            let cur_mesh = self.app.doc.studio.mesh_bindings.get(&obj_name).cloned();
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Asignar malla 3D...").clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Modelos 3D", &["obj", "glb", "gltf"])
+                        .pick_file()
+                    {
+                        let rel = self.app.to_relative_asset_path(&p);
+                        self.app.doc.studio.mesh_bindings.insert(
+                            obj_name.clone(),
+                            MeshBinding { asset_path: rel, normalize: true, flip_uv_v: false },
+                        );
+                        self.app.refresh_asset_caches();
+                        self.app.dirty = true;
+                    }
+                }
+                if let Some(mut mb) = cur_mesh {
+                    if ui.checkbox(&mut mb.flip_uv_v, "Invertir V").changed() {
+                        self.app.doc.studio.mesh_bindings.insert(obj_name.clone(), mb);
+                        self.app.dirty = true;
+                        self.app.viewport.mark_dirty();
+                    }
+                    if ui.small_button("Quitar malla").clicked() {
+                        self.app.doc.studio.mesh_bindings.remove(&obj_name);
+                        self.app.refresh_asset_caches();
+                        self.app.dirty = true;
+                    }
+                }
+            });
         }
 
         theme::section_card(ui, "Arquitectura / CSG", |ui| {
@@ -4016,6 +5472,43 @@ impl ArcoTabs<'_> {
                 ui.add(egui::Slider::new(&mut self.app.viewport.weather.wind_z, -6.0..=6.0).text("Viento Z"));
             }
         });
+        theme::section_card(ui, "Cielo HDRI Equirectangular (.hdr / .png / .jpg)", |ui| {
+            let mut hdri_buf = self.app.doc.studio.hdri_sky_path.clone().unwrap_or_default();
+            let mut hchanged = false;
+            let root = self.app.resolve_asset_root();
+            ui.horizontal(|ui| {
+                if ui.add(egui::TextEdit::singleline(&mut hdri_buf).desired_width(145.0).hint_text("texturas/cielo.hdr")).changed() {
+                    self.app.doc.studio.hdri_sky_path = (!hdri_buf.trim().is_empty()).then_some(hdri_buf.clone());
+                    hchanged = true;
+                }
+                if ui.small_button("…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("HDRI / Imagen", &["hdr", "png", "jpg", "jpeg", "bmp", "tga"])
+                        .pick_file()
+                    {
+                        let rel = p
+                            .strip_prefix(&root)
+                            .map(|r| r.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                        self.app.doc.studio.hdri_sky_path = Some(rel);
+                        hchanged = true;
+                    }
+                }
+                if ui.small_button("✕").clicked() {
+                    self.app.doc.studio.hdri_sky_path = None;
+                    hchanged = true;
+                }
+            });
+            if ui.add(egui::Slider::new(&mut self.app.doc.studio.hdri_exposure, 0.2..=3.5).text("Exposición HDRI")).changed() {
+                self.app.viewport.hdri_exposure = self.app.doc.studio.hdri_exposure;
+                self.app.dirty = true;
+            }
+            if hchanged {
+                self.app.viewport.invalidate_texture_uploads();
+                self.app.refresh_asset_caches();
+                self.app.dirty = true;
+            }
+        });
         theme::section_card(ui, "Post-Proceso GPU y Playtest", |ui| {
             ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.exposure, 0.5..=2.0).text("Exposición"));
             ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.saturation, 0.0..=1.8).text("Saturación"));
@@ -4028,6 +5521,180 @@ impl ArcoTabs<'_> {
             });
         });
         self.show_gameplay_editor(ui);
+    }
+
+    fn show_assistant(&mut self, ui: &mut egui::Ui) {
+        let mut run_cmds: Vec<PromptCommand> = Vec::new();
+        ui.label(RichText::new("Asistente Local de Construcción").strong().color(theme::ACCENT_TEXT));
+        ui.horizontal(|ui| {
+            let enter = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.app.assistant_input)
+                        .desired_width((ui.available_width() - 62.0).max(80.0))
+                        .hint_text("Ej: torre 5, puente 12, lluvia, synthwave..."),
+                )
+                .lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.small_button("Ejecutar").clicked() || enter {
+                let line = std::mem::take(&mut self.app.assistant_input);
+                if !line.trim().is_empty() {
+                    self.app.assistant_log.push(format!("> {line}"));
+                    run_cmds.push(parse_prompt_line(&line));
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new("Recetas (1 clic)").size(11.0).color(theme::TEXT_MUTED));
+        ui.horizontal_wrapped(|ui| {
+            for &(label, script) in QUICK_RECIPES {
+                if ui.small_button(label).clicked() {
+                    self.app.assistant_script = script.to_string();
+                    self.app.assistant_log.push(format!("Receta: {label}"));
+                    run_cmds.extend(parse_prompt_script(script));
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new("Script multilínea").size(11.0).color(theme::TEXT_MUTED));
+        ui.add(
+            egui::TextEdit::multiline(&mut self.app.assistant_script)
+                .desired_rows(4)
+                .desired_width(f32::INFINITY),
+        );
+        if ui.button("Ejecutar Script").clicked() {
+            let sc = self.app.assistant_script.clone();
+            run_cmds.extend(parse_prompt_script(&sc));
+        }
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("assistant_log_scroll")
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for l in &self.app.assistant_log {
+                    ui.label(RichText::new(l).monospace().size(10.5).color(theme::TEXT_PRIMARY));
+                }
+            });
+
+        for cmd in run_cmds {
+            let origin = {
+                let t = self.app.viewport.camera.target;
+                [(t.x as f64).round(), 0.0, (t.z as f64).round()]
+            };
+            let msg = match cmd {
+                PromptCommand::CreateTower(n) => {
+                    self.app.history.snapshot("Asistente: torre", &self.app.doc);
+                    let cnt = generate_spiral_tower(&mut self.app.doc, origin, n, 3.6);
+                    self.app.dirty = true;
+                    self.app.viewport.mark_dirty();
+                    format!("Torre espiral ({n} pisos, {cnt} piezas) creada.")
+                }
+                PromptCommand::CreateBridge(len) => {
+                    self.app.history.snapshot("Asistente: puente", &self.app.doc);
+                    let spans = (len / 5.0).round().clamp(2.0, 6.0) as usize;
+                    let cnt = generate_aqueduct_bridge(&mut self.app.doc, origin, spans, 4.5);
+                    self.app.dirty = true;
+                    self.app.viewport.mark_dirty();
+                    format!("Puente acueducto creado ({cnt} piezas).")
+                }
+                PromptCommand::CreateCoinRow(n) => {
+                    self.app.history.snapshot("Asistente: monedas", &self.app.doc);
+                    for i in 0..n {
+                        self.app.doc.entities.push(GameplayEntity {
+                            name: self.app.doc.unique_entity_name("Moneda"),
+                            kind: "coin".into(),
+                            position: [origin[0], origin[1] + 1.8, origin[2] - (i as f64) * 2.2],
+                            radius: 0.85,
+                            target: [0.0, 1.8, 0.0],
+                        });
+                    }
+                    self.app.dirty = true;
+                    self.app.viewport.mark_dirty();
+                    format!("{n} moneda(s) colocadas.")
+                }
+                PromptCommand::CreateForest(n) => {
+                    self.app.history.snapshot("Asistente: bosque", &self.app.doc);
+                    let placed = crate::world_painter::populate_ecosystem(&mut self.app.doc, crate::world_painter::EcosystemKind::AlpineForest, n, self.app.gen_seed);
+                    self.app.dirty = true;
+                    self.app.viewport.mark_dirty();
+                    format!("Bosque poblado ({placed} árboles).")
+                }
+                PromptCommand::SetMood(id) => {
+                    self.app.apply_studio_mood(id);
+                    format!("Atmósfera '{id}' aplicada.")
+                }
+                PromptCommand::SetShading(m) => {
+                    self.app.execute_palette_action(PaletteAction::SetShading(m));
+                    format!("Modo de sombreado #{m} activado.")
+                }
+                PromptCommand::SetWeather(w) => {
+                    self.app.execute_palette_action(PaletteAction::SetWeather(w));
+                    "Clima actualizado.".into()
+                }
+                PromptCommand::SetWater(opt) => {
+                    if let Some(lvl) = opt {
+                        self.app.viewport.show_water = true;
+                        self.app.viewport.water_level = lvl;
+                        format!("Agua activada en Y = {lvl:.2}.")
+                    } else {
+                        self.app.viewport.show_water = false;
+                        "Agua desactivada.".into()
+                    }
+                }
+                PromptCommand::GenerateWorld(id) => {
+                    self.app.generate_world(id);
+                    format!("Mundo '{id}' generado.")
+                }
+                PromptCommand::AutoLight => {
+                    self.app.viewport.light_studio.auto_light_scene(&self.app.doc);
+                    self.app.viewport.mark_dirty();
+                    "Escena auto-iluminada.".into()
+                }
+                PromptCommand::AutoBiomes => {
+                    self.app.history.snapshot("Asistente: biomas", &self.app.doc);
+                    let n = crate::world_painter::auto_paint_biomes(&mut self.app.doc, self.app.viewport.water_level as f64);
+                    self.app.dirty = true;
+                    self.app.viewport.mark_dirty();
+                    format!("Biomas pintados en {n} bloque(s).")
+                }
+                PromptCommand::SpawnPhysics(domino) => {
+                    self.app.history.snapshot("Asistente: física", &self.app.doc);
+                    let c = spawn_physics_stack(&mut self.app.doc, origin, domino);
+                    self.app.physics.start_with_selection(&self.app.doc, &c);
+                    self.app.dirty = true;
+                    self.app.viewport.mark_dirty();
+                    if domino { "Fila de dominós física lanzada.".into() } else { "Torre física creada.".into() }
+                }
+                PromptCommand::Explode => {
+                    if !self.app.physics.active {
+                        self.app.physics.start_dynamic_props(&self.app.doc);
+                    }
+                    self.app.physics.apply_explosion(&self.app.doc, self.app.viewport.camera.target, 16.0, 20.0);
+                    self.app.viewport.mark_dirty();
+                    "¡Explosión radial ejecutada!".into()
+                }
+                PromptCommand::AutoFix => {
+                    self.app.run_auto_fix();
+                    "Auto-corrección ejecutada.".into()
+                }
+                PromptCommand::OrbitCamera => {
+                    generate_orbit_keyframes(&mut self.app.timeline, self.app.viewport.camera.target, self.app.viewport.camera.distance, self.app.viewport.camera.pitch);
+                    self.app.sync_camera_rail();
+                    self.app.viewport.mark_dirty();
+                    "Órbita 360° generada en Timeline.".into()
+                }
+                PromptCommand::ClearLogs => {
+                    self.app.logs.clear();
+                    "Consola limpiada.".into()
+                }
+                PromptCommand::Help => "Comandos: torre N, puente L, N monedas, bosque N, lluvia/nieve/brasas, noche/tormenta/volcan, synthwave/toon/holo/nvg, pirata/espacio/piramide/ciudad/pagoda, iluminar, biomas, cajas/dominos, explosion, orbita, arreglar.".into(),
+                PromptCommand::Unknown(u) => format!("No entendí '{u}'. Escribe 'ayuda'."),
+            };
+            self.app.assistant_log.push(msg);
+            if self.app.assistant_log.len() > 80 {
+                self.app.assistant_log.remove(0);
+            }
+        }
     }
 
     fn show_library(&mut self, ui: &mut egui::Ui) {
@@ -4147,7 +5814,35 @@ impl ArcoTabs<'_> {
                 pitch: cam.pitch,
                 distance: cam.distance,
             });
+            self.app.sync_camera_rail();
+            self.app.viewport.mark_dirty();
             self.app.log(format!("Keyframe de cámara añadido en {:.2}s.", self.app.timeline.time));
+        }
+        if out.orbit_keyframes_requested {
+            generate_orbit_keyframes(
+                &mut self.app.timeline,
+                self.app.viewport.camera.target,
+                self.app.viewport.camera.distance,
+                self.app.viewport.camera.pitch,
+            );
+            self.app.sync_camera_rail();
+            self.app.viewport.mark_dirty();
+            self.app.log("Órbita 360° generada (5 keyframes).");
+        }
+        if let Some(cp) = out.cinema_preset_requested {
+            apply_cinema_preset(
+                &mut self.app.timeline,
+                cp,
+                &self.app.doc,
+                self.app.viewport.camera.target,
+                self.app.viewport.camera.distance,
+            );
+            self.app.sync_camera_rail();
+            self.app.viewport.mark_dirty();
+            self.app.log(format!("Plano cinemático '{}' generado.", cp.label()));
+        }
+        if out.export_sequence_requested {
+            self.app.export_timeline_sequence_24();
         }
         if out.capture_turntable_requested {
             self.app.capture_turntable_sequence();
@@ -4430,9 +6125,442 @@ impl ArcoTabs<'_> {
                 if ui.button("Pagoda Imperial").clicked() {
                     self.app.generate_world("pagoda");
                 }
+                if ui.button("Fortaleza Volcánica").clicked() {
+                    self.app.generate_world("volcano_fort");
+                }
+                if ui.button("Ciudadela Helada").clicked() {
+                    self.app.generate_world("ice_citadel");
+                }
+                if ui.button("Circuito Velocidad").clicked() {
+                    self.app.generate_world("racing_circuit");
+                }
+                if ui.button("Bahía Pirata").clicked() {
+                    self.app.generate_world("pirate_cove");
+                }
+                if ui.button("Estación Espacial").clicked() {
+                    self.app.generate_world("space_station");
+                }
+                if ui.button("Pirámide Antigua").clicked() {
+                    self.app.generate_world("pyramid");
+                }
+                if ui.button("Templo Nubes").clicked() {
+                    self.app.generate_world("cloud_temple");
+                }
+                if ui.button("Lab Sci-Fi").clicked() {
+                    self.app.generate_world("scifi_lab");
+                }
+                if ui.button("Aldea Medieval").clicked() {
+                    self.app.generate_world("medieval_village");
+                }
+            });
+            ui.separator();
+            ui.label(RichText::new("Arquitecto Paramétrico v2.5").strong().color(theme::ACCENT_TEXT));
+            ui.horizontal(|ui| {
+                ui.label("Secciones:");
+                ui.add(egui::DragValue::new(&mut self.app.arch_param_n).range(2..=10));
+                ui.label("Tam/Alt:");
+                ui.add(egui::DragValue::new(&mut self.app.arch_param_size).speed(0.25).range(2.8..=12.0));
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (lbl, id) in [
+                    ("Acueducto", "aqueduct"),
+                    ("Cúpula / Domo", "dome"),
+                    ("Túnel", "tunnel"),
+                    ("Torre Espiral", "spiral_tower"),
+                ] {
+                    if ui.small_button(lbl).clicked() {
+                        self.app.history.snapshot(format!("Arquitecto {lbl}"), &self.app.doc);
+                        let n = match id {
+                            "aqueduct" => generate_aqueduct_bridge(&mut self.app.doc, origin, self.app.arch_param_n, self.app.arch_param_size),
+                            "dome" => generate_dome(&mut self.app.doc, origin, self.app.arch_param_size, self.app.arch_param_n),
+                            "tunnel" => generate_vaulted_tunnel(&mut self.app.doc, origin, self.app.arch_param_n + 2, self.app.arch_param_size.clamp(3.2, 7.5)),
+                            _ => generate_spiral_tower(&mut self.app.doc, origin, self.app.arch_param_n, self.app.arch_param_size.clamp(2.8, 7.0)),
+                        };
+                        self.app.dirty = true;
+                        self.app.viewport.mark_dirty();
+                        self.app.log(format!("{lbl} generado ({n} piezas)."));
+                    }
+                }
             });
             });
         });
+    }
+
+    fn show_lights_fx(&mut self, ui: &mut egui::Ui) {
+        if show_render_pro_section(ui, &mut self.app.viewport.post_fx) {
+            self.app.dirty = true;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("lights_fx_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                theme::section_card(ui, "Constructor Voxel 3D (B)", |ui| {
+                    let mut v_active = self.app.viewport.voxel.active;
+                    if ui.checkbox(&mut v_active, "Activar modo Bloques en viewport").changed() {
+                        self.app.viewport.voxel.active = v_active;
+                        if v_active {
+                            self.app.viewport.sculpt.tool = SculptTool::None;
+                            self.app.viewport.brush.mode = BrushMode::None;
+                            self.app.viewport.spline.active = false;
+                        }
+                        self.app.viewport.mark_dirty();
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for &vb in VoxelBrush::ALL {
+                            if ui.selectable_label(self.app.viewport.voxel.brush == vb, vb.label()).clicked() {
+                                self.app.viewport.voxel.brush = vb;
+                                self.app.viewport.mark_dirty();
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Tamaño:");
+                        for &sz in &[0.5_f32, 1.0, 2.0] {
+                            if ui.selectable_label((self.app.viewport.voxel.size - sz).abs() < 0.05, format!("{sz}m")).clicked() {
+                                self.app.viewport.voxel.size = sz;
+                            }
+                        }
+                    });
+                    let mat_len = self.app.doc.materials.len();
+                    self.app.viewport.voxel.material_idx = self.app.viewport.voxel.material_idx.min(mat_len.saturating_sub(1));
+                    egui::ComboBox::from_id_salt("voxel_mat_cb")
+                        .selected_text(format!(
+                            "Mat {}: {}",
+                            self.app.viewport.voxel.material_idx,
+                            self.app.doc.materials.get(self.app.viewport.voxel.material_idx).map(|m| m.name.as_str()).unwrap_or("—")
+                        ))
+                        .show_ui(ui, |ui| {
+                            for (i, m) in self.app.doc.materials.iter().enumerate() {
+                                ui.selectable_value(&mut self.app.viewport.voxel.material_idx, i, format!("{i}: {}", m.name));
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("voxel_surf_cb")
+                        .selected_text(format!("Física: {}", surface_name(self.app.viewport.voxel.surface)))
+                        .show_ui(ui, |ui| {
+                            for s in 0..=5u8 {
+                                ui.selectable_value(&mut self.app.viewport.voxel.surface, s, surface_name(s));
+                            }
+                        });
+                });
+
+                theme::section_card(ui, "Color Grading y Post-FX GPU", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for &g in ColorGrade::ALL {
+                            ui.selectable_value(&mut self.app.viewport.post_fx.grade, g, g.label());
+                        }
+                    });
+                    ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.bloom_glow, 0.0..=1.5).text("Glow / Bloom"));
+                    ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.ao_strength, 0.0..=1.5).text("AO contacto"));
+                    ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.height_fog, 0.0..=1.0).text("Niebla altura"));
+                    ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.exposure, 0.5..=2.0).text("Exposición"));
+                    ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.saturation, 0.0..=1.8).text("Saturación"));
+                    ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.vignette, 0.0..=0.7).text("Viñeta"));
+                    ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.rim_boost, 0.0..=1.5).text("Rim Light"));
+                    ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.ink_outline, 0.0..=1.0).text("Tinta borde"));
+                    ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.crt_scanlines, 0.0..=1.0).text("Scanlines CRT"));
+                    ui.add(egui::Slider::new(&mut self.app.viewport.post_fx.chroma_shift, 0.0..=1.0).text("Aberr. crom."));
+                    if ui.small_button("Restablecer Post-FX").clicked() {
+                        self.app.viewport.post_fx = PostFxConfig::default();
+                    }
+                });
+
+                theme::section_card(ui, "Estudio de Luces 3D (máx 8 GPU)", |ui| {
+                    let cam_pos = self.app.viewport.camera.target + glam::Vec3::Y * 2.5;
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Auto-iluminar escena").clicked() {
+                            self.app.viewport.light_studio.auto_light_scene(&self.app.doc);
+                            self.app.viewport.mark_dirty();
+                            self.app.log("Escena auto-iluminada con luces 3D.");
+                        }
+                        for (lbl, id) in [
+                            ("Antorcha", "torch"),
+                            ("Cian", "cyan_neon"),
+                            ("Magenta", "magenta_neon"),
+                            ("Cálida", "warm_lamp"),
+                            ("Cristal", "emerald_crystal"),
+                            ("Arcoíris", "strobe"),
+                        ] {
+                            if ui.small_button(lbl).clicked() {
+                                self.app.viewport.light_studio.add_preset(id, cam_pos);
+                                self.app.viewport.mark_dirty();
+                            }
+                        }
+                    });
+                    let mut remove_idx = None;
+                    let mut light_changed = false;
+                    let sel = self.app.viewport.light_studio.selected.min(self.app.viewport.light_studio.lights.len().saturating_sub(1));
+                    self.app.viewport.light_studio.selected = sel;
+                    for i in 0..self.app.viewport.light_studio.lights.len() {
+                        let l = &mut self.app.viewport.light_studio.lights[i];
+                        ui.horizontal(|ui| {
+                            light_changed |= ui.checkbox(&mut l.enabled, "").changed();
+                            if ui.selectable_label(self.app.viewport.light_studio.selected == i, &l.name).clicked() {
+                                self.app.viewport.light_studio.selected = i;
+                            }
+                            if ui.small_button("×").clicked() {
+                                remove_idx = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(ri) = remove_idx {
+                        self.app.viewport.light_studio.lights.remove(ri);
+                        light_changed = true;
+                    }
+                    if let Some(l) = self.app.viewport.light_studio.lights.get_mut(self.app.viewport.light_studio.selected) {
+                        ui.separator();
+                        light_changed |= ui.color_edit_button_rgb(&mut l.color).changed();
+                        light_changed |= ui.add(egui::Slider::new(&mut l.intensity, 0.2..=8.0).text("Intensidad")).changed();
+                        light_changed |= ui.add(egui::Slider::new(&mut l.radius, 2.0..=30.0).text("Radio (m)")).changed();
+                        ui.horizontal_wrapped(|ui| {
+                            for &a in LightAnim::ALL {
+                                light_changed |= ui.selectable_value(&mut l.anim, a, a.label()).changed();
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            light_changed |= ui.add(egui::DragValue::new(&mut l.position[0]).speed(0.2).prefix("X ")).changed();
+                            light_changed |= ui.add(egui::DragValue::new(&mut l.position[1]).speed(0.2).prefix("Y ")).changed();
+                            light_changed |= ui.add(egui::DragValue::new(&mut l.position[2]).speed(0.2).prefix("Z ")).changed();
+                        });
+                        if ui.small_button("Mover a foco de cámara").clicked() {
+                            l.position = cam_pos.to_array();
+                            light_changed = true;
+                        }
+                    }
+                    if light_changed {
+                        self.app.viewport.mark_dirty();
+                    }
+                });
+            });
+    }
+
+    fn show_terrain_pro(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("terrain_pro_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                theme::section_card(ui, "Generador de Terreno FBM", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for &st in TerrainStyle::ALL {
+                            ui.selectable_value(&mut self.app.terrain_cfg.style, st, st.label());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("C:");
+                        ui.add(egui::DragValue::new(&mut self.app.terrain_cfg.cols).range(4..=18));
+                        ui.label("F:");
+                        ui.add(egui::DragValue::new(&mut self.app.terrain_cfg.rows).range(4..=18));
+                        ui.label("Oct:");
+                        ui.add(egui::DragValue::new(&mut self.app.terrain_cfg.octaves).range(1..=6));
+                    });
+                    ui.add(egui::Slider::new(&mut self.app.terrain_cfg.max_height, 2.0..=18.0).text("Altura máx"));
+                    ui.add(egui::Slider::new(&mut self.app.terrain_cfg.frequency, 0.08..=0.55).text("Frecuencia"));
+                    ui.horizontal(|ui| {
+                        ui.label("Semilla:");
+                        ui.add(egui::DragValue::new(&mut self.app.terrain_cfg.seed).range(1..=999999));
+                        if ui.button("Generar Terreno Pro").clicked() {
+                            let t = self.app.viewport.camera.target;
+                            self.app.history.snapshot("Generar Terreno Pro FBM", &self.app.doc);
+                            let n = generate_fbm_terrain(
+                                &mut self.app.doc,
+                                [(t.x as f64).round(), 0.0, (t.z as f64).round()],
+                                &self.app.terrain_cfg,
+                            );
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                            self.app.log(format!("Terreno FBM generado ({n} bloques)."));
+                        }
+                    });
+                });
+
+                theme::section_card(ui, "Erosión, Ríos y Senderos", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Erosión Térmica").clicked() {
+                            self.app.history.snapshot("Erosión térmica", &self.app.doc);
+                            let n = apply_thermal_erosion(&mut self.app.doc, 2);
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                            self.app.log(format!("Erosión suavizada en {n} celdas."));
+                        }
+                        if ui.button("Excavar Río").clicked() {
+                            self.app.history.snapshot("Excavar río", &self.app.doc);
+                            let n = carve_river_or_path(&mut self.app.doc, true, 3.2, self.app.viewport.water_level as f64);
+                            self.app.viewport.show_water = true;
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                            self.app.log(format!("Cauce de río excavado ({n} celdas)."));
+                        }
+                        if ui.button("Trazar Sendero").clicked() {
+                            self.app.history.snapshot("Trazar sendero", &self.app.doc);
+                            let n = carve_river_or_path(&mut self.app.doc, false, 2.8, self.app.viewport.water_level as f64);
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                            self.app.log(format!("Sendero nivelado entre Inicio y Meta ({n} celdas)."));
+                        }
+                    });
+                });
+            });
+    }
+
+    fn show_characters(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("characters_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                theme::section_card(ui, "Ensamblador de Personajes y Enemigos", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for &ck in CharacterKind::ALL {
+                            ui.selectable_value(&mut self.app.char_spec.kind, ck, ck.label());
+                        }
+                    });
+                    ui.add(egui::Slider::new(&mut self.app.char_spec.scale, 0.5..=3.0).text("Escala"));
+                    ui.horizontal_wrapped(|ui| {
+                        for &pm in PatrolMode::ALL {
+                            ui.selectable_value(&mut self.app.char_spec.patrol, pm, pm.label());
+                        }
+                    });
+                    if self.app.char_spec.patrol != PatrolMode::Static {
+                        ui.add(egui::Slider::new(&mut self.app.char_spec.patrol_range, 1.0..=10.0).text("Rango"));
+                    }
+                    let mat_len = self.app.doc.materials.len();
+                    self.app.char_spec.primary_mat = self.app.char_spec.primary_mat.min(mat_len.saturating_sub(1));
+                    self.app.char_spec.accent_mat = self.app.char_spec.accent_mat.min(mat_len.saturating_sub(1));
+                    ui.horizontal(|ui| {
+                        ui.label("Base:");
+                        egui::ComboBox::from_id_salt("char_p_mat")
+                            .selected_text(self.app.doc.materials.get(self.app.char_spec.primary_mat).map(|m| m.name.as_str()).unwrap_or("—"))
+                            .width(95.0)
+                            .show_ui(ui, |ui| {
+                                for (i, m) in self.app.doc.materials.iter().enumerate() {
+                                    ui.selectable_value(&mut self.app.char_spec.primary_mat, i, &m.name);
+                                }
+                            });
+                        ui.label("Acento:");
+                        egui::ComboBox::from_id_salt("char_a_mat")
+                            .selected_text(self.app.doc.materials.get(self.app.char_spec.accent_mat).map(|m| m.name.as_str()).unwrap_or("—"))
+                            .width(95.0)
+                            .show_ui(ui, |ui| {
+                                for (i, m) in self.app.doc.materials.iter().enumerate() {
+                                    ui.selectable_value(&mut self.app.char_spec.accent_mat, i, &m.name);
+                                }
+                            });
+                    });
+                    if ui.button("Colocar Personaje en Escena").clicked() {
+                        let t = self.app.viewport.camera.target;
+                        self.app.history.snapshot(format!("Personaje {}", self.app.char_spec.kind.label()), &self.app.doc);
+                        let created = spawn_character(
+                            &mut self.app.doc,
+                            [(t.x as f64).round(), 0.0, (t.z as f64).round()],
+                            &self.app.char_spec,
+                        );
+                        self.app.selected_objects = created.into_iter().collect();
+                        self.app.primary = self.app.selected_objects.iter().next().copied().map(PickTarget::Object);
+                        self.app.dirty = true;
+                        self.app.viewport.mark_dirty();
+                        self.app.log(format!("Personaje '{}' añadido.", self.app.char_spec.kind.label()));
+                    }
+                });
+            });
+    }
+
+    fn show_physics_sim(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("physics_sim_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                theme::section_card(ui, "Sandbox de Física 3D en Vivo", |ui| {
+                    let active = self.app.physics.active;
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(if active { "Reiniciar (Props)" } else { "Simular Props" }).clicked() {
+                            self.app.physics.start_dynamic_props(&self.app.doc);
+                            self.app.log(format!("Física iniciada ({} cuerpo(s)).", self.app.physics.bodies.len()));
+                        }
+                        if ui.add_enabled(!self.app.selected_objects.is_empty(), egui::Button::new("Simular Selección")).clicked() {
+                            let mut v: Vec<usize> = self.app.selected_objects.iter().copied().collect();
+                            v.sort_unstable();
+                            self.app.physics.start_with_selection(&self.app.doc, &v);
+                        }
+                        if active && ui.button(if self.app.physics.paused { "Reanudar" } else { "Pausar" }).clicked() {
+                            self.app.physics.paused = !self.app.physics.paused;
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if active && ui.small_button("Guardar poses").clicked() {
+                            self.app.physics.stop_keep_positions();
+                            self.app.dirty = true;
+                            self.app.log("Posiciones físicas fijadas en la escena.");
+                        }
+                        if self.app.physics.pre_sim_snapshot.is_some() && ui.small_button("Restaurar poses").clicked() {
+                            if let Some(snap) = self.app.physics.restore_snapshot() {
+                                self.app.doc = snap;
+                                self.app.clamp_selection();
+                                self.app.viewport.mark_dirty();
+                                self.app.log("Escena restaurada antes de la simulación.");
+                            }
+                        }
+                        if active && ui.small_button("Despertar todos").clicked() {
+                            self.app.physics.wake_all();
+                        }
+                    });
+                    ui.add(egui::Slider::new(&mut self.app.physics.gravity, -40.0..=-1.0).text("Gravedad"));
+                    ui.add(egui::Slider::new(&mut self.app.physics.restitution, 0.0..=0.9).text("Rebote"));
+                    ui.add(egui::Slider::new(&mut self.app.physics.friction, 0.5..=0.99).text("Fricción"));
+                    ui.label(
+                        RichText::new(format!("Cuerpos activos: {}", self.app.physics.bodies.len()))
+                            .monospace()
+                            .size(11.0)
+                            .color(if active { theme::SUCCESS } else { theme::TEXT_MUTED }),
+                    );
+                });
+
+                theme::section_card(ui, "Acciones y Destrucción", |ui| {
+                    let tgt = self.app.viewport.camera.target;
+                    let eye = self.app.viewport.camera.eye();
+                    let fwd = (tgt - eye).normalize_or(glam::Vec3::NEG_Z);
+                    ui.add(egui::Slider::new(&mut self.app.phys_explosion_strength, 6.0..=40.0).text("Fuerza exp."));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("¡Explosión en foco!").clicked() {
+                            if !self.app.physics.active {
+                                self.app.physics.start_dynamic_props(&self.app.doc);
+                            }
+                            self.app.physics.apply_explosion(&self.app.doc, tgt, 16.0, self.app.phys_explosion_strength);
+                            self.app.viewport.mark_dirty();
+                            self.app.log("¡Explosión radial aplicada!");
+                        }
+                        if ui.button("Lanzar Bola").clicked() {
+                            self.app.physics.spawn_wrecking_ball(&mut self.app.doc, eye + fwd * 3.0, fwd);
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                            self.app.log("Bola de demolición lanzada.");
+                        }
+                        if ui.small_button("Asentar sel. (1 clic)").clicked() && !self.app.selected_objects.is_empty() {
+                            let mut v: Vec<usize> = self.app.selected_objects.iter().copied().collect();
+                            v.sort_unstable();
+                            self.app.history.snapshot("Asentar selección", &self.app.doc);
+                            settle_selection_instant(&mut self.app.doc, &v);
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                        }
+                    });
+                    ui.separator();
+                    let origin = [(tgt.x as f64).round(), 0.0, (tgt.z as f64).round()];
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("+ Torre de Cajas").clicked() {
+                            self.app.history.snapshot("Torre física", &self.app.doc);
+                            let c = spawn_physics_stack(&mut self.app.doc, origin, false);
+                            self.app.selected_objects = c.into_iter().collect();
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                        }
+                        if ui.button("+ Fila de Dominós").clicked() {
+                            self.app.history.snapshot("Dominós", &self.app.doc);
+                            let c = spawn_physics_stack(&mut self.app.doc, origin, true);
+                            self.app.selected_objects = c.into_iter().collect();
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                        }
+                    });
+                });
+            });
     }
 
     fn show_world_painter(&mut self, ui: &mut egui::Ui) {
@@ -4645,6 +6773,15 @@ impl ArcoTabs<'_> {
             }
         }
 
+        if let Some(mat_name) = self.app.doc.materials.get(self.app.selected_material).map(|m| m.name.clone()) {
+            let root = self.app.resolve_asset_root();
+            if show_material_texture_section(ui, &mut self.app.doc, &mat_name, &root) {
+                self.app.viewport.invalidate_texture_uploads();
+                self.app.refresh_asset_caches();
+                self.app.dirty = true;
+            }
+        }
+
         ui.add_space(4.0);
         theme::section_card(ui, "Temas de Escena (1 clic · 12 slots)", |ui| {
             let mut apply_pack = None;
@@ -4799,8 +6936,12 @@ impl ArcoTabs<'_> {
 
     fn show_files_console(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.app.bottom_tab, BottomSubTab::Content, "Assets");
+            ui.selectable_value(&mut self.app.bottom_tab, BottomSubTab::Timeline, "Timeline");
             ui.selectable_value(&mut self.app.bottom_tab, BottomSubTab::Console, "Consola");
             ui.selectable_value(&mut self.app.bottom_tab, BottomSubTab::Audit, "Escenas y Auditoría");
+            ui.selectable_value(&mut self.app.bottom_tab, BottomSubTab::Analysis, "Análisis");
+            ui.selectable_value(&mut self.app.bottom_tab, BottomSubTab::Campaign, "Campaña");
             ui.selectable_value(&mut self.app.bottom_tab, BottomSubTab::Profiler, "Perfilador");
             ui.selectable_value(
                 &mut self.app.bottom_tab,
@@ -4848,6 +6989,15 @@ impl ArcoTabs<'_> {
         ui.separator();
 
         match self.app.bottom_tab {
+            BottomSubTab::Content => {
+                let has_sel = matches!(self.app.primary, Some(PickTarget::Object(_)));
+                if let Some(act) = show_content_browser(ui, &mut self.app.content_browser, has_sel) {
+                    self.app.handle_content_action(act);
+                }
+            }
+            BottomSubTab::Timeline => {
+                self.show_timeline(ui);
+            }
             BottomSubTab::Console => {
                 egui::ScrollArea::vertical()
                     .id_salt("console_scroll")
@@ -4937,6 +7087,77 @@ impl ArcoTabs<'_> {
                         }
                     });
                 });
+            }
+            BottomSubTab::Analysis => {
+                let rep = evaluate_level(
+                    &self.app.doc,
+                    self.app.viewport.current_mesh().triangle_count,
+                    self.app.viewport.last_point_lights,
+                );
+                let grade_col = match rep.grade {
+                    "S" | "A" => theme::SUCCESS,
+                    "B" => theme::ACCENT_TEXT,
+                    _ => theme::DANGER,
+                };
+                ui.columns(2, |cols| {
+                    cols[0].horizontal(|ui| {
+                        ui.label(RichText::new(rep.grade).strong().size(34.0).color(grade_col));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(format!("Puntuación: {}/100", rep.total_score)).strong().size(14.0));
+                            ui.label(RichText::new("Balance automático del nivel").size(10.5).color(theme::TEXT_MUTED));
+                        });
+                    });
+                    for (lbl, val) in [
+                        ("Jugabilidad", rep.playability),
+                        ("Ritmo", rep.pacing),
+                        ("Variedad", rep.variety),
+                        ("Rendimiento", rep.performance),
+                    ] {
+                        cols[0].add(egui::ProgressBar::new((val as f32) / 100.0).text(format!("{lbl}: {val}%")));
+                    }
+                    cols[1].label(RichText::new("Recomendaciones").strong());
+                    egui::ScrollArea::vertical().id_salt("analysis_tips_scroll").show(&mut cols[1], |ui| {
+                        for tip in &rep.tips {
+                            ui.label(RichText::new(format!("• {tip}")).size(11.0).color(theme::TEXT_PRIMARY));
+                        }
+                    });
+                });
+            }
+            BottomSubTab::Campaign => {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Generar Campaña (5 Niveles)").clicked() {
+                        match generate_five_level_campaign(&self.app.engine_root) {
+                            Ok(m) => {
+                                self.app.log(format!("Campaña creada ({} niveles).", m.levels.len()));
+                                self.app.campaign = Some(m);
+                            }
+                            Err(e) => self.app.log(format!("ERROR campaña: {e}")),
+                        }
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("Dificultad:").size(11.0).color(theme::TEXT_MUTED));
+                    for &dp in DifficultyPreset::ALL {
+                        if ui.small_button(dp.label()).clicked() {
+                            self.app.history.snapshot(format!("Dificultad {}", dp.label()), &self.app.doc);
+                            apply_difficulty_preset(&mut self.app.doc, dp);
+                            self.app.dirty = true;
+                            self.app.viewport.mark_dirty();
+                            self.app.log(format!("Dificultad '{}' aplicada.", dp.label()));
+                        }
+                    }
+                });
+                if let Some(man) = self.app.campaign.clone() {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        for lvl in &man.levels {
+                            if ui.button(format!("{} [{}]", lvl.title, lvl.difficulty)).clicked() {
+                                self.app.load_path(PathBuf::from(&lvl.file));
+                            }
+                        }
+                    });
+                } else {
+                    ui.label(RichText::new("Pulsa 'Generar Campaña (5 Niveles)' para crear la progresión en build/.").size(11.0).color(theme::TEXT_MUTED));
+                }
             }
             BottomSubTab::Profiler => {
                 let tri_count = self.app.viewport.current_mesh().triangle_count;
@@ -5051,7 +7272,116 @@ impl eframe::App for EditorApp {
         self.poll_tasks(ctx);
         self.autosave_tick();
         self.sync_camera_rail();
+
+        // Eventos sonoros del Playtest
+        if !self.viewport.audio_events.is_empty() {
+            let events: Vec<_> = self.viewport.audio_events.drain(..).collect();
+            if self.doc.studio.playtest_sfx.enabled {
+                let root = self.resolve_asset_root();
+                for ev in events {
+                    let rel = match ev {
+                        PlaytestAudioEvent::Jump => &self.doc.studio.playtest_sfx.sfx_jump,
+                        PlaytestAudioEvent::Coin => &self.doc.studio.playtest_sfx.sfx_coin,
+                        PlaytestAudioEvent::Goal => &self.doc.studio.playtest_sfx.sfx_goal,
+                    };
+                    if !rel.is_empty() {
+                        let fp = if Path::new(rel).is_absolute() {
+                            PathBuf::from(rel)
+                        } else {
+                            root.join(rel)
+                        };
+                        self.audio.play_sfx_file(&fp);
+                    }
+                }
+            }
+        }
+        if !self.viewport.playtest.pending_sfx.is_empty() {
+            let sfx_list: Vec<_> = self.viewport.playtest.pending_sfx.drain(..).collect();
+            let root = self.resolve_asset_root();
+            for s in sfx_list {
+                let fp = if Path::new(&s).is_absolute() {
+                    PathBuf::from(&s)
+                } else {
+                    root.join(&s)
+                };
+                self.audio.play_sfx_file(&fp);
+            }
+        }
+
+        // Modo Juego Standalone (ejecutable empaquetado con `juego.manifest.json`)
+        if self.standalone.is_some() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.viewport.game_screen = match self.viewport.game_screen {
+                    GameScreenState::Playing => GameScreenState::Paused,
+                    GameScreenState::Paused => GameScreenState::Playing,
+                    other => other,
+                };
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(theme::BG_DEEP))
+                .show(ctx, |ui| {
+                    let mut viewer = ArcoTabs { app: self, allow_hotkeys: false };
+                    viewer.show_viewport(ui);
+                });
+            return;
+        }
+
+        // Drag & Drop desde el Content Browser al Viewport 3D
+        if let Some(dragged) = self.content_browser.dragging_asset.clone() {
+            let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
+            let released = ctx.input(|i| i.pointer.primary_released());
+            if let Some(pp) = pointer_pos {
+                egui::Area::new(egui::Id::new("cb_drag_pill"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(pp + egui::vec2(12.0, 12.0))
+                    .show(ctx, |ui| {
+                        egui::Frame::NONE
+                            .fill(theme::ACCENT)
+                            .corner_radius(4.0)
+                            .inner_margin(egui::Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("Soltar: {}", dragged.path.file_name().and_then(|s| s.to_str()).unwrap_or("asset")))
+                                        .color(theme::ON_ACCENT)
+                                        .strong()
+                                        .size(11.0),
+                                );
+                            });
+                    });
+            }
+            if released {
+                self.content_browser.dragging_asset = None;
+                if let (Some(pp), Some(vp_rect)) = (pointer_pos, self.viewport.last_rect) {
+                    if vp_rect.contains(pp) {
+                        match dragged.kind {
+                            crate::content_browser::AssetKind::Model3D => {
+                                self.handle_content_action(ContentAction::SpawnModel(dragged.path));
+                            }
+                            crate::content_browser::AssetKind::Texture => {
+                                if dragged.ext == "hdr" {
+                                    self.handle_content_action(ContentAction::AssignHdri(dragged.path));
+                                } else {
+                                    self.handle_content_action(ContentAction::AssignAlbedo(dragged.path));
+                                }
+                            }
+                            crate::content_browser::AssetKind::Audio => {
+                                self.handle_content_action(ContentAction::SpawnAudioEmitter(dragged.path));
+                            }
+                            crate::content_browser::AssetKind::Prefab => {
+                                self.handle_content_action(ContentAction::InstantiatePrefab(dragged.path));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
         let dt = ctx.input(|i| i.unstable_dt).clamp(0.001, 0.05);
+        if self.physics.active && !self.physics.paused {
+            self.physics.step(&mut self.doc, dt);
+            self.viewport.mark_dirty();
+            ctx.request_repaint();
+        }
         if self.timeline.tick(dt) {
             self.viewport.sim_time = self.timeline.time;
             self.viewport.sim_playing = self.timeline.playing;
@@ -5067,7 +7397,44 @@ impl eframe::App for EditorApp {
             ctx.request_repaint();
         }
         let allow_hotkeys = self.handle_shortcuts(ctx);
+        if self.presentation_mode {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(theme::BG_DEEP))
+                .show(ctx, |ui| {
+                    let mut viewer = ArcoTabs { app: self, allow_hotkeys };
+                    viewer.show_viewport(ui);
+                    let chip_rect = egui::Rect::from_min_size(
+                        ui.max_rect().right_top() + egui::vec2(-170.0, 56.0),
+                        egui::vec2(158.0, 26.0),
+                    );
+                    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(chip_rect));
+                    if cui.button("Salir Presentación (F11)").clicked() {
+                        viewer.app.presentation_mode = false;
+                    }
+                });
+            return;
+        }
         self.toolbar(ctx);
+        if self.autosave_recovery_path.is_some() {
+            egui::TopBottomPanel::top("autosave_recovery_banner")
+                .frame(egui::Frame::NONE.fill(theme::ACCENT_SOFT).inner_margin(egui::Margin::symmetric(12, 5)))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Se encontró un autoguardado más reciente para esta escena.")
+                                .color(theme::ACCENT_TEXT)
+                                .strong(),
+                        );
+                        if ui.button("Recuperar").clicked() {
+                            self.recover_autosave();
+                        }
+                        if ui.button("Descartar").clicked() {
+                            remove_autosave(&self.path);
+                            self.autosave_recovery_path = None;
+                        }
+                    });
+                });
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::BG_DEEP))
             .show(ctx, |ui| {
@@ -5084,6 +7451,39 @@ impl eframe::App for EditorApp {
         self.show_context_menu(ctx);
         self.show_command_palette(ctx);
         self.show_shortcuts_modal(ctx);
+        let has_camp = self.engine_root.join("build").join("campana.json").is_file();
+        if let Some(pact) = show_packager_modal(
+            ctx,
+            &mut self.packager_open,
+            &mut self.packager_cfg,
+            self.packager_report.as_ref(),
+            self.packager_error.as_deref(),
+            has_camp,
+        ) {
+            match pact {
+                PackagerModalAction::Build => {
+                    self.sync_studio_into_doc();
+                    let cur_exe = std::env::current_exe().unwrap_or_default();
+                    let asset_root = self.resolve_asset_root();
+                    match package_standalone_game(&self.doc, &self.packager_cfg, &cur_exe, &asset_root, &self.engine_root) {
+                        Ok(rep) => {
+                            self.log(format!("Juego empaquetado OK en {}", rep.exe_path.display()));
+                            self.packager_error = None;
+                            self.packager_report = Some(rep);
+                        }
+                        Err(e) => {
+                            self.packager_error = Some(e.clone());
+                            self.log(format!("ERROR empaquetando: {e}"));
+                        }
+                    }
+                }
+                PackagerModalAction::LaunchBuilt => {
+                    if let Some(rep) = &self.packager_report {
+                        let _ = Command::new(&rep.exe_path).spawn();
+                    }
+                }
+            }
+        }
         let bulk_out = show_bulk_ops_modal(ctx, &mut self.bulk_ops, &mut self.doc, &self.selected_objects);
         if let Some(lbl) = bulk_out.snapshot_label {
             self.history.snapshot(lbl, &self.doc);
@@ -5099,6 +7499,9 @@ impl eframe::App for EditorApp {
     }
 
     fn on_exit(&mut self) {
+        self.audio.stop_all();
+        self.prefs.master_volume = self.audio.master_volume;
+        let _ = self.prefs.save(&self.engine_root);
         self.viewport.shutdown();
     }
 }

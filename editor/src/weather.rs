@@ -4,8 +4,9 @@
 
 use crate::mesh::LineVertex;
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WeatherKind {
     Clear,
     Rain,
@@ -34,7 +35,7 @@ impl WeatherKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WeatherState {
     pub kind: WeatherKind,
     pub intensity: f32,

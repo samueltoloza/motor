@@ -67,6 +67,7 @@ pub fn build_template(template: LevelTemplate) -> SceneDocument {
         gameplay: GameplayConfig::default(),
         entities: Vec::new(),
         environment: EnvironmentConfig::noon(),
+        studio: Default::default(),
     };
 
     match template {

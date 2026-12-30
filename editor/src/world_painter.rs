@@ -82,6 +82,7 @@ pub fn mood_config(id: &str) -> Option<MoodApplyResult> {
                 exposure: 1.0,
                 saturation: 1.08,
                 vignette: 0.14,
+                ..Default::default()
             },
             time_of_day: 13.0,
             material_pack: "arco",
@@ -108,6 +109,7 @@ pub fn mood_config(id: &str) -> Option<MoodApplyResult> {
                 exposure: 1.12,
                 saturation: 0.94,
                 vignette: 0.34,
+                ..Default::default()
             },
             time_of_day: 21.5,
             material_pack: "frozen",
@@ -134,6 +136,7 @@ pub fn mood_config(id: &str) -> Option<MoodApplyResult> {
                 exposure: 1.08,
                 saturation: 1.24,
                 vignette: 0.38,
+                ..Default::default()
             },
             time_of_day: 18.2,
             material_pack: "volcano",
@@ -160,6 +163,7 @@ pub fn mood_config(id: &str) -> Option<MoodApplyResult> {
                 exposure: 1.14,
                 saturation: 1.04,
                 vignette: 0.20,
+                ..Default::default()
             },
             time_of_day: 20.5,
             material_pack: "frozen",
@@ -186,6 +190,7 @@ pub fn mood_config(id: &str) -> Option<MoodApplyResult> {
                 exposure: 1.16,
                 saturation: 1.35,
                 vignette: 0.32,
+                ..Default::default()
             },
             time_of_day: 22.0,
             material_pack: "cyber",
@@ -212,6 +217,7 @@ pub fn mood_config(id: &str) -> Option<MoodApplyResult> {
                 exposure: 1.05,
                 saturation: 1.28,
                 vignette: 0.12,
+                ..Default::default()
             },
             time_of_day: 11.5,
             material_pack: "arco",

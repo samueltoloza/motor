@@ -32,6 +32,7 @@ pub fn generate_cyber_city(seed: u64, blocks: usize) -> SceneDocument {
             sky_color: [0.04, 0.05, 0.13],
             fog_density: 0.48,
         },
+        studio: Default::default(),
     };
     apply_material_theme_pack(&mut doc, "cyber");
     let mut rng = Rng(seed ^ 0xC17B_CAFE_1337);
@@ -129,6 +130,7 @@ pub fn generate_dungeon_complex(seed: u64, rooms: usize) -> SceneDocument {
             sky_color: [0.07, 0.06, 0.09],
             fog_density: 0.62,
         },
+        studio: Default::default(),
     };
     let mut rng = Rng(seed ^ 0xD096_E091_5555);
     let n = rooms.clamp(3, 8);
@@ -214,6 +216,7 @@ pub fn generate_japanese_pagoda(seed: u64, floors: usize) -> SceneDocument {
         gameplay: GameplayConfig::default(),
         entities: Vec::new(),
         environment: EnvironmentConfig::sunset(),
+        studio: Default::default(),
     };
     let _ = seed;
     let n_floors = floors.clamp(3, 7);

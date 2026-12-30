@@ -41,7 +41,31 @@ impl BlueprintTool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlueprintView {
+    TopXZ,
+    FrontXY,
+    SideZY,
+}
+
+impl BlueprintView {
+    pub const ALL: &'static [BlueprintView] = &[
+        BlueprintView::TopXZ,
+        BlueprintView::FrontXY,
+        BlueprintView::SideZY,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BlueprintView::TopXZ => "Planta XZ",
+            BlueprintView::FrontXY => "Alzado XY",
+            BlueprintView::SideZY => "Perfil ZY",
+        }
+    }
+}
+
 pub struct BlueprintState {
+    pub view: BlueprintView,
     pub center_xz: [f32; 2],
     pub zoom: f32,
     pub grid_snap: f32,
@@ -58,6 +82,7 @@ pub struct BlueprintState {
 impl Default for BlueprintState {
     fn default() -> Self {
         Self {
+            view: BlueprintView::TopXZ,
             center_xz: [0.0, -4.0],
             zoom: 18.0,
             grid_snap: 0.5,
@@ -70,6 +95,15 @@ impl Default for BlueprintState {
             drag_obj: None,
             drag_snapshot_taken: false,
         }
+    }
+}
+
+#[inline]
+pub fn project_ortho_2d(view: BlueprintView, p: [f64; 3]) -> [f32; 2] {
+    match view {
+        BlueprintView::TopXZ => [p[0] as f32, p[2] as f32],
+        BlueprintView::FrontXY => [p[0] as f32, -(p[1] as f32)],
+        BlueprintView::SideZY => [p[2] as f32, -(p[1] as f32)],
     }
 }
 
@@ -188,8 +222,23 @@ pub fn show_blueprint_tab(
         .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
+                for &v in BlueprintView::ALL {
+                    if ui.selectable_label(state.view == v, v.label()).clicked() {
+                        state.view = v;
+                        state.draw_start_xz = None;
+                        state.drag_obj = None;
+                        if v != BlueprintView::TopXZ {
+                            state.tool = BlueprintTool::SelectMove;
+                            state.center_xz = [if v == BlueprintView::SideZY { -4.0 } else { 0.0 }, -2.5];
+                        } else {
+                            state.center_xz = [0.0, -4.0];
+                        }
+                    }
+                }
+                ui.separator();
                 for &tool in BlueprintTool::ALL {
-                    if ui.selectable_label(state.tool == tool, tool.label()).clicked() {
+                    let allowed = state.view == BlueprintView::TopXZ || tool == BlueprintTool::SelectMove;
+                    if ui.add_enabled(allowed, egui::SelectableLabel::new(state.tool == tool, tool.label())).clicked() {
                         state.tool = tool;
                         state.draw_start_xz = None;
                         state.drag_obj = None;
@@ -284,11 +333,15 @@ pub fn show_blueprint_tab(
         gz += step;
     }
 
-    // Objetos proyectados en planta XZ (ordenados por Y ascendente)
+    // Objetos proyectados en la vista ortográfica activa (XZ / XY / ZY)
     let mut order: Vec<usize> = (0..doc.objects.len())
         .filter(|&i| !hidden.contains(&doc.objects[i].name))
         .collect();
-    order.sort_by(|&a, &b| doc.objects[a].center[1].total_cmp(&doc.objects[b].center[1]));
+    match state.view {
+        BlueprintView::TopXZ => order.sort_by(|&a, &b| doc.objects[a].center[1].total_cmp(&doc.objects[b].center[1])),
+        BlueprintView::FrontXY => order.sort_by(|&a, &b| doc.objects[a].center[2].total_cmp(&doc.objects[b].center[2])),
+        BlueprintView::SideZY => order.sort_by(|&a, &b| doc.objects[a].center[0].total_cmp(&doc.objects[b].center[0])),
+    }
 
     for &idx in &order {
         let obj = &doc.objects[idx];
@@ -298,7 +351,7 @@ pub fn show_blueprint_tab(
             .map(|m| m.color)
             .unwrap_or([0.4, 0.5, 0.7, 1.0]);
         let is_sel = selected_objects.contains(&idx) || primary == Some(PickTarget::Object(idx));
-        let alpha = if obj.collider { 140 } else { 72 };
+        let alpha = if obj.collider { 145 } else { 72 };
         let fill = Color32::from_rgba_unmultiplied(
             (mat_col[0] * 255.0) as u8,
             (mat_col[1] * 255.0) as u8,
@@ -312,45 +365,56 @@ pub fn show_blueprint_tab(
         } else {
             Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(230, 235, 245, 70))
         };
-        let corners = object_footprint_corners(obj);
-        let pts: Vec<Pos2> = corners
-            .iter()
-            .map(|&c| world_to_screen(rect, state.center_xz, state.zoom, c))
-            .collect();
+        let (pts, px_w, px_h) = match state.view {
+            BlueprintView::TopXZ => {
+                let corners = object_footprint_corners(obj);
+                let v = corners.iter().map(|&c| world_to_screen(rect, state.center_xz, state.zoom, c)).collect();
+                (v, (obj.size[0] as f32) * state.zoom, (obj.size[2] as f32) * state.zoom)
+            }
+            BlueprintView::FrontXY => {
+                let hx = (obj.size[0] * 0.5) as f32;
+                let hy = (obj.size[1] * 0.5) as f32;
+                let cx = obj.center[0] as f32;
+                let cy = -(obj.center[1] as f32);
+                let v = [
+                    [cx - hx, cy - hy], [cx + hx, cy - hy], [cx + hx, cy + hy], [cx - hx, cy + hy],
+                ].iter().map(|&c| world_to_screen(rect, state.center_xz, state.zoom, c)).collect();
+                (v, (obj.size[0] as f32) * state.zoom, (obj.size[1] as f32) * state.zoom)
+            }
+            BlueprintView::SideZY => {
+                let hz = (obj.size[2] * 0.5) as f32;
+                let hy = (obj.size[1] * 0.5) as f32;
+                let cz = obj.center[2] as f32;
+                let cy = -(obj.center[1] as f32);
+                let v = [
+                    [cz - hz, cy - hy], [cz + hz, cy - hy], [cz + hz, cy + hy], [cz - hz, cy + hy],
+                ].iter().map(|&c| world_to_screen(rect, state.center_xz, state.zoom, c)).collect();
+                (v, (obj.size[2] as f32) * state.zoom, (obj.size[1] as f32) * state.zoom)
+            }
+        };
         painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
 
         // Flecha de plataforma móvil
         if let Some(m) = &obj.mover {
-            let p0 = world_to_screen(
-                rect,
-                state.center_xz,
-                state.zoom,
-                [
-                    (obj.center[0] - m.offset[0]) as f32,
-                    (obj.center[2] - m.offset[2]) as f32,
-                ],
+            let p0_w = project_ortho_2d(
+                state.view,
+                [obj.center[0] - m.offset[0], obj.center[1] - m.offset[1], obj.center[2] - m.offset[2]],
             );
-            let p1 = world_to_screen(
-                rect,
-                state.center_xz,
-                state.zoom,
-                [
-                    (obj.center[0] + m.offset[0]) as f32,
-                    (obj.center[2] + m.offset[2]) as f32,
-                ],
+            let p1_w = project_ortho_2d(
+                state.view,
+                [obj.center[0] + m.offset[0], obj.center[1] + m.offset[1], obj.center[2] + m.offset[2]],
             );
+            let p0 = world_to_screen(rect, state.center_xz, state.zoom, p0_w);
+            let p1 = world_to_screen(rect, state.center_xz, state.zoom, p1_w);
             painter.line_segment([p0, p1], Stroke::new(1.6_f32, Color32::from_rgb(70, 220, 250)));
         }
 
-        // Etiqueta si el rectángulo es legible en pantalla
-        let px_w = (obj.size[0] as f32) * state.zoom;
-        let px_h = (obj.size[2] as f32) * state.zoom;
         if px_w > 34.0 && px_h > 14.0 {
             let center = world_to_screen(
                 rect,
                 state.center_xz,
                 state.zoom,
-                [obj.center[0] as f32, obj.center[2] as f32],
+                project_ortho_2d(state.view, obj.center),
             );
             painter.text(
                 center,
@@ -388,12 +452,30 @@ pub fn show_blueprint_tab(
         painter.circle_filled(p, if sel { 6.0 } else { 4.2 }, col);
     }
 
-    let sp = world_to_screen(rect, state.center_xz, state.zoom, [doc.gameplay.spawn[0] as f32, doc.gameplay.spawn[2] as f32]);
-    let gp = world_to_screen(rect, state.center_xz, state.zoom, [doc.gameplay.goal[0] as f32, doc.gameplay.goal[2] as f32]);
+    let sp = world_to_screen(rect, state.center_xz, state.zoom, project_ortho_2d(state.view, doc.gameplay.spawn));
+    let gp = world_to_screen(rect, state.center_xz, state.zoom, project_ortho_2d(state.view, doc.gameplay.goal));
     painter.circle_filled(sp, 6.5, Color32::from_rgb(35, 215, 115));
     painter.text(sp + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, "Inicio", egui::FontId::proportional(10.0), Color32::from_rgb(110, 240, 160));
     painter.circle_filled(gp, 7.0, Color32::from_rgb(245, 175, 45));
     painter.text(gp + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, "Meta", egui::FontId::proportional(10.0), Color32::from_rgb(255, 210, 110));
+
+    // En vistas de alzado/perfil, mostrar línea horizontal de altura máxima de salto desde Inicio
+    if state.view != BlueprintView::TopXZ {
+        let max_h = (doc.gameplay.jump_speed.powi(2) / (2.0 * doc.gameplay.gravity.abs().max(0.1))) as f32;
+        let jump_top_y = -(doc.gameplay.spawn[1] as f32 + max_h);
+        let sy = world_to_screen(rect, state.center_xz, state.zoom, [0.0, jump_top_y]).y;
+        painter.line_segment(
+            [Pos2::new(rect.left(), sy), Pos2::new(rect.right(), sy)],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(110, 235, 150, 110)),
+        );
+        painter.text(
+            Pos2::new(rect.left() + 8.0, sy - 2.0),
+            egui::Align2::LEFT_BOTTOM,
+            format!("Salto máx (+{max_h:.1}m)"),
+            egui::FontId::monospace(9.5),
+            Color32::from_rgba_unmultiplied(110, 235, 150, 175),
+        );
+    }
 
     // Cono de cámara 3D en vivo
     let cam_p = world_to_screen(rect, state.center_xz, state.zoom, [cam_eye.x, cam_eye.z]);
@@ -417,10 +499,23 @@ pub fn show_blueprint_tab(
 
     match state.tool {
         BlueprintTool::SelectMove => {
+            let hit_fn = |o: &SceneObject, w: [f32; 2]| -> bool {
+                match state.view {
+                    BlueprintView::TopXZ => point_in_obj_xz(o, w),
+                    BlueprintView::FrontXY => {
+                        (w[0] - o.center[0] as f32).abs() <= (o.size[0] * 0.5).max(0.25) as f32
+                            && (w[1] - (-(o.center[1] as f32))).abs() <= (o.size[1] * 0.5).max(0.25) as f32
+                    }
+                    BlueprintView::SideZY => {
+                        (w[0] - o.center[2] as f32).abs() <= (o.size[2] * 0.5).max(0.25) as f32
+                            && (w[1] - (-(o.center[1] as f32))).abs() <= (o.size[1] * 0.5).max(0.25) as f32
+                    }
+                }
+            };
             if resp.drag_started_by(egui::PointerButton::Primary) {
                 if let Some(p) = resp.interact_pointer_pos() {
                     let w = screen_to_world(rect, state.center_xz, state.zoom, p);
-                    if let Some(&idx) = order.iter().rev().find(|&&i| point_in_obj_xz(&doc.objects[i], w)) {
+                    if let Some(&idx) = order.iter().rev().find(|&&i| hit_fn(&doc.objects[i], w)) {
                         selected_objects.clear();
                         selected_objects.insert(idx);
                         outcome.select_primary = Some(PickTarget::Object(idx));
@@ -438,8 +533,20 @@ pub fn show_blueprint_tab(
                             state.drag_snapshot_taken = true;
                         }
                         let cur_w = screen_to_world(rect, state.center_xz, state.zoom, p);
-                        o.center[0] = snap_val(start_c[0] as f32 + (cur_w[0] - start_w[0]), state.grid_snap) as f64;
-                        o.center[2] = snap_val(start_c[2] as f32 + (cur_w[1] - start_w[1]), state.grid_snap) as f64;
+                        match state.view {
+                            BlueprintView::TopXZ => {
+                                o.center[0] = snap_val(start_c[0] as f32 + (cur_w[0] - start_w[0]), state.grid_snap) as f64;
+                                o.center[2] = snap_val(start_c[2] as f32 + (cur_w[1] - start_w[1]), state.grid_snap) as f64;
+                            }
+                            BlueprintView::FrontXY => {
+                                o.center[0] = snap_val(start_c[0] as f32 + (cur_w[0] - start_w[0]), state.grid_snap) as f64;
+                                o.center[1] = snap_val(start_c[1] as f32 - (cur_w[1] - start_w[1]), state.grid_snap) as f64;
+                            }
+                            BlueprintView::SideZY => {
+                                o.center[2] = snap_val(start_c[2] as f32 + (cur_w[0] - start_w[0]), state.grid_snap) as f64;
+                                o.center[1] = snap_val(start_c[1] as f32 - (cur_w[1] - start_w[1]), state.grid_snap) as f64;
+                            }
+                        }
                         outcome.changed = true;
                     }
                 }
@@ -449,7 +556,7 @@ pub fn show_blueprint_tab(
             } else if resp.clicked_by(egui::PointerButton::Primary) || resp.double_clicked() {
                 if let Some(p) = resp.interact_pointer_pos() {
                     let w = screen_to_world(rect, state.center_xz, state.zoom, p);
-                    if let Some(&idx) = order.iter().rev().find(|&&i| point_in_obj_xz(&doc.objects[i], w)) {
+                    if let Some(&idx) = order.iter().rev().find(|&&i| hit_fn(&doc.objects[i], w)) {
                         selected_objects.clear();
                         selected_objects.insert(idx);
                         outcome.select_primary = Some(PickTarget::Object(idx));
@@ -621,5 +728,13 @@ mod tests {
         assert!((c[2] - 2.0).abs() < 1e-5);
         assert!((s[0] - 4.0).abs() < 1e-5);
         assert!((yaw - (-90.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ortho_elevation_and_profile_projections_invert_y() {
+        let p = [3.0, 4.5, -7.0];
+        assert_eq!(project_ortho_2d(BlueprintView::TopXZ, p), [3.0, -7.0]);
+        assert_eq!(project_ortho_2d(BlueprintView::FrontXY, p), [3.0, -4.5]);
+        assert_eq!(project_ortho_2d(BlueprintView::SideZY, p), [-7.0, -4.5]);
     }
 }

@@ -2,6 +2,7 @@
 //! `arco-editor` v1.0: scrubbing interactivo, keyframes de cámara interpolados
 //! con Catmull-Rom / ángulo más corto, pistas de piezas móviles y captura 360°.
 
+use crate::cinema_pro::CinemaPreset;
 use crate::icons::{icon_button, Icon};
 use crate::scene::SceneDocument;
 use crate::theme;
@@ -117,6 +118,9 @@ impl TimelineState {
 
 pub struct TimelineOutcome {
     pub add_keyframe_requested: bool,
+    pub orbit_keyframes_requested: bool,
+    pub cinema_preset_requested: Option<CinemaPreset>,
+    pub export_sequence_requested: bool,
     pub capture_turntable_requested: bool,
     pub select_object: Option<usize>,
     pub scrub_changed: bool,
@@ -129,6 +133,9 @@ pub fn show_timeline_ui(
 ) -> TimelineOutcome {
     let mut out = TimelineOutcome {
         add_keyframe_requested: false,
+        orbit_keyframes_requested: false,
+        cinema_preset_requested: None,
+        export_sequence_requested: false,
         capture_turntable_requested: false,
         select_object: None,
         scrub_changed: false,
@@ -158,6 +165,20 @@ pub fn show_timeline_ui(
         ui.separator();
         if ui.small_button("+ Clave Cámara").clicked() {
             out.add_keyframe_requested = true;
+        }
+        if ui.small_button("Órbita 360°").on_hover_text("Generar 5 keyframes orbitales alrededor del foco").clicked() {
+            out.orbit_keyframes_requested = true;
+        }
+        ui.menu_button("Planos Cine", |ui| {
+            for &cp in CinemaPreset::ALL {
+                if ui.button(cp.label()).clicked() {
+                    out.cinema_preset_requested = Some(cp);
+                    ui.close_menu();
+                }
+            }
+        });
+        if ui.small_button("Secuencia 24 BMP").on_hover_text("Exportar 24 fotogramas BMP de la Línea de Tiempo").clicked() {
+            out.export_sequence_requested = true;
         }
         ui.checkbox(&mut state.follow_camera_track, "Seguir cámara");
         if ui.small_button("Capturar 360° (8 BMP)").clicked() {
